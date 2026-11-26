@@ -6,6 +6,16 @@ Jira shows the current state. A manager needs the *change*: which issues moved, 
 
 It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots.
 
+In a terminal, each issue reads like a file in a code diff, and each changed field like a hunk. The left side is the value at the start of the window (before), and the right side the value at the end (after). Removed values are red, new values green, and the words that changed inside a value are highlighted. A "needs attention" note sits next to the change that raised it.
+
+![Side-by-side Jira diff: status, due date, labels and description changes, with a "needs attention" note next to the due date change](docs/split.png)
+
+`jiradiff ui` opens the same view interactively, with the list of changed issues on the left:
+
+![Interactive viewer: changed issues listed on the left, the selected issue's before and after values on the right](docs/viewer.png)
+
+In a pipe, or with `--display compact`, the output is one line per change:
+
 ```
 Jira diff  Wed 25 Nov 2026 09:00 → Thu 26 Nov 2026 09:00  (24h, Europe/London)
 Scope      Team Board (board 42), Support (SUP)
@@ -61,6 +71,8 @@ jiradiff -b 42 --since 2026-11-01 --until 2026-11-08       # a past week
 jiradiff -b 42 --fields @workflow,@people,duedate          # only some fields
 jiradiff -b 42 --exclude "Date-In*" --ignore-bots          # less noise
 jiradiff -b 42 --brief                                     # summary + attention only
+jiradiff ui -b 42 --since monday                           # interactive viewer
+jiradiff -b 42 -d split --color always | less -R           # side by side, in a pager
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format json                               # for agents and scripts
@@ -91,6 +103,40 @@ Names also forgive small differences:
 - `--project "feature squad"` works as well as `--project SQUAD`.
 - A typo fails with a suggestion: `No board matches "outreech". Did you mean: AI Outreach (1733)?`
 - A name in `--fields` or `--exclude` that matches no field gives a warning with suggestions, instead of a silently empty result.
+
+### Read the diff
+
+| `--display` | Looks like | Default when |
+|---|---|---|
+| `split` | Before on the left, after on the right (like a side-by-side code diff) | Terminal at least 110 columns wide |
+| `unified` | Before above after, with `-` and `+` (like `git diff`) | Narrower terminal |
+| `compact` | One line per change | Output goes to a pipe or a file |
+
+- Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`).
+- A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
+- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope.
+- Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected), and `--theme light` for light backgrounds (also `JIRADIFF_THEME`, or `"theme"` in the config file). Without 256 colours, `-`/`+` signs and red/green text carry the difference.
+- `--width <n>` sets the line width, for example to keep side-by-side output in a file.
+- Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
+
+#### The interactive viewer
+
+`jiradiff ui [scope] [window] [fields]` takes the same options as a diff. The list on the left follows the scroll position; `n`/`p` jump between issues.
+
+| Keys | Action |
+|---|---|
+| `↓` `↑` `j` `k`, mouse wheel | Scroll |
+| `Space` `PgDn` / `b` `PgUp`, `Ctrl-d` / `Ctrl-u` | Page, half page |
+| `n` `→` `Tab` `]` / `p` `←` `Shift-Tab` `[` | Next / previous issue |
+| `g` `Home` / `G` `End` | First / last issue |
+| Click an issue in the list | Go to it |
+| `s` | Side by side, or before above after |
+| `a` | Only issues that need attention (again: all) |
+| `o` `Enter` | Open the issue in the browser |
+| `?` | Help |
+| `q` `Esc` | Quit |
+
+The list is hidden when the terminal is narrower than 100 columns.
 
 ### The window: from B to A
 
@@ -179,6 +225,7 @@ The rules only look at the fields you selected.
 - `jiradiff --view weekly` uses that view.
 - Options on the command line override the view.
 - Top-level `exclude` applies to every run.
+- `display` (top level or in a view) and `theme` (top level) set defaults for `--display` and `--theme`.
 
 ## For coding agents
 
@@ -243,6 +290,9 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | File | Role |
 |---|---|
 | `src/cli.ts` | Options, commands, wiring |
+| `src/tui.ts` | The interactive viewer (`jiradiff ui`) |
+| `src/render/visual.ts` | Split and unified views: issues as files, fields as hunks |
+| `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
 | `src/discover.ts` | Lookup commands (boards, filters, projects, versions, ...) |
@@ -253,4 +303,4 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |
-| `src/render/*` | Text, Markdown and JSON output |
+| `src/render/text.ts`, `markdown.ts`, `json.ts` | Compact text, Markdown and JSON output |

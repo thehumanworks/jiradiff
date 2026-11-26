@@ -2,6 +2,7 @@
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
+import { formatClock, formatDateTime } from "../time.ts";
 
 /** Scope tags for an issue: "joined" and "left", naming the scope when the report has more than one. */
 export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: string[] } {
@@ -9,8 +10,19 @@ export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: st
   return { joined: d.joinedScopeIds.map(label), left: d.leftScopeIds.map(label) };
 }
 
+/** Time of a change: the clock time for windows up to 36 hours, otherwise the date too. */
+export function when(at: number, r: Report): string {
+  const short = r.window.until - r.window.since <= 36 * 3_600_000;
+  return short ? formatClock(at, r.window.timezone) : formatDateTime(at, r.window.timezone, false);
+}
+
 export function truncate(s: string, max: number): string {
-  const one = s.replace(/\s+/g, " ").trim();
+  // Control characters in Jira text (escape sequences included) must not reach the terminal.
+  const one = s
+    .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }
 

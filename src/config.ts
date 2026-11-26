@@ -17,6 +17,8 @@ export interface ViewConfig {
   until?: string;
   ignoreBots?: boolean;
   mode?: "net" | "log";
+  /** split, unified, compact or auto (see --display). */
+  display?: string;
 }
 
 export interface FileConfig {
@@ -25,6 +27,10 @@ export interface FileConfig {
   /** Added to the built-in default exclusions for every run. */
   exclude?: string[];
   ignoreBots?: boolean;
+  /** Default for --display: split, unified, compact or auto. */
+  display?: string;
+  /** dark or light terminal background. */
+  theme?: string;
   /** View used when no --board, --project, --jql or --view is given. */
   defaultView?: string;
   views?: Record<string, ViewConfig>;
