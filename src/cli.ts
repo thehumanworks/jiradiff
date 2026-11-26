@@ -33,11 +33,13 @@ const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in ti
 Usage
   jiradiff [diff] [scope] [window] [fields] [output]
   jiradiff fields [scope] [window]     List the fields that changed, to pick from
-  jiradiff boards [name]               List boards (id, type, project, name)
+  jiradiff boards [name] [-p <key>]    List boards (id, type, project, name)
+  jiradiff filters [name]              List saved filters (id, name, owner, JQL)
   jiradiff rules                       List the "needs attention" rules
 
 Scope (repeat or comma-separate; combine freely)
   -b, --board <id|name>     Board. Uses the board's filter and its columns
+  -F, --filter <id|name>    Saved filter, e.g. AIOUT
   -p, --project <key>       Project
   -q, --jql <jql>           Any JQL
   -w, --where <jql>         Extra JQL for every scope, e.g. "assignee = currentUser()"
@@ -60,7 +62,7 @@ Fields (names, ids, cf[123], globs like "Date-In*", or groups)
       --ignore-bots         Hide changes made by apps (Automation, integrations)
       --show-reverted       Show fields that changed and went back to the start value
   Groups: ${Object.keys(FIELD_GROUPS).map((g) => `@${g}`).join(" ")}
-  Pseudo-fields: created (new issues), comment
+  Pseudo-fields: created (new issues), comment, scope (joined / left a scope)
 
 Output
   -o, --format <f>          text (default), markdown (md), json
@@ -80,6 +82,8 @@ ATLASSIAN_API_TOKEN (or TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
 
 Examples
   jiradiff --board "Team Board" --project SUP
+  jiradiff --filter AIOUT --filter "API2 Project Filter"
+  jiradiff boards -p SQUAD
   jiradiff -b 42 --since monday --fields @workflow,@people,duedate
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
@@ -89,6 +93,7 @@ class UsageError extends Error {}
 
 const OPTIONS = {
   board: { type: "string", short: "b", multiple: true },
+  filter: { type: "string", short: "F", multiple: true },
   project: { type: "string", short: "p", multiple: true },
   jql: { type: "string", short: "q", multiple: true },
   where: { type: "string", short: "w" },
@@ -136,7 +141,7 @@ function positiveInt(v: string | undefined, name: string, dflt: number): number 
 
 interface Settings {
   view: ViewConfig;
-  scopeArgs: { boards: Array<string | number>; projects: string[]; jqls: string[]; where?: string };
+  scopeArgs: { boards: Array<string | number>; filters: Array<string | number>; projects: string[]; jqls: string[]; where?: string };
   include: string[] | null;
   exclude: string[];
   defaultExclude: string[];
@@ -151,10 +156,11 @@ interface Settings {
 function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Settings {
   const cliScope = {
     boards: parseList(args.board),
+    filters: parseList(args.filter),
     projects: parseList(args.project),
     jqls: args.jql ?? [],
   };
-  const hasCliScope = cliScope.boards.length + cliScope.projects.length + cliScope.jqls.length > 0;
+  const hasCliScope = cliScope.boards.length + cliScope.filters.length + cliScope.projects.length + cliScope.jqls.length > 0;
   const viewName = args.view ?? (hasCliScope ? undefined : config.defaultView);
   let view: ViewConfig = {};
   if (viewName) {
@@ -169,12 +175,13 @@ function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Setti
     ? { ...cliScope, where: args.where ?? view.where }
     : {
         boards: view.boards ?? [],
+        filters: view.filters ?? [],
         projects: view.projects ?? [],
         jqls: view.jql === undefined ? [] : Array.isArray(view.jql) ? view.jql : [view.jql],
         where: args.where ?? view.where,
       };
-  if (needScope && !scopeArgs.boards.length && !scopeArgs.projects.length && !scopeArgs.jqls.length) {
-    throw new UsageError("Choose what to diff: --board, --project or --jql (or set defaultView in the config file). See jiradiff --help.");
+  if (needScope && !scopeArgs.boards.length && !scopeArgs.filters.length && !scopeArgs.projects.length && !scopeArgs.jqls.length) {
+    throw new UsageError("Choose what to diff: --board, --filter, --project or --jql (or set defaultView in the config file). See jiradiff --help.");
   }
   const include = args.fields ? parseList(args.fields) : view.fields ?? null;
   return {
@@ -259,6 +266,8 @@ async function load(args: Args, config: FileConfig, log: (s: string) => void): P
     scopes,
     ignoreBots: settings.ignoreBots,
     showReverted: settings.showReverted,
+    untilIsNow: until >= now,
+    me: me.accountId,
   };
   return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
 }
@@ -351,7 +360,9 @@ async function runFields(args: Args, config: FileConfig, out: (s: string) => voi
 async function runBoards(args: Args, positionals: string[], out: (s: string) => void, log: (s: string) => void): Promise<void> {
   const format = parseFormat(args.format);
   const client = new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
-  const boards = await client.findBoards(positionals.join(" ") || undefined);
+  const projects = parseList(args.project);
+  if (projects.length > 1) throw new UsageError("boards takes one --project.");
+  const boards = await client.findBoards(positionals.join(" ") || undefined, projects[0]);
   if (format === "json") {
     out(JSON.stringify(boards, null, 2));
     return;
@@ -359,6 +370,22 @@ async function runBoards(args: Args, positionals: string[], out: (s: string) => 
   const iw = Math.max(2, ...boards.map((b) => String(b.id).length));
   const lines = [`${"Id".padEnd(iw)}  ${"Type".padEnd(6)}  ${"Project".padEnd(8)}  Name`];
   for (const b of boards) lines.push(`${String(b.id).padEnd(iw)}  ${b.type.padEnd(6)}  ${(b.projectKey ?? "").padEnd(8)}  ${b.name}`);
+  out(lines.join("\n"));
+}
+
+async function runFilters(args: Args, positionals: string[], out: (s: string) => void, log: (s: string) => void): Promise<void> {
+  const format = parseFormat(args.format);
+  const client = new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
+  const filters = await client.findFilters(positionals.join(" ") || undefined);
+  if (format === "json") {
+    out(JSON.stringify(filters, null, 2));
+    return;
+  }
+  const iw = Math.max(2, ...filters.map((f) => f.id.length));
+  const nw = Math.min(40, Math.max(4, ...filters.map((f) => f.name.length)));
+  const lines = [`${"Id".padEnd(iw)}  ${"Name".padEnd(nw)}  JQL`];
+  for (const f of filters) lines.push(`${f.id.padEnd(iw)}  ${truncate(f.name, nw).padEnd(nw)}  ${truncate(f.jql, 100)}`);
+  if (!filters.length) lines.push("(no saved filters match)");
   out(lines.join("\n"));
 }
 
@@ -388,10 +415,14 @@ export async function main(argv: string[]): Promise<number> {
       await runBoards(args, rest, out, log);
       return 0;
     }
+    if (command === "filters") {
+      await runFilters(args, rest, out, log);
+      return 0;
+    }
     const { config } = loadConfig(args.config);
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "fields") await runFields(args, config, out, log);
-    else throw new UsageError(`Unknown command "${command}". Commands: diff, fields, boards, rules.`);
+    else throw new UsageError(`Unknown command "${command}". Commands: diff, fields, boards, filters, rules.`);
     return 0;
   } catch (err) {
     if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {

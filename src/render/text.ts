@@ -3,7 +3,7 @@
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, plural, textLines, truncate } from "./common.ts";
+import { describeChange, describeColumn, plural, scopeTags, textLines, truncate } from "./common.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -36,7 +36,8 @@ export function summaryLine(r: Report): string {
   const parts = [plural(s.issues, "issue") + " changed"];
   if (s.newIssues) parts.push(`${s.newIssues} new`);
   if (s.movedToDone) parts.push(`${s.movedToDone} done`);
-  if (s.leftScope) parts.push(`${s.leftScope} left scope`);
+  if (s.joinedScope) parts.push(`${s.joinedScope} joined`);
+  if (s.leftScope) parts.push(`${s.leftScope} left`);
   if (s.comments) parts.push(plural(s.comments, "comment"));
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
@@ -80,9 +81,11 @@ function fieldLine(c: FieldChange, r: Report, opts: TextOptions, p: ReturnType<t
 }
 
 function issueBlock(d: IssueDiff, r: Report, opts: TextOptions, p: ReturnType<typeof palette>, nameWidth: number): string[] {
+  const st = scopeTags(d, r);
   const tags = [
     d.isNew ? p.green("[NEW]") : null,
-    d.leftScopeIds.length ? p.yellow("[LEFT SCOPE]") : null,
+    ...st.joined.map((l) => p.green(`[JOINED${l ? ` ${l}` : ""}]`)),
+    ...st.left.map((l) => p.yellow(`[LEFT${l ? ` ${l}` : ""}]`)),
     d.attention.length ? p.red("[!]") : null,
   ].filter(Boolean);
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).join(" · ");
@@ -136,7 +139,12 @@ export function renderText(r: Report, opts: TextOptions): string {
   const nameWidth = Math.min(28, Math.max(14, ...r.issues.flatMap((d) => d.changes.map((c) => c.field.length))));
   for (const s of r.summary.byScope) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
-    const extra = [s.newIssues ? `${s.newIssues} new` : null, s.movedToDone ? `${s.movedToDone} done` : null, s.leftScope ? `${s.leftScope} left` : null]
+    const extra = [
+      s.newIssues ? `${s.newIssues} new` : null,
+      s.movedToDone ? `${s.movedToDone} done` : null,
+      s.joinedScope ? `${s.joinedScope} joined` : null,
+      s.leftScope ? `${s.leftScope} left` : null,
+    ]
       .filter(Boolean)
       .join(" · ");
     out.push("", p.bold(`━━ ${s.title} · ${plural(s.issues, "issue")}${extra ? ` · ${extra}` : ""}`));

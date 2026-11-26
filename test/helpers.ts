@@ -49,6 +49,9 @@ export const FIELDS: FieldMeta[] = [
   { id: "customfield_10003", name: "Flagged", custom: true, schemaType: "array", itemsType: "option" },
   { id: "customfield_11229", name: "Acceptance Criteria", custom: true, schemaType: "string", schemaCustom: "com.atlassian.jira.plugin.system.customfieldtypes:textarea" },
   { id: "customfield_10016", name: "Story Points", custom: true, schemaType: "number" },
+  { id: "fixVersions", name: "Fix versions", custom: false, schemaType: "array", itemsType: "version" },
+  { id: "components", name: "Components", custom: false, schemaType: "array", itemsType: "component" },
+  { id: "issuetype", name: "Issue Type", custom: false, schemaType: "issuetype" },
 ];
 
 export function issue(over: Partial<IssueRecord> = {}): IssueRecord {
@@ -99,6 +102,7 @@ export function context(over: Partial<DiffContext> = {}, sel: Partial<FieldSelec
     scopes: [BOARD],
     ignoreBots: false,
     showReverted: false,
+    untilIsNow: false,
     ...over,
   };
 }

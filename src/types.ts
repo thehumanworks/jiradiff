@@ -1,5 +1,7 @@
 // Shared data shapes. Raw Jira payloads are normalised into these types in jira.ts.
 
+import type { JqlState } from "./jql.ts";
+
 export type StatusCategory = "new" | "indeterminate" | "done" | "unknown";
 
 export interface StatusInfo {
@@ -59,6 +61,8 @@ export interface IssueRecord {
   created: number;
   histories: ChangeHistory[];
   comments: IssueComment[];
+  /** Field values now, for evaluating scope JQL at other times. Absent in some tests. */
+  stateNow?: JqlState;
   /** Scopes whose JQL matches the issue now. */
   inScopeIds: string[];
   /** Scopes whose JQL does not match now, but which the issue may have left during the window. */
@@ -70,7 +74,7 @@ export interface BoardColumn {
   statusIds: string[];
 }
 
-export type ScopeKind = "board" | "project" | "jql";
+export type ScopeKind = "board" | "filter" | "project" | "jql";
 
 export interface Scope {
   id: string;
@@ -82,9 +86,10 @@ export interface Scope {
   baseJql: string;
   /** The --where clause, if any. */
   where?: string;
-  /** Project keys used to look for issues that left the scope during the window. */
+  /** Project keys, names or ids, used to look for issues that left the scope during the window. */
   projectKeys: string[];
   boardId?: number;
+  filterId?: string;
   /** Board columns in left-to-right order. Only for boards. */
   columns?: BoardColumn[];
 }

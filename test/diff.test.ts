@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { diffIssue } from "../src/diff.ts";
+import { stateFromFields } from "../src/jql.ts";
 import { BOARD, H, T0, bot, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 
 const inWindow = (h: number): number => T0 + h * H;
@@ -210,5 +211,68 @@ describe("leaving a scope", () => {
       context({ scopes: [{ ...BOARD, columns: [{ name: "Doing", statusIds: ["2"] }] }] }),
     );
     expect(d).toBeNull();
+  });
+});
+
+describe("scope membership from the JQL at the start and the end", () => {
+  const aiout = { ...BOARD, id: "board:2", label: "AI Outreach", jql: "project = ABC AND fixVersion = AIOUT", baseJql: "project = ABC AND fixVersion = AIOUT" };
+  const stateNow = (versions: string[]) =>
+    stateFromFields("1001", "ABC-1", {
+      project: { id: "1", key: "ABC", name: "Alpha" },
+      issuetype: { id: "7", name: "Story" },
+      status: { id: "2", name: "In Progress" },
+      fixVersions: versions.map((v, i) => ({ id: String(100 + i), name: v })),
+    });
+  const addVersion = (at: number, v: string) => hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: null, fromText: null, to: "100", toText: v }]);
+  const removeVersion = (at: number, v: string) => hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: "100", fromText: v, to: null, toText: null }]);
+
+  test("an old issue that got the fix version joined the board", () => {
+    const d = diffIssue(issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    expect(d.joinedScopeIds).toEqual([aiout.id]);
+    expect(d.leftScopeIds).toEqual([]);
+    const fv = d.changes.find((c) => c.fieldId === "fixVersions")!;
+    expect([fv.kind, fv.added, fv.removed]).toEqual(["set", ["AIOUT"], []]);
+  });
+
+  test("an issue whose fix version was removed left the board", () => {
+    const d = diffIssue(
+      issue({ stateNow: stateNow([]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [removeVersion(inWindow(2), "AIOUT")] }),
+      context({ scopes: [aiout], untilIsNow: true }),
+    )!;
+    expect(d.leftScopeIds).toEqual([aiout.id]);
+    expect(d.scopeIds).toEqual([]);
+  });
+
+  test("an issue that never had the version did not leave, even when a filter field changed", () => {
+    const d = diffIssue(
+      issue({ stateNow: stateNow(["OTHER"]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [hist(inWindow(2), [item("issuetype", "Story", "Task", { from: "7", to: "8" })])] }),
+      context({ scopes: [aiout], untilIsNow: true }),
+    );
+    expect(d).toBeNull();
+  });
+
+  test("a past window uses the state at its end, not now", () => {
+    // Joined during the window, left after it: a member at the end of the window, and it joined.
+    const d = diffIssue(
+      issue({ stateNow: stateNow([]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT"), removeVersion(inWindow(40), "AIOUT")] }),
+      context({ scopes: [aiout], untilIsNow: false }),
+    )!;
+    expect(d.scopeIds).toEqual([aiout.id]);
+    expect(d.joinedScopeIds).toEqual([aiout.id]);
+  });
+
+  test("new issues are new, not joined; scope changes need the scope pseudo-field", () => {
+    const d = diffIssue(issue({ created: inWindow(1), stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(1), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    expect(d.isNew).toBe(true);
+    expect(d.joinedScopeIds).toEqual([]);
+    const onlyStatus = diffIssue(issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }, { include: ["status"] }));
+    expect(onlyStatus).toBeNull();
+  });
+
+  test("when the evaluator disagrees with Jira about now, the heuristic decides", () => {
+    // Jira says the issue matches now, the evaluator says it does not (e.g. an unknown alias): trust Jira, claim no join.
+    const d = diffIssue(issue({ stateNow: stateNow(["OTHER"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "OTHER")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    expect(d.scopeIds).toEqual([aiout.id]);
+    expect(d.joinedScopeIds).toEqual([]);
   });
 });

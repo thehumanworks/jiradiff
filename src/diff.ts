@@ -16,6 +16,7 @@ import {
   type FieldRef,
   type FieldSelector,
 } from "./fields.ts";
+import { evaluate, stateAt, tryParseJql, type Node } from "./jql.ts";
 import { lineDiff, type TextDiff } from "./textdiff.ts";
 import { formatDateTime, zonedParts } from "./time.ts";
 import type { Author, ChangeItem, IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
@@ -84,7 +85,10 @@ export interface IssueDiff {
   assignee: string | null;
   created: number;
   isNew: boolean;
+  /** Scopes the issue is in at the end of the window. */
   scopeIds: string[];
+  /** Scopes the issue was not in at the start of the window and is in at the end (not counting new issues). */
+  joinedScopeIds: string[];
   /** Scopes the issue was in at the start of the window and is not in at the end. */
   leftScopeIds: string[];
   primaryScopeId: string;
@@ -121,6 +125,10 @@ export interface DiffContext {
   scopes: Scope[];
   ignoreBots: boolean;
   showReverted: boolean;
+  /** True when the window ends now, so Jira's own JQL answer is the membership at the end. */
+  untilIsNow: boolean;
+  /** Account id of the API user, for currentUser() in scope JQL. */
+  me?: string;
 }
 
 interface TimedItem {
@@ -272,23 +280,16 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
   const priorityEnd = valueAtEnd(after, "priority");
   const typeEnd = valueAtEnd(after, "issuetype");
 
-  // Did the issue leave a scope during the window? Only if a field used by the scope's JQL changed,
-  // and (for boards) its status at the start was on a board column.
+  // Scope membership at the start and the end of the window.
+  const isNew = issue.created > ctx.since && issue.created <= ctx.until;
   const statusAtStart = inWindow.find((t) => t.item.fieldId === "status");
   const startStatusId = statusAtStart ? blank(statusAtStart.item.from) : statusId;
-  const leftScopeIds = issue.leftScopeCandidateIds.filter((id) => {
-    const scope = scopeById.get(id);
-    if (!scope) return false;
-    const tokens = jqlFieldTokens(scope.baseJql);
-    if (!inWindow.some((t) => jqlReferences(tokens, t.ref))) return false;
-    if (scope.columns?.length && columnIndex(scope, startStatusId) === null) return false;
-    return true;
-  });
-  if (!issue.inScopeIds.length && !leftScopeIds.length) return null;
+  const m = membership(issue, ctx, inWindow, startStatusId, isNew);
+  if (!m.member.length && !m.left.length) return null;
+  const leftScopeIds = m.left;
 
   const orderedScopeIds = ctx.scopes.map((s) => s.id);
-  const primaryScopeId =
-    orderedScopeIds.find((id) => issue.inScopeIds.includes(id)) ?? orderedScopeIds.find((id) => leftScopeIds.includes(id))!;
+  const primaryScopeId = orderedScopeIds.find((id) => m.member.includes(id)) ?? orderedScopeIds.find((id) => m.left.includes(id))!;
   const primaryScope = scopeById.get(primaryScopeId);
 
   // Net change per field. Bot changes stay in the replay so start and end values are right;
@@ -328,9 +329,9 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     }
   }
 
-  const isNew = issue.created > ctx.since && issue.created <= ctx.until;
   const showNew = isNew && ctx.selector(PSEUDO_FIELDS.created);
-  if (!changes.length && !comments.length && !showNew) return null;
+  const showScope = (m.joined.length > 0 || m.left.length > 0) && ctx.selector(PSEUDO_FIELDS.scope);
+  if (!changes.length && !comments.length && !showNew && !showScope) return null;
 
   const times = [
     ...changes.map((c) => c.lastAt),
@@ -350,7 +351,8 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     assignee: assigneeEnd ? assigneeEnd.text : issue.assignee,
     created: issue.created,
     isNew,
-    scopeIds: issue.inScopeIds,
+    scopeIds: m.member,
+    joinedScopeIds: m.joined,
     leftScopeIds,
     primaryScopeId,
     changes: sortChanges(changes),
@@ -363,6 +365,55 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     priorityIdAtEnd: priorityEnd ? priorityEnd.id : issue.priority?.id ?? null,
   });
   return diff;
+}
+
+const astCache = new WeakMap<Scope, Node | null>();
+
+function scopeAst(scope: Scope): Node | null {
+  if (!astCache.has(scope)) astCache.set(scope, tryParseJql(scope.jql));
+  return astCache.get(scope) ?? null;
+}
+
+interface Membership {
+  member: string[];
+  joined: string[];
+  left: string[];
+}
+
+/**
+ * Which scopes the issue was in at the start and at the end of the window.
+ * Jira tells us whether the scope JQL matches now. For other times, the scope JQL is evaluated
+ * on field values rebuilt from the changelog. The evaluator is trusted only when it agrees with
+ * Jira about now. Otherwise, or when the JQL uses something it cannot evaluate, a heuristic decides:
+ * the issue left the scope if a field used by the JQL changed in the window and, on a board,
+ * its status at the start was on a board column. The heuristic never reports "joined".
+ */
+function membership(issue: IssueRecord, ctx: DiffContext, inWindow: TimedItem[], startStatusId: string | null, isNew: boolean): Membership {
+  const out: Membership = { member: [], joined: [], left: [] };
+  const evalCtx = { statuses: ctx.statuses, me: ctx.me };
+  const now = issue.stateNow;
+  const atStartState = now ? stateAt(now, issue.histories, ctx.since) : undefined;
+  const atEndState = now && !ctx.untilIsNow ? stateAt(now, issue.histories, ctx.until) : now;
+  for (const scope of ctx.scopes) {
+    const matchesNow = issue.inScopeIds.includes(scope.id);
+    if (!matchesNow && !issue.leftScopeCandidateIds.includes(scope.id)) continue;
+    const ast = scopeAst(scope);
+    const reliable = !!(ast && now && evaluate(ast, now, evalCtx) === matchesNow);
+    const atEnd = ctx.untilIsNow || !reliable ? matchesNow : (evaluate(ast!, atEndState!, evalCtx) ?? matchesNow);
+    let atStart: boolean | null = isNew ? false : reliable ? evaluate(ast!, atStartState!, evalCtx) : null;
+    if (atStart === null) {
+      if (atEnd) atStart = true;
+      else {
+        const tokens = jqlFieldTokens(scope.jql);
+        atStart =
+          inWindow.some((t) => jqlReferences(tokens, t.ref)) && !(scope.columns?.length && columnIndex(scope, startStatusId) === null);
+      }
+    }
+    if (atEnd) out.member.push(scope.id);
+    if (atStart && !atEnd) out.left.push(scope.id);
+    if (!atStart && atEnd && !isNew) out.joined.push(scope.id);
+  }
+  return out;
 }
 
 const GROUP_ORDER: FieldGroup[] = ["workflow", "people", "dates", "planning", "content", "links", "time", "other"];

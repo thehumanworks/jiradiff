@@ -7,6 +7,7 @@ import type { JiraCredentials } from "./jira.ts";
 
 export interface ViewConfig {
   boards?: Array<string | number>;
+  filters?: Array<string | number>;
   projects?: string[];
   jql?: string | string[];
   where?: string;

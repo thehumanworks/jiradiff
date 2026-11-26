@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { collect } from "../src/collect.ts";
 import { credentialsFromEnv } from "../src/config.ts";
 import { JiraClient, JiraError, parseJiraDate, type FetchLike } from "../src/jira.ts";
-import { stripOrderBy } from "../src/scope.ts";
+import { resolveScopes, stripOrderBy } from "../src/scope.ts";
 import { BOARD, T0 } from "./helpers.ts";
 
 type Handler = (method: string, path: string, body: any) => { status?: number; json?: unknown; headers?: Record<string, string> };
@@ -93,6 +93,35 @@ describe("collect", () => {
     expect(byKey["ABC-1"]!.comments[0]!.author.isBot).toBe(true);
     const outQuery = calls.find((c) => c.body?.jql?.includes("NOT ("))!.body.jql;
     expect(outQuery).toBe('(project in ("ABC")) AND (updated >= "2026/11/25 11:59") AND (NOT (project = ABC AND status != Closed))');
+  });
+});
+
+describe("parsing and scopes", () => {
+  test("a changelog item without a toString key reads as null, not as Object.prototype.toString", async () => {
+    const { client } = fakeJira(() => ({ json: { issueChangeLogs: [{ issueId: "1", changeHistories: [{ id: "1", created: 1, author: {}, items: [{ field: "Fix Version", fieldId: "fixVersions", from: "7", fromString: "API2" }] }] }] } }));
+    const logs = await client.changelogs(["1"]);
+    expect(logs.get("1")![0]!.items[0]).toMatchObject({ from: "7", fromText: "API2", to: null, toText: null });
+  });
+
+  test("--filter resolves a saved filter by name and finds its projects in the JQL", async () => {
+    const { client } = fakeJira((_m, p) => {
+      if (p.startsWith("/rest/api/3/filter/search")) return { json: { values: [{ id: "16112", name: "AIOUT", jql: "project in (SQUAD) AND fixVersion = AIOUT ORDER BY Rank ASC" }, { id: "16113", name: "AIOUT old" }], isLast: true } };
+      return { status: 404 };
+    });
+    const [scope] = await resolveScopes(client, { boards: [], filters: ["aiout"], projects: [], jqls: [], where: "assignee = currentUser()" });
+    expect(scope).toMatchObject({
+      id: "filter:16112",
+      kind: "filter",
+      label: "AIOUT",
+      baseJql: "project in (SQUAD) AND fixVersion = AIOUT",
+      jql: "(project in (SQUAD) AND fixVersion = AIOUT) AND (assignee = currentUser())",
+      projectKeys: ["SQUAD"],
+    });
+  });
+
+  test("an ambiguous filter name lists the candidates", async () => {
+    const { client } = fakeJira(() => ({ json: { values: [{ id: "1", name: "Team A" }, { id: "2", name: "Team AB" }], isLast: true } }));
+    await expect(resolveScopes(client, { boards: [], filters: ["team"], projects: [], jqls: [] })).rejects.toThrow(/More than one saved filter/);
   });
 });
 

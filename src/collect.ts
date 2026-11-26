@@ -1,11 +1,12 @@
 // Fetch the issues that may have changed in the window, with their changelog and comments.
 
 import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
-import { andJql, quoteJql } from "./scope.ts";
+import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
+import { andJql, jqlValue, quoteJql } from "./scope.ts";
 import { formatJqlDate } from "./time.ts";
 import type { IssueRecord, Scope } from "./types.ts";
 
-export const SEARCH_FIELDS = ["summary", "status", "assignee", "issuetype", "priority", "created", "project", "comment"];
+export const SEARCH_FIELDS = [...new Set(["summary", "created", "comment", ...STATE_SEARCH_FIELDS])];
 
 export interface CollectOptions {
   since: number;
@@ -48,15 +49,20 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
     for (const raw of res.issues) add(raw, scope.id, false);
 
     // Issues that no longer match the scope but changed in the window may have left it (closed, moved, ...).
-    if (scope.kind !== "project" && scope.projectKeys.length) {
+    // A plain project scope can only be left by moving the issue, so it needs this only with --where.
+    if (scope.projectKeys.length && (scope.kind !== "project" || scope.where)) {
       const outJql = andJql(
-        `project in (${scope.projectKeys.map(quoteJql).join(", ")})`,
+        `project in (${scope.projectKeys.map(jqlValue).join(", ")})`,
         updatedClause,
-        `NOT (${scope.baseJql})`,
-        scope.where,
+        `NOT (${scope.jql})`,
       );
       try {
         const out = await client.search(outJql, SEARCH_FIELDS, opts.maxIssues);
+        if (out.truncated) {
+          warnings.push(
+            `${scope.label}: more than ${opts.maxIssues} issues outside the scope changed since the start of the window; only the first ${opts.maxIssues} were checked for having left it. Use a more recent window or raise --max-issues.`,
+          );
+        }
         for (const raw of out.issues) add(raw, scope.id, true);
       } catch (err) {
         warnings.push(`${scope.label}: could not look for issues that left the board (${(err as Error).message}).`);
@@ -89,6 +95,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
       created,
       histories: changelogs.get(c.raw.id) ?? [],
       comments,
+      stateNow: stateFromFields(c.raw.id, c.raw.key, f),
       inScopeIds: [...c.inScope],
       leftScopeCandidateIds: [...c.left].filter((id) => !c.inScope.has(id)),
     });

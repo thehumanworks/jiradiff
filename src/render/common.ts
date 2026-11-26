@@ -1,6 +1,13 @@
 // Helpers shared by the text and Markdown renderers.
 
-import type { FieldChange } from "../diff.ts";
+import type { FieldChange, IssueDiff } from "../diff.ts";
+import type { Report } from "../report.ts";
+
+/** Scope tags for an issue: "joined" and "left", naming the scope when the report has more than one. */
+export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: string[] } {
+  const label = (id: string): string => (r.scopes.length > 1 ? r.scopes.find((s) => s.id === id)?.title.replace(/ \((board|filter) \d+\)$/, "") ?? id : "");
+  return { joined: d.joinedScopeIds.map(label), left: d.leftScopeIds.map(label) };
+}
 
 export function truncate(s: string, max: number): string {
   const one = s.replace(/\s+/g, " ").trim();

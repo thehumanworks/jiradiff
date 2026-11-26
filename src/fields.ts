@@ -24,6 +24,8 @@ export const DEFAULT_EXCLUDE = ["Rank", "RemoteWorkItemLink", "RemoteIssueLink",
 export const PSEUDO_FIELDS = {
   created: { key: "created", name: "Created", group: "workflow" as FieldGroup },
   comment: { key: "comment", name: "Comment", group: "content" as FieldGroup },
+  /** An issue joined or left a scope (board, filter, ...) during the window. */
+  scope: { key: "scope", name: "Scope", group: "workflow" as FieldGroup },
 };
 
 export function norm(s: string | undefined | null): string {
@@ -53,7 +55,21 @@ export interface FieldRef {
   meta?: FieldMeta;
 }
 
-const SET_FIELDS = new Set(["attachment", "link", "remoteworkitemlink", "remoteissuelink", "fixversion", "version", "component", "worklogid"]);
+// Fields whose changelog records each added or removed value as its own item.
+const SET_FIELDS = new Set([
+  "attachment",
+  "link",
+  "remoteworkitemlink",
+  "remoteissuelink",
+  "fixversion",
+  "fixversions",
+  "version",
+  "versions",
+  "affectsversions",
+  "component",
+  "components",
+  "worklogid",
+]);
 const LIST_FIELDS: Record<string, RegExp> = { labels: /\s+/, sprint: /,\s*/ };
 
 const WORKFLOW = new Set(["status", "resolution", "flagged", "workflow", "key", "project"]);
@@ -214,8 +230,12 @@ const JQL_ALIASES: Record<string, string[]> = {
   issuetype: ["issuetype", "type"],
   resolution: ["resolution", "resolved", "resolutiondate"],
   fixversion: ["fixversion"],
+  fixversions: ["fixversion"],
   version: ["affectedversion"],
+  versions: ["affectedversion"],
+  affectsversions: ["affectedversion"],
   component: ["component"],
+  components: ["component"],
   issueparentassociation: ["parent", "epiclink", "parentepic"],
   parent: ["parent", "epiclink", "parentepic"],
   sprint: ["sprint"],

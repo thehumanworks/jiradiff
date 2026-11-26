@@ -6,6 +6,7 @@
   "views": {
     "daily": {
       "boards": [42, "Platform Kanban"],
+      "filters": ["Release 4.2"],
       "projects": ["SUP"],
       "since": "24h"
     },

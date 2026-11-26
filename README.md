@@ -55,6 +55,7 @@ doppler run --project tools --config atlassian -- jiradiff --board 42
 
 ```sh
 jiradiff --board "Team Board" --project SUP                # last 24 hours
+jiradiff --filter "Release 4.2"                             # a saved filter, by name or id
 jiradiff -b 42 --since monday                              # this week
 jiradiff -b 42 --since 2026-11-01 --until 2026-11-08       # a past week
 jiradiff -b 42 --fields @workflow,@people,duedate          # only some fields
@@ -64,7 +65,9 @@ jiradiff -b 42 --log                                       # every change, in ti
 jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format json                               # for agents and scripts
 jiradiff fields -b 42 --since 7d                           # which fields changed? pick from these
-jiradiff boards integration                                 # find board ids
+jiradiff boards integration                                 # find board ids by name
+jiradiff boards -p APP                                      # all boards of a project
+jiradiff filters release                                    # find saved filters (id, name, JQL)
 jiradiff rules                                              # list the attention rules
 ```
 
@@ -85,16 +88,22 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 | Option | Meaning |
 |---|---|
 | `-b, --board <id\|name>` | The board's saved filter. It also maps statuses to board columns, so status changes show the column move. |
+| `-F, --filter <id\|name>` | A saved filter (JQL), by id or name. |
 | `-p, --project <key>` | All issues in the project. |
 | `-q, --jql <jql>` | Any JQL. |
 | `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
 
 Repeat an option or separate values with commas. The output has one section per scope. An issue that matches more than one scope shows in the first one only.
 
-**Issues that left a board.** A board filter such as `status != Closed` no longer matches an issue that was closed during the window. `jiradiff` also searches the board's projects for changed issues that do *not* match the filter now. It reports such an issue as `[LEFT SCOPE]` only when both of these are true:
+**Issues that joined or left a scope.** A scope's JQL is evaluated now by Jira. For example, a board filter `fixVersion = "Release 4.2"` stops matching an issue when someone moves the issue to another version. `jiradiff` therefore also searches the scope's projects for changed issues that do *not* match now. It then decides membership at the start and at the end of the window:
 
-- a field that the filter uses (status, type, sprint, ...) changed in the window;
-- for boards, the issue's status at the start of the window was on a board column.
+1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter and parent.
+2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
+3. It trusts this result only when the same evaluation on today's values agrees with Jira's own answer.
+
+An issue that was in the scope at the start and not at the end is `[LEFT]`. An existing issue that was not in the scope at the start and is at the end is `[JOINED]` (new issues are `[NEW]` instead). The output names the scope when the report has more than one.
+
+When the JQL uses something the evaluator cannot handle (`openSprints()`, `WAS`, custom fields, ...), a fallback decides. The issue counts as left only if a field that the JQL uses changed in the window and, for boards, its status at the start was on a board column. The fallback never reports "joined".
 
 ### Fields
 
@@ -103,7 +112,7 @@ All fields that Jira keeps in its change history are available. Select them with
 - field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
 - globs: `"Date-In*"`;
 - groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`;
-- pseudo-fields: `created` (new issues) and `comment` (comments are not in the changelog, so `jiradiff` reads them separately).
+- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) and `scope` (issues that joined or left a scope).
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
@@ -162,11 +171,11 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
   "mode": "net",                       // "log" adds an "events" array
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
   "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "..." }],
-  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
+  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
   "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],
   "issues": [{
     "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "assignee": "...",  // values at the end of the window
-    "isNew": false, "scopeIds": ["board:42"], "leftScopeIds": [],
+    "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
     "changes": [{
       "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",       // kind: scalar | set | text
       "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001",
@@ -187,7 +196,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 ## How it works, and limits
 
 1. Resolve each scope to JQL. A board uses its saved filter, without `ORDER BY`.
-2. Search `(<scope JQL>) AND updated >= <since>`. For boards, also search the board's projects for changed issues that no longer match the filter.
+2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
@@ -196,7 +205,8 @@ Limits:
 - Only changes that Jira records in the change history are visible. Comments come from the comment API. Work log entries show only as time-tracking field changes.
 - JQL dates have minute precision and use the API user's profile time zone. `jiradiff` handles this and searches one minute early.
 - JQL functions that depend on the time (such as `openSprints()`) are evaluated now, not at the start of the window.
-- The "left scope" check is a heuristic (see above).
+- Joined and left are exact only for the fields listed above; otherwise a fallback decides (see above).
+- For a window far in the past, many issues outside the scope have changed since its start. Only the first `--max-issues` of them are checked for having left the scope, and a warning says so.
 - Issues per scope are capped at 2000 by default (`--max-issues`). A warning says when the cap cuts results.
 - The changelog shows what the API user is allowed to see.
 
@@ -215,7 +225,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 |---|---|
 | `src/cli.ts` | Options, commands, wiring |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
-| `src/scope.ts` | Boards, projects and JQL to scopes |
+| `src/scope.ts` | Boards, filters, projects and JQL to scopes |
+| `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
 | `src/attention.ts` | "Needs attention" rules |

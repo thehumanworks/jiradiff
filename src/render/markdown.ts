@@ -3,7 +3,7 @@
 import type { IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, textLines, truncate } from "./common.ts";
+import { describeChange, describeColumn, scopeTags, textLines, truncate } from "./common.ts";
 import { summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
@@ -14,7 +14,13 @@ export interface MarkdownOptions {
 const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
 
 function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] {
-  const tags = [d.isNew ? "🆕 new" : null, d.leftScopeIds.length ? "↩ left scope" : null, d.attention.length ? "⚠ attention" : null].filter(Boolean);
+  const st = scopeTags(d, r);
+  const tags = [
+    d.isNew ? "🆕 new" : null,
+    ...st.joined.map((l) => `➕ joined${l ? ` ${esc(l)}` : " scope"}`),
+    ...st.left.map((l) => `↩ left${l ? ` ${esc(l)}` : " scope"}`),
+    d.attention.length ? "⚠ attention" : null,
+  ].filter(Boolean);
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).map((x) => esc(String(x)));
   const out = [`### [${d.key}](${d.url}) ${esc(d.summary)}`, `_${facts.join(" · ")}_${tags.length ? ` — ${tags.join(", ")}` : ""}`, ""];
   const tz = r.window.timezone;
@@ -78,7 +84,13 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
 
   for (const s of r.summary.byScope) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
-    out.push(`## ${esc(s.title)} — ${s.issues} changed${s.newIssues ? `, ${s.newIssues} new` : ""}${s.movedToDone ? `, ${s.movedToDone} done` : ""}`, "");
+    const extra = [
+      s.newIssues ? `${s.newIssues} new` : "",
+      s.movedToDone ? `${s.movedToDone} done` : "",
+      s.joinedScope ? `${s.joinedScope} joined` : "",
+      s.leftScope ? `${s.leftScope} left` : "",
+    ].filter(Boolean);
+    out.push(`## ${esc(s.title)} — ${s.issues} changed${extra.length ? `, ${extra.join(", ")}` : ""}`, "");
     if (!own.length) out.push("_No changes in this window._", "");
     for (const d of own) out.push(...issueSection(d, r, opts));
   }

@@ -13,6 +13,8 @@ export interface ScopeSummary {
   issues: number;
   newIssues: number;
   movedToDone: number;
+  /** Issues that joined or left this scope, wherever they are listed. */
+  joinedScope: number;
   leftScope: number;
   comments: number;
   attention: number;
@@ -32,12 +34,13 @@ export interface Report {
   site: string;
   generatedAt: number;
   window: { since: number; until: number; timezone: string };
-  scopes: Array<{ id: string; kind: string; title: string; jql: string; boardId?: number }>;
+  scopes: Array<{ id: string; kind: string; title: string; jql: string; boardId?: number; filterId?: string }>;
   fields: { include: string[] | null; exclude: string[]; ignoreBots: boolean; showReverted: boolean };
   summary: {
     issues: number;
     newIssues: number;
     movedToDone: number;
+    joinedScope: number;
     leftScope: number;
     comments: number;
     attention: number;
@@ -87,7 +90,8 @@ export function buildReport(input: ReportInput): Report {
       issues: own.length,
       newIssues: own.filter((d) => d.isNew).length,
       movedToDone: own.filter(movedToDone).length,
-      leftScope: own.filter((d) => d.leftScopeIds.includes(s.id)).length,
+      joinedScope: diffs.filter((d) => d.joinedScopeIds.includes(s.id)).length,
+      leftScope: diffs.filter((d) => d.leftScopeIds.includes(s.id)).length,
       comments: own.reduce((n, d) => n + d.comments.length, 0),
       attention: own.filter((d) => d.attention.length).length,
     };
@@ -103,12 +107,13 @@ export function buildReport(input: ReportInput): Report {
     site: input.site,
     generatedAt: input.now,
     window: { since: ctx.since, until: ctx.until, timezone: ctx.timezone },
-    scopes: ctx.scopes.map((s) => ({ id: s.id, kind: s.kind, title: scopeTitle(s), jql: s.jql, boardId: s.boardId })),
+    scopes: ctx.scopes.map((s) => ({ id: s.id, kind: s.kind, title: scopeTitle(s), jql: s.jql, boardId: s.boardId, filterId: s.filterId })),
     fields: { ...input.fields, ignoreBots: ctx.ignoreBots, showReverted: ctx.showReverted },
     summary: {
       issues: diffs.length,
       newIssues: diffs.filter((d) => d.isNew).length,
       movedToDone: diffs.filter(movedToDone).length,
+      joinedScope: diffs.filter((d) => d.joinedScopeIds.length).length,
       leftScope: diffs.filter((d) => d.leftScopeIds.length).length,
       comments: diffs.reduce((n, d) => n + d.comments.length, 0),
       attention: diffs.filter((d) => d.attention.length).length,

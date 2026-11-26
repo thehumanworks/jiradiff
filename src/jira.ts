@@ -42,6 +42,13 @@ export interface Board {
   projectKey?: string;
 }
 
+export interface SavedFilter {
+  id: string;
+  name: string;
+  jql: string;
+  owner?: string;
+}
+
 export interface BoardConfig {
   id: number;
   name: string;
@@ -84,15 +91,20 @@ export function toStatus(raw: any): StatusInfo | null {
 }
 
 function toItem(raw: any): ChangeItem {
-  const s = (v: unknown): string | null => (v === undefined || v === null ? null : String(v));
+  // Read own keys only: a missing "toString" key must not pick up Object.prototype.toString.
+  const s = (key: string): string | null => {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) return null;
+    const v = raw[key];
+    return v === undefined || v === null ? null : String(v);
+  };
   return {
-    field: String(raw.field ?? ""),
-    fieldId: raw.fieldId ?? undefined,
-    fieldType: raw.fieldtype ?? undefined,
-    from: s(raw.from),
-    fromText: s(raw.fromString),
-    to: s(raw.to),
-    toText: s(raw.toString),
+    field: s("field") ?? "",
+    fieldId: s("fieldId") ?? undefined,
+    fieldType: s("fieldtype") ?? undefined,
+    from: s("from"),
+    fromText: s("fromString"),
+    to: s("to"),
+    toText: s("toString"),
   };
 }
 
@@ -234,11 +246,12 @@ export class JiraClient {
     return { key: String(p.key), name: String(p.name) };
   }
 
-  async findBoards(name?: string): Promise<Board[]> {
+  async findBoards(name?: string, project?: string): Promise<Board[]> {
     const out: Board[] = [];
     for (let startAt = 0; ; ) {
       const q = new URLSearchParams({ startAt: String(startAt), maxResults: "50" });
       if (name) q.set("name", name);
+      if (project) q.set("projectKeyOrId", project);
       const page = await this.request<any>("GET", `/rest/agile/1.0/board?${q}`);
       for (const b of page.values ?? []) {
         out.push({ id: b.id, name: b.name, type: b.type, projectKey: b.location?.projectKey });
@@ -276,6 +289,21 @@ export class JiraClient {
   async filterJql(id: string): Promise<{ name: string; jql: string }> {
     const f = await this.request<any>("GET", `/rest/api/3/filter/${encodeURIComponent(id)}`);
     return { name: String(f.name ?? ""), jql: String(f.jql ?? "") };
+  }
+
+  /** Saved filters the API user can see, optionally by (partial) name. */
+  async findFilters(name?: string, max = 500): Promise<SavedFilter[]> {
+    const out: SavedFilter[] = [];
+    for (let startAt = 0; out.length < max; ) {
+      const q = new URLSearchParams({ startAt: String(startAt), maxResults: "100", expand: "jql,owner" });
+      if (name) q.set("filterName", name);
+      const page = await this.request<any>("GET", `/rest/api/3/filter/search?${q}`);
+      const values = page.values ?? [];
+      for (const f of values) out.push({ id: String(f.id), name: String(f.name), jql: String(f.jql ?? ""), owner: f.owner?.displayName });
+      startAt += values.length;
+      if (page.isLast !== false || !values.length) break;
+    }
+    return out;
   }
 
   /** All issues matching the JQL, following nextPageToken. Stops at `max` issues. */
