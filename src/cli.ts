@@ -2,7 +2,6 @@
 // jiradiff: show what changed in Jira between two points in time.
 
 import { parseArgs } from "node:util";
-import { ATTENTION_RULES } from "./attention.ts";
 import { collect } from "./collect.ts";
 import { credentialsFromEnv, loadConfig, type FileConfig, type ViewConfig } from "./config.ts";
 import type { DiffContext } from "./diff.ts";
@@ -11,36 +10,62 @@ import {
   FIELD_GROUPS,
   FieldCatalog,
   PSEUDO_FIELDS,
+  GROUP_NAMES,
   makeSelector,
   parseList,
   resolveField,
+  selectableFields,
+  unknownFieldTokens,
   type FieldGroup,
 } from "./fields.ts";
+import { didYouMean, suggest } from "./suggest.ts";
 import { JiraClient, JiraError } from "./jira.ts";
+import {
+  boardsListing,
+  fieldCatalogListing,
+  filtersListing,
+  projectsListing,
+  renderListing,
+  rulesListing,
+  statusesListing,
+  usersListing,
+  versionsListing,
+  viewsListing,
+  type Listing,
+} from "./discover.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
-import { truncate } from "./render/common.ts";
 import { renderText } from "./render/text.ts";
 import { buildReport, type Mode } from "./report.ts";
-import { resolveScopes } from "./scope.ts";
+import { resolveScopes, scopeTitle } from "./scope.ts";
 import { assertTimeZone, formatDateTime, parseTime } from "./time.ts";
 import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
 
 export const VERSION = "0.1.0";
 
+const LOOKUP_COMMANDS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
+
 const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in time.
 
 Usage
   jiradiff [diff] [scope] [window] [fields] [output]
-  jiradiff fields [scope] [window]     List the fields that changed, to pick from
-  jiradiff boards [name] [-p <key>]    List boards (id, type, project, name)
-  jiradiff filters [name]              List saved filters (id, name, owner, JQL)
-  jiradiff rules                       List the "needs attention" rules
+
+Find names and ids (an optional [name] narrows the list; -o md|json works too)
+  jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
+  jiradiff filters [name]                         for --filter
+  jiradiff projects [name]                        for --project
+  jiradiff views                                  for --view    (saved in your config file)
+  jiradiff fields [name]                          for --fields / --exclude: every Jira field
+  jiradiff fields [scope] [window]                ... only the fields that changed there
+  jiradiff versions -p <key> [name] [--all]       fix versions, for --jql / --where
+  jiradiff statuses [-p <key>] [name]             statuses, for --jql / --where
+  jiradiff users <name>                           account ids, for --jql / --where
+  jiradiff rules                                  the "needs attention" rules
 
 Scope (repeat or comma-separate; combine freely)
   -b, --board <id|name>     Board. Uses the board's filter and its columns
-  -F, --filter <id|name>    Saved filter, e.g. AIOUT
-  -p, --project <key>       Project
+  -F, --filter <id|name>    Saved filter
+  -p, --project <key|name>  Project
   -q, --jql <jql>           Any JQL
   -w, --where <jql>         Extra JQL for every scope, e.g. "assignee = currentUser()"
       --view <name>         Saved view from the config file
@@ -116,6 +141,8 @@ const OPTIONS = {
   "no-color": { type: "boolean" },
   config: { type: "string" },
   verbose: { type: "boolean", short: "v" },
+  details: { type: "boolean" },
+  all: { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const;
@@ -167,7 +194,10 @@ function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Setti
     const v = config.views?.[viewName];
     if (!v) {
       const names = Object.keys(config.views ?? {});
-      throw new UsageError(`No view "${viewName}" in the config file.${names.length ? ` Views: ${names.join(", ")}` : ""}`);
+      const close = suggest(viewName, names, (n) => [n]);
+      throw new UsageError(
+        `No view "${viewName}" in the config file.${close.length ? didYouMean(close) : names.length ? ` Views: ${names.join(", ")}.` : " The file has no views."} Run "jiradiff views" to list them.`,
+      );
     }
     view = v;
   }
@@ -255,6 +285,14 @@ async function load(args: Args, config: FileConfig, log: (s: string) => void): P
   const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000) });
   warnings.push(...collected.warnings);
 
+  const fieldsKnown = selectableFields(fieldList);
+  for (const [flag, tokens] of [["--fields", settings.include ?? []], ["--exclude", settings.exclude]] as const) {
+    for (const u of unknownFieldTokens([...tokens], fieldsKnown)) {
+      const what = u.token.startsWith("@") ? `is not a field group (groups: ${GROUP_NAMES.map((g) => `@${g}`).join(" ")}).` : "matches no field.";
+      warnings.push(`${flag} "${u.token}" ${what}${didYouMean(u.suggestions)} Search with: jiradiff fields ${u.token.replace(/^@|\*/g, "")}`);
+    }
+  }
+
   const ctx: DiffContext = {
     since,
     until,
@@ -293,100 +331,70 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   }
 }
 
-interface FieldStat {
-  key: string;
-  field: string;
-  fieldId: string | null;
-  group: FieldGroup;
-  changes: number;
-  issues: number;
-  shown: boolean;
-}
-
-async function runFields(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
-  const format = parseFormat(args.format);
+async function runChangedFields(args: Args, config: FileConfig, nameFilter: string | undefined, log: (s: string) => void): Promise<Listing> {
   const l = await load(args, config, log);
-  const stats = new Map<string, FieldStat & { issueIds: Set<string> }>();
+  type Stat = { field: string; fieldId: string | null; group: FieldGroup; changes: number; issues: number; shown: boolean };
+  const stats = new Map<string, Stat & { issueIds: Set<string> }>();
   for (const issue of l.issues) {
     for (const h of issue.histories) {
       if (h.at <= l.ctx.since || h.at > l.ctx.until) continue;
       if (l.ctx.ignoreBots && h.author.isBot) continue;
       for (const item of h.items) {
         const ref = resolveField(item, l.ctx.catalog);
-        const s = stats.get(ref.key) ?? {
-          key: ref.key,
-          field: ref.name,
-          fieldId: ref.fieldId ?? null,
-          group: ref.group,
-          changes: 0,
-          issues: 0,
-          shown: l.ctx.selector(ref),
-          issueIds: new Set<string>(),
-        };
+        const s = stats.get(ref.key) ?? { field: ref.name, fieldId: ref.fieldId ?? null, group: ref.group, changes: 0, issues: 0, shown: l.ctx.selector(ref), issueIds: new Set<string>() };
         s.changes++;
         s.issueIds.add(issue.id);
         stats.set(ref.key, s);
       }
     }
   }
-  const commentCount = l.issues.reduce(
-    (n, i) => n + i.comments.filter((c) => c.created > l.ctx.since && c.created <= l.ctx.until && !(l.ctx.ignoreBots && c.author.isBot)).length,
-    0,
-  );
-  const rows: FieldStat[] = [...stats.values()]
-    .map(({ issueIds, ...s }) => ({ ...s, issues: issueIds.size }))
+  const comments = l.issues.flatMap((i) => i.comments.filter((c) => c.created > l.ctx.since && c.created <= l.ctx.until && !(l.ctx.ignoreBots && c.author.isBot)).map(() => i.id));
+  const rows: Stat[] = [...stats.values()].map(({ issueIds, ...s }) => ({ ...s, issues: issueIds.size }));
+  if (comments.length) rows.push({ field: "Comment", fieldId: null, group: "content", changes: comments.length, issues: new Set(comments).size, shown: l.ctx.selector(PSEUDO_FIELDS.comment) });
+  const list = rows
+    .filter((r) => !nameFilter || r.field.toLowerCase().includes(nameFilter.toLowerCase()) || (r.fieldId ?? "").toLowerCase().includes(nameFilter.toLowerCase()))
     .sort((a, b) => b.changes - a.changes);
-  if (commentCount) {
-    rows.push({ key: "comment", field: "Comment", fieldId: null, group: "content", changes: commentCount, issues: 0, shown: l.ctx.selector(PSEUDO_FIELDS.comment) });
-  }
-  if (format === "json") {
-    out(JSON.stringify({ window: { since: new Date(l.ctx.since).toISOString(), until: new Date(l.ctx.until).toISOString() }, fields: rows }, null, 2));
-    return;
-  }
-  const head = `Fields changed ${formatDateTime(l.ctx.since, l.tz)} → ${formatDateTime(l.ctx.until, l.tz)} (${l.tz})`;
-  const w = Math.min(40, Math.max(5, ...rows.map((r) => r.field.length)));
-  const iw = Math.max(2, ...rows.map((r) => (r.fieldId ?? "").length));
-  const lines = [head, "", `${"Field".padEnd(w)}  ${"Id".padEnd(iw)}  ${"Group".padEnd(9)}  Changes  Issues  Shown`];
-  for (const r of rows) {
-    lines.push(
-      `${truncate(r.field, w).padEnd(w)}  ${(r.fieldId ?? "").padEnd(iw)}  ${("@" + r.group).padEnd(9)}  ${String(r.changes).padStart(7)}  ${String(r.issues || "").padStart(6)}  ${r.shown ? "yes" : "no"}`,
-    );
-  }
-  if (!rows.length) lines.push("(no changes in this window)");
-  lines.push("", 'Pick fields with --fields, hide them with --exclude. Names, ids and groups work, e.g. --exclude "Date-In*".');
-  out(lines.join("\n"));
+  return {
+    title: `Fields changed ${formatDateTime(l.ctx.since, l.tz)} → ${formatDateTime(l.ctx.until, l.tz)} (${l.tz}) in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}`,
+    columns: ["Field", "Id", "Group", "Changes", "Issues", "Shown"],
+    rows: list.map((r) => [r.field, r.fieldId ?? "", `@${r.group}`, String(r.changes), String(r.issues), r.shown ? "yes" : "no"]),
+    widths: [44],
+    data: { window: { since: new Date(l.ctx.since).toISOString(), until: new Date(l.ctx.until).toISOString() }, fields: list },
+    empty: "No fields changed in this window.",
+    hint: 'Pick fields with --fields, hide them with --exclude. Names, ids and groups work, e.g. --exclude "Date-In*".\nAll Jira fields: jiradiff fields (without a board, filter, project or view).',
+  };
 }
 
-async function runBoards(args: Args, positionals: string[], out: (s: string) => void, log: (s: string) => void): Promise<void> {
-  const format = parseFormat(args.format);
-  const client = new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
+function hasScopeArgs(args: Args): boolean {
+  return Boolean(args.board?.length || args.filter?.length || args.project?.length || args.jql?.length || args.view);
+}
+
+/** Lookup commands. Returns null when `command` is not one of them. */
+async function runLookup(command: string, args: Args, rest: string[], log: (s: string) => void): Promise<Listing | null> {
+  const name = rest.join(" ").trim() || undefined;
   const projects = parseList(args.project);
-  if (projects.length > 1) throw new UsageError("boards takes one --project.");
-  const boards = await client.findBoards(positionals.join(" ") || undefined, projects[0]);
-  if (format === "json") {
-    out(JSON.stringify(boards, null, 2));
-    return;
+  const client = (): JiraClient => new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
+  switch (command) {
+    case "boards":
+      if (projects.length > 1) throw new UsageError("boards takes one --project.");
+      return boardsListing(client(), { name, project: projects[0], details: Boolean(args.details) });
+    case "filters":
+      return filtersListing(client(), { name });
+    case "projects":
+      return projectsListing(client(), { name });
+    case "versions":
+      if (!projects.length) throw new UsageError("versions needs a project: jiradiff versions -p <key>. Run jiradiff projects to find keys.");
+      return versionsListing(client(), { projects, name, all: Boolean(args.all) });
+    case "statuses":
+      return statusesListing(client(), { projects, name });
+    case "users":
+      if (!name) throw new UsageError('users needs part of a name: jiradiff users <name>, e.g. jiradiff users "sam".');
+      return usersListing(client(), { query: name });
+    case "rules":
+      return rulesListing();
+    default:
+      return null;
   }
-  const iw = Math.max(2, ...boards.map((b) => String(b.id).length));
-  const lines = [`${"Id".padEnd(iw)}  ${"Type".padEnd(6)}  ${"Project".padEnd(8)}  Name`];
-  for (const b of boards) lines.push(`${String(b.id).padEnd(iw)}  ${b.type.padEnd(6)}  ${(b.projectKey ?? "").padEnd(8)}  ${b.name}`);
-  out(lines.join("\n"));
-}
-
-async function runFilters(args: Args, positionals: string[], out: (s: string) => void, log: (s: string) => void): Promise<void> {
-  const format = parseFormat(args.format);
-  const client = new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
-  const filters = await client.findFilters(positionals.join(" ") || undefined);
-  if (format === "json") {
-    out(JSON.stringify(filters, null, 2));
-    return;
-  }
-  const iw = Math.max(2, ...filters.map((f) => f.id.length));
-  const nw = Math.min(40, Math.max(4, ...filters.map((f) => f.name.length)));
-  const lines = [`${"Id".padEnd(iw)}  ${"Name".padEnd(nw)}  JQL`];
-  for (const f of filters) lines.push(`${f.id.padEnd(iw)}  ${truncate(f.name, nw).padEnd(nw)}  ${truncate(f.jql, 100)}`);
-  if (!filters.length) lines.push("(no saved filters match)");
-  out(lines.join("\n"));
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -407,22 +415,24 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const [command = "diff", ...rest] = positionals;
-    if (command === "rules") {
-      out(Object.entries(ATTENTION_RULES).map(([code, text]) => `${code.padEnd(18)} ${text}`).join("\n"));
+    const format = parseFormat(args.format);
+    const lookup = await runLookup(command, args, rest, log);
+    if (lookup) {
+      out(renderListing(lookup, format));
       return 0;
     }
-    if (command === "boards") {
-      await runBoards(args, rest, out, log);
-      return 0;
-    }
-    if (command === "filters") {
-      await runFilters(args, rest, out, log);
-      return 0;
-    }
-    const { config } = loadConfig(args.config);
+    const { config, path } = loadConfig(args.config);
     if (command === "diff") await runDiff(args, config, out, log);
-    else if (command === "fields") await runFields(args, config, out, log);
-    else throw new UsageError(`Unknown command "${command}". Commands: diff, fields, boards, filters, rules.`);
+    else if (command === "views") out(renderListing(viewsListing(config, path, args.config), format));
+    else if (command === "fields") {
+      const name = rest.join(" ").trim() || undefined;
+      const listing = hasScopeArgs(args)
+        ? await runChangedFields(args, config, name, log)
+        : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
+      out(renderListing(listing, format));
+    } else {
+      throw new UsageError(`Unknown command "${command}". Commands: diff, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
+    }
     return 0;
   } catch (err) {
     if (err instanceof UsageError || (err as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {

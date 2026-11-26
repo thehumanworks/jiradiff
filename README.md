@@ -64,14 +64,33 @@ jiradiff -b 42 --brief                                     # summary + attention
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format json                               # for agents and scripts
-jiradiff fields -b 42 --since 7d                           # which fields changed? pick from these
-jiradiff boards integration                                 # find board ids by name
-jiradiff boards -p APP                                      # all boards of a project
-jiradiff filters release                                    # find saved filters (id, name, JQL)
-jiradiff rules                                              # list the attention rules
 ```
 
 Run `jiradiff --help` for all options.
+
+### Find names and ids
+
+You do not need to know board names, keys or ids. Each value the options accept has a lookup command. An optional name narrows the list (case is ignored, and part of a name is enough). Each command also takes `-o md` or `-o json`.
+
+| Command | Lists | For |
+|---|---|---|
+| `jiradiff boards [name] [-p <key>] [--details]` | Boards: id, type, project, name. `--details` adds each board's saved filter and its JQL. | `--board` |
+| `jiradiff filters [name]` | Saved filters: id, name, owner, JQL | `--filter` |
+| `jiradiff projects [name]` | Projects: key, name, type, lead | `--project` |
+| `jiradiff views` | Saved views in your config file, and where the file is | `--view` |
+| `jiradiff fields [name]` | Every Jira field: name, id, group; changelog-only and pseudo-fields too | `--fields`, `--exclude` |
+| `jiradiff fields -b <board> --since 7d` | Only the fields that changed there, with counts | `--fields`, `--exclude` |
+| `jiradiff versions -p <key> [name] [--all]` | Fix versions (open ones; `--all` adds released and archived) | `--jql`, `--where` |
+| `jiradiff statuses [-p <key>] [name]` | Statuses and their category | `--jql`, `--where` |
+| `jiradiff users <name>` | Account ids | `--jql`, `--where` |
+| `jiradiff rules` | The "needs attention" rules | reading the output |
+
+Names also forgive small differences:
+
+- `--board ai-outreach` finds "AI Outreach", because case, spaces and punctuation are ignored when that gives one match.
+- `--project "feature squad"` works as well as `--project SQUAD`.
+- A typo fails with a suggestion: `No board matches "outreech". Did you mean: AI Outreach (1733)?`
+- A name in `--fields` or `--exclude` that matches no field gives a warning with suggestions, instead of a silently empty result.
 
 ### The window: from B to A
 
@@ -89,7 +108,7 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 |---|---|
 | `-b, --board <id\|name>` | The board's saved filter. It also maps statuses to board columns, so status changes show the column move. |
 | `-F, --filter <id\|name>` | A saved filter (JQL), by id or name. |
-| `-p, --project <key>` | All issues in the project. |
+| `-p, --project <key\|name>` | All issues in the project. |
 | `-q, --jql <jql>` | Any JQL. |
 | `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
 
@@ -225,7 +244,9 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 |---|---|
 | `src/cli.ts` | Options, commands, wiring |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
-| `src/scope.ts` | Boards, filters, projects and JQL to scopes |
+| `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
+| `src/discover.ts` | Lookup commands (boards, filters, projects, versions, ...) |
+| `src/suggest.ts` | "Did you mean" suggestions |
 | `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |

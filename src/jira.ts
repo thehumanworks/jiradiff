@@ -42,6 +42,34 @@ export interface Board {
   projectKey?: string;
 }
 
+export interface ProjectInfo {
+  id: string;
+  key: string;
+  name: string;
+  type?: string;
+  /** "classic" (company-managed) or "next-gen" (team-managed). */
+  style?: string;
+  lead?: string;
+}
+
+export interface VersionInfo {
+  id: string;
+  name: string;
+  projectKey: string;
+  released: boolean;
+  archived: boolean;
+  startDate?: string;
+  releaseDate?: string;
+}
+
+export interface UserInfo {
+  accountId: string;
+  displayName: string;
+  active: boolean;
+  isBot: boolean;
+  email?: string;
+}
+
 export interface SavedFilter {
   id: string;
   name: string;
@@ -289,6 +317,62 @@ export class JiraClient {
   async filterJql(id: string): Promise<{ name: string; jql: string }> {
     const f = await this.request<any>("GET", `/rest/api/3/filter/${encodeURIComponent(id)}`);
     return { name: String(f.name ?? ""), jql: String(f.jql ?? "") };
+  }
+
+  /** Projects the API user can see, optionally matching a name or key. */
+  async findProjects(query?: string): Promise<ProjectInfo[]> {
+    const out: ProjectInfo[] = [];
+    for (let startAt = 0; ; ) {
+      const q = new URLSearchParams({ startAt: String(startAt), maxResults: "100", expand: "lead" });
+      if (query) q.set("query", query);
+      const page = await this.request<any>("GET", `/rest/api/3/project/search?${q}`);
+      const values = page.values ?? [];
+      for (const p of values) {
+        out.push({ id: String(p.id), key: String(p.key), name: String(p.name), type: p.projectTypeKey, style: p.style, lead: p.lead?.displayName });
+      }
+      startAt += values.length;
+      if (page.isLast !== false || !values.length) break;
+    }
+    return out;
+  }
+
+  async versions(projectKey: string): Promise<VersionInfo[]> {
+    const raw = await this.request<any[]>("GET", `/rest/api/3/project/${encodeURIComponent(projectKey)}/versions`);
+    return raw.map((v) => ({
+      id: String(v.id),
+      name: String(v.name),
+      projectKey,
+      released: Boolean(v.released),
+      archived: Boolean(v.archived),
+      startDate: v.startDate ?? undefined,
+      releaseDate: v.releaseDate ?? undefined,
+    }));
+  }
+
+  /** Statuses used by a project's workflows, with the issue types that use each. */
+  async projectStatuses(projectKey: string): Promise<Array<StatusInfo & { issueTypes: string[] }>> {
+    const raw = await this.request<any[]>("GET", `/rest/api/3/project/${encodeURIComponent(projectKey)}/statuses`);
+    const byId = new Map<string, StatusInfo & { issueTypes: string[] }>();
+    for (const type of raw) {
+      for (const st of type.statuses ?? []) {
+        const s = byId.get(String(st.id)) ?? { ...toStatus(st)!, issueTypes: [] };
+        s.issueTypes.push(String(type.name));
+        byId.set(s.id, s);
+      }
+    }
+    return [...byId.values()];
+  }
+
+  async findUsers(query: string): Promise<UserInfo[]> {
+    const q = new URLSearchParams({ query, maxResults: "50" });
+    const raw = await this.request<any[]>("GET", `/rest/api/3/user/search?${q}`);
+    return raw.map((u) => ({
+      accountId: String(u.accountId),
+      displayName: String(u.displayName ?? ""),
+      active: u.active !== false,
+      isBot: u.accountType === "app",
+      email: u.emailAddress || undefined,
+    }));
   }
 
   /** Saved filters the API user can see, optionally by (partial) name. */

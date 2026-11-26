@@ -1,7 +1,8 @@
 // Turn --board / --filter / --project / --jql arguments into scopes with plain JQL.
 
-import type { JiraClient } from "./jira.ts";
+import { JiraError, type JiraClient } from "./jira.ts";
 import { projectRefs, tryParseJql } from "./jql.ts";
+import { didYouMean, sameName, suggest } from "./suggest.ts";
 import type { Scope } from "./types.ts";
 
 export function stripOrderBy(jql: string): string {
@@ -37,19 +38,54 @@ export interface ScopeRequest {
   where?: string;
 }
 
+/**
+ * Find one item by name. Order: an exact name (case ignored), the only partial match, the only
+ * name that is equal when spaces and punctuation are ignored. Otherwise fail with the candidates,
+ * or with "did you mean" suggestions from the full list.
+ */
+async function pickByName<T>(
+  kind: string,
+  listCommand: string,
+  token: string,
+  search: () => Promise<T[]>,
+  all: () => Promise<T[]>,
+  names: (item: T) => string[],
+  describe: (item: T) => string,
+  short: (item: T) => string,
+): Promise<T> {
+  const lower = token.toLowerCase();
+  const found = await search();
+  const exact = found.filter((t) => names(t).some((n) => n.trim().toLowerCase() === lower));
+  if (exact.length === 1) return exact[0]!;
+  const candidates = exact.length ? exact : found;
+  if (candidates.length === 1) return candidates[0]!;
+  if (candidates.length > 1) {
+    const same = sameName(token, candidates, names);
+    if (same.length === 1) return same[0]!;
+    const more = candidates.length > 10 ? `\n  ... and ${candidates.length - 10} more` : "";
+    throw new Error(`More than one ${kind} matches "${token}". Use the id:\n${candidates.slice(0, 10).map((c) => `  ${describe(c)}`).join("\n")}${more}`);
+  }
+  const everything = await all();
+  const same = sameName(token, everything, names);
+  if (same.length === 1) return same[0]!;
+  const hints = suggest(token, everything, names).map(short);
+  throw new Error(`No ${kind} matches "${token}".${didYouMean(hints)} Run "jiradiff ${listCommand}" to list them.`);
+}
+
 async function resolveBoardId(client: JiraClient, token: string | number): Promise<number> {
   if (typeof token === "number" || /^\d+$/.test(String(token).trim())) return Number(token);
   const name = String(token).trim();
-  const found = await client.findBoards(name);
-  const exact = found.filter((b) => b.name.trim().toLowerCase() === name.toLowerCase());
-  if (exact.length === 1) return exact[0]!.id;
-  if (exact.length === 0 && found.length === 1) return found[0]!.id;
-  const list = (exact.length ? exact : found)
-    .slice(0, 10)
-    .map((b) => `  ${b.id}  ${b.name}${b.projectKey ? ` (${b.projectKey})` : ""}`)
-    .join("\n");
-  if (!found.length) throw new Error(`No board matches "${name}". Run "jiradiff boards" to list boards.`);
-  throw new Error(`More than one board matches "${name}". Use the board id:\n${list}`);
+  const board = await pickByName(
+    "board",
+    "boards",
+    name,
+    () => client.findBoards(name),
+    () => client.findBoards(),
+    (b) => [b.name],
+    (b) => `${b.id}  ${b.name}${b.projectKey ? ` (${b.projectKey})` : ""}`,
+    (b) => `${b.name} (${b.id})`,
+  );
+  return board.id;
 }
 
 async function resolveFilter(client: JiraClient, token: string | number): Promise<{ id: string; name: string; jql: string }> {
@@ -58,16 +94,37 @@ async function resolveFilter(client: JiraClient, token: string | number): Promis
     const f = await client.filterJql(raw);
     return { id: raw, ...f };
   }
-  const found = await client.findFilters(raw, 100);
-  const exact = found.filter((f) => f.name.trim().toLowerCase() === raw.toLowerCase());
-  if (exact.length === 1) return exact[0]!;
-  if (exact.length === 0 && found.length === 1) return found[0]!;
-  if (!found.length) throw new Error(`No saved filter matches "${raw}". Run "jiradiff filters" to list filters.`);
-  const list = (exact.length ? exact : found)
-    .slice(0, 10)
-    .map((f) => `  ${f.id}  ${f.name}${f.owner ? ` (${f.owner})` : ""}`)
-    .join("\n");
-  throw new Error(`More than one saved filter matches "${raw}". Use the filter id:\n${list}`);
+  return pickByName(
+    "saved filter",
+    "filters",
+    raw,
+    () => client.findFilters(raw, 100),
+    () => client.findFilters(),
+    (f) => [f.name],
+    (f) => `${f.id}  ${f.name}${f.owner ? ` (${f.owner})` : ""}`,
+    (f) => `${f.name} (${f.id})`,
+  );
+}
+
+async function resolveProject(client: JiraClient, token: string): Promise<{ key: string; name: string }> {
+  const raw = token.trim();
+  if (/^[A-Za-z0-9_]+$/.test(raw)) {
+    try {
+      return await client.project(raw.toUpperCase());
+    } catch (err) {
+      if (!(err instanceof JiraError) || err.status !== 404) throw err;
+    }
+  }
+  return pickByName(
+    "project",
+    "projects",
+    raw,
+    () => client.findProjects(raw),
+    () => client.findProjects(),
+    (p) => [p.key, p.name],
+    (p) => `${p.key}  ${p.name}`,
+    (p) => `${p.name} (${p.key})`,
+  );
 }
 
 export async function resolveScopes(client: JiraClient, req: ScopeRequest): Promise<Scope[]> {
@@ -109,8 +166,7 @@ export async function resolveScopes(client: JiraClient, req: ScopeRequest): Prom
   }
 
   for (const raw of req.projects) {
-    const key = raw.trim().toUpperCase();
-    const p = await client.project(key);
+    const p = await resolveProject(client, raw);
     scopes.push({
       id: `project:${p.key}`,
       kind: "project",

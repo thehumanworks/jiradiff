@@ -1,5 +1,6 @@
 // Field catalogue, field groups and the include/exclude selector.
 
+import { suggest } from "./suggest.ts";
 import type { ChangeItem, FieldMeta } from "./types.ts";
 
 export const FIELD_GROUPS = {
@@ -19,6 +20,17 @@ export const GROUP_NAMES = Object.keys(FIELD_GROUPS) as FieldGroup[];
 
 /** Fields left out unless named explicitly in --fields. They are frequent and rarely useful. */
 export const DEFAULT_EXCLUDE = ["Rank", "RemoteWorkItemLink", "RemoteIssueLink", "WorklogId"];
+
+/** Changelog fields that are not in Jira's field list. */
+export const CHANGELOG_ONLY: Array<{ name: string; group: FieldGroup }> = [
+  { name: "Link", group: "links" },
+  { name: "RemoteWorkItemLink", group: "links" },
+  { name: "RemoteIssueLink", group: "links" },
+  { name: "WorklogId", group: "time" },
+  { name: "IssueParentAssociation", group: "planning" },
+  { name: "Workflow", group: "workflow" },
+  { name: "Key", group: "workflow" },
+];
 
 /** Pseudo-fields that are not in the changelog but can be selected like fields. */
 export const PSEUDO_FIELDS = {
@@ -182,7 +194,7 @@ export interface FieldSelection {
 
 export type FieldSelector = (ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">) => boolean;
 
-function tokenMatches(token: string, ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">): boolean {
+export function tokenMatches(token: string, ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">): boolean {
   const t = token.trim();
   if (!t) return false;
   if (t.startsWith("@")) {
@@ -260,4 +272,33 @@ export function jqlReferences(tokens: Set<string>, ref: FieldRef): boolean {
   for (const c of [...candidates]) for (const a of JQL_ALIASES[c] ?? []) candidates.add(a);
   for (const c of candidates) if (tokens.has(c)) return true;
   return false;
+}
+
+type SelectableRef = Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">;
+
+/** Every field a --fields / --exclude token can match: Jira's fields, changelog-only fields, pseudo-fields. */
+export function selectableFields(catalog: FieldMeta[]): SelectableRef[] {
+  return [
+    ...catalog.map((m) => ({ key: m.id, name: m.name, fieldId: m.id, group: classify(m.name, m.id, m), meta: m })),
+    ...CHANGELOG_ONLY.map((c) => ({ key: c.name, name: c.name, group: c.group })),
+    ...Object.values(PSEUDO_FIELDS),
+  ];
+}
+
+/** Tokens that match no field (or name no group), each with up to five close names. */
+export function unknownFieldTokens(tokens: string[], fields: SelectableRef[]): Array<{ token: string; suggestions: string[] }> {
+  const out: Array<{ token: string; suggestions: string[] }> = [];
+  for (const token of tokens) {
+    if (token.startsWith("@")) {
+      const g = norm(token.slice(1));
+      if (g !== "all" && !GROUP_NAMES.includes(g as FieldGroup)) {
+        out.push({ token, suggestions: suggest(g, GROUP_NAMES, (n) => [n]).map((n) => `@${n}`) });
+      }
+      continue;
+    }
+    if (fields.some((f) => tokenMatches(token, f))) continue;
+    const close = suggest(token.replace(/\*/g, ""), fields, (f) => [f.name, f.fieldId ?? ""].filter(Boolean));
+    out.push({ token, suggestions: close.map((f) => (f.fieldId && f.fieldId !== f.name ? `${f.name} (${f.fieldId})` : f.name)) });
+  }
+  return out;
 }
