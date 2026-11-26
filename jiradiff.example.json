@@ -1,0 +1,25 @@
+{
+  "timezone": "Europe/London",
+  "exclude": ["Date-In*", "Zendesk*"],
+  "ignoreBots": false,
+  "defaultView": "daily",
+  "views": {
+    "daily": {
+      "boards": [42, "Platform Kanban"],
+      "filters": ["Release 4.2"],
+      "projects": ["SUP"],
+      "since": "24h"
+    },
+    "weekly": {
+      "boards": [42],
+      "projects": ["SUP", "OPS"],
+      "since": "monday",
+      "fields": ["@workflow", "@people", "@dates", "@planning", "comment", "created"],
+      "ignoreBots": true
+    },
+    "mine": {
+      "projects": ["SUP", "APP"],
+      "where": "assignee = currentUser() OR reporter = currentUser()"
+    }
+  }
+}

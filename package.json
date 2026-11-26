@@ -1,0 +1,25 @@
+{
+  "name": "jiradiff",
+  "version": "0.1.0",
+  "description": "Show what changed in Jira between two points in time, across boards, projects and JQL scopes.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "private": true,
+  "bin": {
+    "jiradiff": "./src/cli.ts"
+  },
+  "scripts": {
+    "jiradiff": "bun src/cli.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/cli.ts --compile --outfile dist/jiradiff"
+  },
+  "engines": {
+    "bun": ">=1.1",
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.2",
+    "typescript": "5.9.3"
+  }
+}

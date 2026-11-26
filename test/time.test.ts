@@ -1,0 +1,57 @@
+import { describe, expect, test } from "bun:test";
+import { daysBetween, formatIsoInZone, formatJqlDate, parseTime, zonedToInstant } from "../src/time.ts";
+
+// Thursday 26 Nov 2026, 20:56 UTC
+const NOW = Date.parse("2026-11-26T20:56:00Z");
+
+describe("parseTime", () => {
+  test("relative durations", () => {
+    expect(parseTime("now", NOW, "UTC")).toBe(NOW);
+    expect(parseTime("24h", NOW, "UTC")).toBe(NOW - 24 * 3_600_000);
+    expect(parseTime("3d ago", NOW, "UTC")).toBe(NOW - 3 * 86_400_000);
+    expect(parseTime("-2w", NOW, "UTC")).toBe(NOW - 14 * 86_400_000);
+    expect(parseTime("90m", NOW, "UTC")).toBe(NOW - 90 * 60_000);
+  });
+
+  test("calendar words are midnight in the zone", () => {
+    expect(new Date(parseTime("today", NOW, "UTC")).toISOString()).toBe("2026-11-26T00:00:00.000Z");
+    expect(new Date(parseTime("yesterday", NOW, "UTC")).toISOString()).toBe("2026-11-25T00:00:00.000Z");
+    expect(new Date(parseTime("monday", NOW, "UTC")).toISOString()).toBe("2026-11-23T00:00:00.000Z");
+    expect(new Date(parseTime("thu", NOW, "UTC")).toISOString()).toBe("2026-11-26T00:00:00.000Z");
+    // 20:56 UTC is already Friday 07:56 in Sydney (UTC+11).
+    expect(new Date(parseTime("today", NOW, "Australia/Sydney")).toISOString()).toBe("2026-11-26T13:00:00.000Z");
+  });
+
+  test("dates and local times", () => {
+    expect(new Date(parseTime("2026-11-20", NOW, "Europe/Berlin")).toISOString()).toBe("2026-11-19T23:00:00.000Z");
+    expect(new Date(parseTime("2026-07-01 09:30", NOW, "Europe/London")).toISOString()).toBe("2026-07-01T08:30:00.000Z");
+    expect(new Date(parseTime("2026-07-01T09:30:00Z", NOW, "Europe/London")).toISOString()).toBe("2026-07-01T09:30:00.000Z");
+    expect(new Date(parseTime("2026-07-01T09:30:00+02:00", NOW, "UTC")).toISOString()).toBe("2026-07-01T07:30:00.000Z");
+  });
+
+  test("bad input explains the accepted forms", () => {
+    expect(() => parseTime("next blue moon", NOW, "UTC")).toThrow(/Examples/);
+  });
+});
+
+describe("zones and formats", () => {
+  test("wall clock to instant across daylight saving", () => {
+    expect(new Date(zonedToInstant(2026, 3, 29, 12, 0, 0, "Europe/London")).toISOString()).toBe("2026-03-29T11:00:00.000Z");
+    expect(new Date(zonedToInstant(2026, 3, 28, 12, 0, 0, "Europe/London")).toISOString()).toBe("2026-03-28T12:00:00.000Z");
+  });
+
+  test("JQL dates are in the Jira profile zone", () => {
+    expect(formatJqlDate(Date.parse("2026-07-01T08:30:00Z"), "Europe/London")).toBe("2026/07/01 09:30");
+  });
+
+  test("ISO with offset", () => {
+    expect(formatIsoInZone(Date.parse("2026-07-01T08:30:00Z"), "Europe/London")).toBe("2026-07-01T09:30:00+01:00");
+    expect(formatIsoInZone(Date.parse("2026-07-01T08:30:00Z"), "America/New_York")).toBe("2026-07-01T04:30:00-04:00");
+  });
+
+  test("daysBetween", () => {
+    expect(daysBetween("2026-12-01", "2026-12-08")).toBe(7);
+    expect(daysBetween("2026-12-08", "2026-12-01 00:00:00.0")).toBe(-7);
+    expect(daysBetween("x", "2026-12-01")).toBeNull();
+  });
+});

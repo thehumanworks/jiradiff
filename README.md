@@ -1,0 +1,256 @@
+# jiradiff
+
+`jiradiff` shows what changed in Jira between two points in time, across boards, projects and JQL scopes.
+
+Jira shows the current state. A manager needs the *change*: which issues moved, slipped, got new owners, or were reopened since yesterday. `jiradiff` replays each issue's change history (the changelog) and reduces it to the net change per field between the two points. It then marks the changes that need attention.
+
+It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots.
+
+```
+Jira diff  Wed 25 Nov 2026 09:00 → Thu 26 Nov 2026 09:00  (24h, Europe/London)
+Scope      Team Board (board 42), Support (SUP)
+
+18 issues changed · 3 new · 5 done · 11 comments · 2 need attention
+
+NEEDS ATTENTION (2)
+  APP-311  Due date slipped 2026-12-01 → 2026-12-08 (+7d)  Checkout fails on retry · Sam Lee
+  SUP-907  Reopened: Done → In Progress  Export times out for large accounts · Unassigned
+
+━━ Team Board (board 42) · 9 issues · 2 new · 3 done
+  APP-305  Add audit log export
+    Story · Medium · Done · Alex Kim · https://example.atlassian.net/browse/APP-305
+    Status      To Do → In Progress → Review → Done  column To Do → Done  Alex Kim, Jo Park, 16:44
+    Assignee    — → Alex Kim  Alex Kim, 08:37
+    Comment     Alex Kim: “Released to production”  16:45
+```
+
+`jiradiff` is read-only. It sends only GET requests and read-only POST queries (JQL search, bulk changelog fetch).
+
+## Run it
+
+It needs [Bun](https://bun.sh) 1.1+ or Node.js 22.18+. It has no runtime dependencies.
+
+```sh
+bun src/cli.ts --board 42            # with Bun
+node src/cli.ts --board 42           # with Node 22.18+
+bun run build && ./dist/jiradiff -h   # one self-contained binary
+bun link                              # puts `jiradiff` on your PATH
+```
+
+### Credentials
+
+`jiradiff` reads credentials from the environment. With Doppler:
+
+```sh
+doppler run --project tools --config atlassian -- jiradiff --board 42
+```
+
+| Purpose | Names (first one set wins) |
+|---|---|
+| Site | `ATLASSIAN_BASE_URL`, `JIRA_BASE_URL`, `TWG_SITE` (a scheme is optional) |
+| User email | `ATLASSIAN_API_USERNAME`, `JIRA_EMAIL`, `TWG_USER` |
+| API token | `ATLASSIAN_API_TOKEN`, `JIRA_API_TOKEN`, `TWG_TOKEN` |
+
+## Use it
+
+```sh
+jiradiff --board "Team Board" --project SUP                # last 24 hours
+jiradiff --filter "Release 4.2"                             # a saved filter, by name or id
+jiradiff -b 42 --since monday                              # this week
+jiradiff -b 42 --since 2026-11-01 --until 2026-11-08       # a past week
+jiradiff -b 42 --fields @workflow,@people,duedate          # only some fields
+jiradiff -b 42 --exclude "Date-In*" --ignore-bots          # less noise
+jiradiff -b 42 --brief                                     # summary + attention only
+jiradiff -b 42 --log                                       # every change, in time order
+jiradiff -b 42 --format md > today.md                      # for notes or chat
+jiradiff -b 42 --format json                               # for agents and scripts
+```
+
+Run `jiradiff --help` for all options.
+
+### Find names and ids
+
+You do not need to know board names, keys or ids. Each value the options accept has a lookup command. An optional name narrows the list (case is ignored, and part of a name is enough). Each command also takes `-o md` or `-o json`.
+
+| Command | Lists | For |
+|---|---|---|
+| `jiradiff boards [name] [-p <key>] [--details]` | Boards: id, type, project, name. `--details` adds each board's saved filter and its JQL. | `--board` |
+| `jiradiff filters [name]` | Saved filters: id, name, owner, JQL | `--filter` |
+| `jiradiff projects [name]` | Projects: key, name, type, lead | `--project` |
+| `jiradiff views` | Saved views in your config file, and where the file is | `--view` |
+| `jiradiff fields [name]` | Every Jira field: name, id, group; changelog-only and pseudo-fields too | `--fields`, `--exclude` |
+| `jiradiff fields -b <board> --since 7d` | Only the fields that changed there, with counts | `--fields`, `--exclude` |
+| `jiradiff versions -p <key> [name] [--all]` | Fix versions (open ones; `--all` adds released and archived) | `--jql`, `--where` |
+| `jiradiff statuses [-p <key>] [name]` | Statuses and their category | `--jql`, `--where` |
+| `jiradiff users <name>` | Account ids | `--jql`, `--where` |
+| `jiradiff rules` | The "needs attention" rules | reading the output |
+
+Names also forgive small differences:
+
+- `--board ai-outreach` finds "AI Outreach", because case, spaces and punctuation are ignored when that gives one match.
+- `--project "feature squad"` works as well as `--project SQUAD`.
+- A typo fails with a suggestion: `No board matches "outreech". Did you mean: AI Outreach (1733)?`
+- A name in `--fields` or `--exclude` that matches no field gives a warning with suggestions, instead of a silently empty result.
+
+### The window: from B to A
+
+The diff goes from `--since` (point "B") to `--until` (point "A").
+
+- `--until` defaults to now.
+- `--since` defaults to 24 hours before `--until`.
+- Times can be: `now`, `24h`, `3d`, `2w`, `90m`, `yesterday`, `today`, `monday` (00:00 of the most recent one), `2026-11-25`, `"2026-11-25 09:00"`, or ISO with an offset (`2026-11-25T09:00:00Z`).
+- Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November.
+- Times are read and shown in `--tz`, then the config `timezone`, then the time zone of the API user's Jira profile.
+
+### Scope
+
+| Option | Meaning |
+|---|---|
+| `-b, --board <id\|name>` | The board's saved filter. It also maps statuses to board columns, so status changes show the column move. |
+| `-F, --filter <id\|name>` | A saved filter (JQL), by id or name. |
+| `-p, --project <key\|name>` | All issues in the project. |
+| `-q, --jql <jql>` | Any JQL. |
+| `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
+
+Repeat an option or separate values with commas. The output has one section per scope. An issue that matches more than one scope shows in the first one only.
+
+**Issues that joined or left a scope.** A scope's JQL is evaluated now by Jira. For example, a board filter `fixVersion = "Release 4.2"` stops matching an issue when someone moves the issue to another version. `jiradiff` therefore also searches the scope's projects for changed issues that do *not* match now. It then decides membership at the start and at the end of the window:
+
+1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter and parent.
+2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
+3. It trusts this result only when the same evaluation on today's values agrees with Jira's own answer.
+
+An issue that was in the scope at the start and not at the end is `[LEFT]`. An existing issue that was not in the scope at the start and is at the end is `[JOINED]` (new issues are `[NEW]` instead). The output names the scope when the report has more than one.
+
+When the JQL uses something the evaluator cannot handle (`openSprints()`, `WAS`, custom fields, ...), a fallback decides. The issue counts as left only if a field that the JQL uses changed in the window and, for boards, its status at the start was on a board column. The fallback never reports "joined".
+
+### Fields
+
+All fields that Jira keeps in its change history are available. Select them with `--fields` (show only these) and `--exclude` (hide these). Each one takes:
+
+- field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
+- globs: `"Date-In*"`;
+- groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`;
+- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) and `scope` (issues that joined or left a scope).
+
+`Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
+
+`jiradiff fields` lists every field that changed in the window, with its id, group and change count, and whether the current selection shows it. Use it to build your `--fields` and `--exclude` lists.
+
+**Net change, not a log.** For each field, the output shows the value at the start and at the end of the window. When a value changed more than once, the path shows each step (`To Do → In Progress → Review`). A field that changed and then went back to its start value is hidden (`--show-reverted` shows it). Multi-value fields (links, versions, components, attachments, labels, sprints) show `+ added` and `− removed`. Long text fields (description, text areas) show the changed lines. `--log` lists every single change in time order instead.
+
+**Bots.** `--ignore-bots` hides fields that only apps changed (Automation for Jira, Zendesk, Swarmia, ...). Bot changes stay in the replay, so start and end values stay correct. Status and resolution changes are always shown, because automation often moves work across the board.
+
+### Needs attention
+
+These rules mark a change for attention. `jiradiff rules` lists them.
+
+| Code | Rule |
+|---|---|
+| `due_date_slipped` | A due date (or a date field named like due / deadline / target end / end date / release date) moved later |
+| `due_date_removed` | A due date was cleared |
+| `reopened` | Moved out of a Done status, or the resolution was cleared |
+| `moved_back` | Moved to an earlier board column (without a board: an earlier status category) |
+| `blocked` | Moved to a blocked or on-hold status, or got an "is blocked by" link |
+| `flagged` | Flagged (impediment) |
+| `priority_raised` | Priority went up |
+| `unassigned` | Assignee removed from an issue that is not done |
+| `new_high_priority` | New issue with one of the site's two highest priorities |
+
+The rules only look at the fields you selected.
+
+### Config file and saved views
+
+`jiradiff` reads `./jiradiff.json`, then `~/.config/jiradiff/config.json` (or `--config <path>`). See [`jiradiff.example.json`](jiradiff.example.json).
+
+```json
+{
+  "timezone": "Europe/London",
+  "exclude": ["Date-In*"],
+  "defaultView": "daily",
+  "views": {
+    "daily": { "boards": [42, "Platform Kanban"], "projects": ["SUP"] },
+    "weekly": { "boards": [42], "since": "monday", "fields": ["@workflow", "@people", "@dates"], "ignoreBots": true }
+  }
+}
+```
+
+- `jiradiff` with no scope uses `defaultView`.
+- `jiradiff --view weekly` uses that view.
+- Options on the command line override the view.
+- Top-level `exclude` applies to every run.
+
+## For coding agents
+
+Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text and Markdown). The shape is stable (`schemaVersion: 1`):
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "mode": "net",                       // "log" adds an "events" array
+  "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
+  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "..." }],
+  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
+  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],
+  "issues": [{
+    "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "assignee": "...",  // values at the end of the window
+    "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
+    "changes": [{
+      "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",       // kind: scalar | set | text
+      "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001",
+      "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done" },
+      "added": [], "removed": [],                                                            // set and list fields
+      "text": { "added": ["..."], "removed": ["..."] },                                      // text fields
+      "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false
+    }],
+    "comments": [{ "author": "...", "created": "...", "edited": false, "body": "plain text" }],
+    "attention": [...]
+  }],
+  "warnings": []
+}
+```
+
+All times are ISO 8601 with the offset of `window.timezone`.
+
+## How it works, and limits
+
+1. Resolve each scope to JQL. A board uses its saved filter, without `ORDER BY`.
+2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
+3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
+4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
+
+Limits:
+
+- Only changes that Jira records in the change history are visible. Comments come from the comment API. Work log entries show only as time-tracking field changes.
+- JQL dates have minute precision and use the API user's profile time zone. `jiradiff` handles this and searches one minute early.
+- JQL functions that depend on the time (such as `openSprints()`) are evaluated now, not at the start of the window.
+- Joined and left are exact only for the fields listed above; otherwise a fallback decides (see above).
+- For a window far in the past, many issues outside the scope have changed since its start. Only the first `--max-issues` of them are checked for having left the scope, and a warning says so.
+- Issues per scope are capped at 2000 by default (`--max-issues`). A warning says when the cap cuts results.
+- The changelog shows what the API user is allowed to see.
+
+## Develop
+
+```sh
+bun install        # dev dependencies only (TypeScript, Bun types)
+bun test           # unit tests, no network
+bun run typecheck
+bun run build      # dist/jiradiff
+```
+
+The source is plain TypeScript with erasable syntax only, so Node can run it without a build step.
+
+| File | Role |
+|---|---|
+| `src/cli.ts` | Options, commands, wiring |
+| `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
+| `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
+| `src/discover.ts` | Lookup commands (boards, filters, projects, versions, ...) |
+| `src/suggest.ts` | "Did you mean" suggestions |
+| `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
+| `src/collect.ts` | Fetch candidate issues, changelogs and comments |
+| `src/diff.ts` | Replay the changelog and compute the net change per field |
+| `src/attention.ts` | "Needs attention" rules |
+| `src/fields.ts` | Field groups, kinds and the selector |
+| `src/report.ts` | Report model shared by all outputs |
+| `src/render/*` | Text, Markdown and JSON output |
