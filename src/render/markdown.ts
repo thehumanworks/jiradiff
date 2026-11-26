@@ -1,0 +1,86 @@
+// Markdown output, for notes, chat messages and agents that read Markdown.
+
+import type { IssueDiff } from "../diff.ts";
+import type { Report } from "../report.ts";
+import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
+import { describeChange, describeColumn, textLines, truncate } from "./common.ts";
+import { summaryLine } from "./text.ts";
+
+export interface MarkdownOptions {
+  brief: boolean;
+  textLines: number;
+}
+
+const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
+
+function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] {
+  const tags = [d.isNew ? "🆕 new" : null, d.leftScopeIds.length ? "↩ left scope" : null, d.attention.length ? "⚠ attention" : null].filter(Boolean);
+  const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).map((x) => esc(String(x)));
+  const out = [`### [${d.key}](${d.url}) ${esc(d.summary)}`, `_${facts.join(" · ")}_${tags.length ? ` — ${tags.join(", ")}` : ""}`, ""];
+  const tz = r.window.timezone;
+  for (const c of d.changes) {
+    const col = describeColumn(c);
+    out.push(`- **${esc(c.field)}:** ${esc(describeChange(c, 80))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`);
+    const lines = textLines(c, opts.textLines, 120);
+    if (lines.length) {
+      out.push("  ```diff");
+      for (const l of lines) out.push(`  ${l.replace(/^−/, "-")}`);
+      out.push("  ```");
+    }
+  }
+  for (const c of d.comments) {
+    out.push(`- **${c.edited ? "Comment edited" : "Comment"}** by ${esc(c.author)}, ${formatClock(c.edited ? c.updated : c.created, tz)}: ${esc(truncate(c.body, 200))}`);
+  }
+  out.push("");
+  return out;
+}
+
+export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
+  const tz = r.window.timezone;
+  const out = [
+    `# Jira diff: ${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)}`,
+    "",
+    `_${formatDuration(r.window.until - r.window.since)}, ${tz} · ${r.scopes.map((s) => esc(s.title)).join(", ")}_`,
+    "",
+    `**${summaryLine(r)}**`,
+    "",
+  ];
+  for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
+
+  if (r.attention.length) {
+    out.push("## Needs attention", "");
+    for (const a of r.attention) {
+      out.push(`- **[${a.issueKey}](${a.url})** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`);
+    }
+    out.push("");
+  }
+  if (opts.brief) return out.join("\n").trimEnd() + "\n";
+
+  if (r.mode === "log") {
+    out.push("## Changes in order", "");
+    let day = "";
+    for (const e of r.events ?? []) {
+      const d = formatDay(e.at, tz);
+      if (d !== day) {
+        out.push("", `**${d}**`, "");
+        day = d;
+      }
+      const what =
+        e.type === "created"
+          ? "created"
+          : e.type === "comment"
+            ? `${e.field}: ${esc(truncate(e.text ?? "", 120))}`
+            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))} → ${esc(truncate(e.to ?? "—", 60))}`;
+      out.push(`- ${formatClock(e.at, tz)} **${e.issueKey}** ${e.author ? `${esc(e.author)} · ` : ""}${what}`);
+    }
+    return out.join("\n").trimEnd() + "\n";
+  }
+
+  for (const s of r.summary.byScope) {
+    const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
+    out.push(`## ${esc(s.title)} — ${s.issues} changed${s.newIssues ? `, ${s.newIssues} new` : ""}${s.movedToDone ? `, ${s.movedToDone} done` : ""}`, "");
+    if (!own.length) out.push("_No changes in this window._", "");
+    for (const d of own) out.push(...issueSection(d, r, opts));
+  }
+  return out.join("\n").trimEnd() + "\n";
+}

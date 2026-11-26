@@ -1,0 +1,115 @@
+import { describe, expect, test } from "bun:test";
+import { collect } from "../src/collect.ts";
+import { credentialsFromEnv } from "../src/config.ts";
+import { JiraClient, JiraError, parseJiraDate, type FetchLike } from "../src/jira.ts";
+import { stripOrderBy } from "../src/scope.ts";
+import { BOARD, T0 } from "./helpers.ts";
+
+type Handler = (method: string, path: string, body: any) => { status?: number; json?: unknown; headers?: Record<string, string> };
+
+function fakeJira(handler: Handler): { client: JiraClient; calls: Array<{ method: string; path: string; body: any }> } {
+  const calls: Array<{ method: string; path: string; body: any }> = [];
+  const fetchFn: FetchLike = async (url, init) => {
+    const path = url.replace("https://x.atlassian.net", "");
+    const body = init.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method: String(init.method), path, body });
+    const r = handler(String(init.method), path, body);
+    return new Response(JSON.stringify(r.json ?? {}), { status: r.status ?? 200, headers: r.headers });
+  };
+  const client = new JiraClient({ baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" }, { fetch: fetchFn, sleep: async () => {} });
+  return { client, calls };
+}
+
+describe("JiraClient", () => {
+  test("search follows nextPageToken", async () => {
+    const { client, calls } = fakeJira((_m, _p, body) =>
+      body.nextPageToken
+        ? { json: { issues: [{ id: "2", key: "A-2", fields: {} }], isLast: true } }
+        : { json: { issues: [{ id: "1", key: "A-1", fields: {} }], nextPageToken: "p2", isLast: false } },
+    );
+    const res = await client.search("project = A", ["summary"], 100);
+    expect(res.issues.map((i) => i.key)).toEqual(["A-1", "A-2"]);
+    expect(calls[1]!.body.nextPageToken).toBe("p2");
+  });
+
+  test("retries on 429 and reports 401 clearly", async () => {
+    let n = 0;
+    const { client } = fakeJira(() => (n++ === 0 ? { status: 429, headers: { "retry-after": "1" } } : { json: { accountId: "a", displayName: "Me", timeZone: "UTC" } }));
+    expect((await client.myself()).displayName).toBe("Me");
+    const denied = fakeJira(() => ({ status: 401, json: {} })).client;
+    await expect(denied.myself()).rejects.toThrow(/rejected the credentials/);
+  });
+
+  test("bulk changelog falls back to per-issue requests when unavailable", async () => {
+    const { client, calls } = fakeJira((m, p) => {
+      if (p.startsWith("/rest/api/3/changelog/bulkfetch")) return { status: 404, json: { errorMessages: ["nope"] } };
+      return { json: { values: [{ id: "9", created: "2026-11-25T13:00:00.000+0000", author: { displayName: "Ann" }, items: [{ field: "status", fieldId: "status", from: "1", fromString: "To Do", to: "2", toString: "In Progress" }] }], isLast: true } };
+    });
+    const logs = await client.changelogs(["100", "101"]);
+    expect(logs.get("100")![0]!.at).toBe(Date.parse("2026-11-25T13:00:00Z"));
+    expect(logs.get("101")![0]!.items[0]!.toText).toBe("In Progress");
+    expect(calls.filter((c) => c.path.includes("/changelog?")).length).toBe(2);
+  });
+
+  test("errors carry Jira's messages", async () => {
+    const { client } = fakeJira(() => ({ status: 400, json: { errorMessages: ["Field 'foo' does not exist."] } }));
+    const err = await client.search("foo = 1", [], 10).catch((e) => e);
+    expect(err).toBeInstanceOf(JiraError);
+    expect(err.message).toContain("Field 'foo' does not exist.");
+  });
+});
+
+describe("collect", () => {
+  test("queries the scope and the issues that left it, then joins changelog and comments", async () => {
+    const issueFields = (key: string, created: string) => ({
+      summary: `Issue ${key}`,
+      status: { id: "2", name: "In Progress", statusCategory: { key: "indeterminate" } },
+      created,
+      project: { key: "ABC" },
+      comment: { comments: [], total: 2 },
+    });
+    const { client, calls } = fakeJira((m, p, body) => {
+      if (p === "/rest/api/3/search/jql" && body.jql.includes("NOT (")) return { json: { issues: [{ id: "2", key: "ABC-2", fields: issueFields("ABC-2", "2026-01-01T00:00:00.000+0000") }], isLast: true } };
+      if (p === "/rest/api/3/search/jql")
+        return {
+          json: {
+            issues: [
+              { id: "1", key: "ABC-1", fields: issueFields("ABC-1", "2026-01-01T00:00:00.000+0000") },
+              { id: "3", key: "ABC-3", fields: issueFields("ABC-3", "2030-01-01T00:00:00.000+0000") },
+            ],
+            isLast: true,
+          },
+        };
+      if (p === "/rest/api/3/changelog/bulkfetch") return { json: { issueChangeLogs: [{ issueId: "1", changeHistories: [{ id: "5", created: T0 + 1000, author: { displayName: "Ann" }, items: [] }] }] } };
+      if (p.includes("/comment")) return { json: { comments: [{ id: "c1", created: "2026-11-25T13:00:00.000+0000", author: { displayName: "Bob", accountType: "app" }, body: "hello" }] } };
+      return { status: 404 };
+    });
+    const res = await collect(client, [BOARD], { since: T0, until: T0 + 86_400_000, jiraTimeZone: "UTC", maxIssues: 100 });
+    const byKey = Object.fromEntries(res.issues.map((i) => [i.key, i]));
+    expect(Object.keys(byKey).sort()).toEqual(["ABC-1", "ABC-2"]); // ABC-3 was created after the window
+    expect(byKey["ABC-1"]!.inScopeIds).toEqual([BOARD.id]);
+    expect(byKey["ABC-2"]!.leftScopeCandidateIds).toEqual([BOARD.id]);
+    expect(byKey["ABC-1"]!.histories).toHaveLength(1);
+    expect(byKey["ABC-1"]!.comments[0]!.author.isBot).toBe(true);
+    const outQuery = calls.find((c) => c.body?.jql?.includes("NOT ("))!.body.jql;
+    expect(outQuery).toBe('(project in ("ABC")) AND (updated >= "2026/11/25 11:59") AND (NOT (project = ABC AND status != Closed))');
+  });
+});
+
+describe("helpers", () => {
+  test("parseJiraDate reads +0000 offsets", () => {
+    expect(parseJiraDate("2026-11-26T15:25:39.123+0000")).toBe(Date.parse("2026-11-26T15:25:39.123Z"));
+    expect(parseJiraDate(1795618409129)).toBe(1795618409129);
+  });
+
+  test("stripOrderBy", () => {
+    expect(stripOrderBy("project = A order BY Rank ASC")).toBe("project = A");
+    expect(stripOrderBy("ORDER BY created")).toBe("");
+  });
+
+  test("credentials from the ATLASSIAN_* or TWG_* names", () => {
+    expect(credentialsFromEnv({ TWG_SITE: "x.atlassian.net", TWG_USER: "u", TWG_TOKEN: "t" })).toEqual({ baseUrl: "https://x.atlassian.net", email: "u", token: "t" });
+    expect(credentialsFromEnv({ ATLASSIAN_BASE_URL: "https://y.atlassian.net/", ATLASSIAN_API_USERNAME: "u", ATLASSIAN_API_TOKEN: "t", TWG_SITE: "x" }).baseUrl).toBe("https://y.atlassian.net");
+    expect(() => credentialsFromEnv({})).toThrow(/doppler run/);
+  });
+});

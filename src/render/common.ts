@@ -1,0 +1,56 @@
+// Helpers shared by the text and Markdown renderers.
+
+import type { FieldChange } from "../diff.ts";
+
+export function truncate(s: string, max: number): string {
+  const one = s.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const dash = (v: string | null | undefined): string => (v === null || v === undefined || v === "" ? "—" : v);
+
+/** One-line description of a field change, without the field name. */
+export function describeChange(c: FieldChange, maxValue = 60): string {
+  if (c.kind === "set") {
+    const parts = [...(c.added ?? []).map((v) => `+ ${truncate(v, maxValue)}`), ...(c.removed ?? []).map((v) => `− ${truncate(v, maxValue)}`)];
+    return parts.length ? parts.join(", ") : "no net change";
+  }
+  if (c.kind === "text") {
+    const t = c.text ?? { added: [], removed: [] };
+    if (!c.from && c.to) return `set (${plural(t.added.length, "line")})`;
+    if (c.from && !c.to) return "cleared";
+    if (!t.added.length && !t.removed.length) return "formatting changed";
+    return `edited (+${t.added.length} −${t.removed.length} lines)`;
+  }
+  if (c.added?.length || c.removed?.length) {
+    return [...(c.added ?? []).map((v) => `+ ${v}`), ...(c.removed ?? []).map((v) => `− ${v}`)].join(", ");
+  }
+  const path = c.path && c.path.length > 2 ? compressPath(c.path.map((v) => truncate(v, maxValue))) : null;
+  const base = path ?? `${truncate(dash(c.from), maxValue)} → ${truncate(dash(c.to), maxValue)}`;
+  return c.reverted ? `${base} (reverted)` : base;
+}
+
+/** "A → B → C"; long paths keep the ends: "A → B → … → Y → Z (7 steps)". */
+export function compressPath(path: string[], max = 6): string {
+  if (path.length <= max) return path.join(" → ");
+  return `${[...path.slice(0, 2), "…", ...path.slice(-2)].join(" → ")} (${path.length - 1} steps)`;
+}
+
+/** Board column move as a suffix, only when the column changed. */
+export function describeColumn(c: FieldChange): string | null {
+  if (!c.column) return null;
+  if (c.column.from === c.column.to) return null;
+  return `column ${dash(c.column.from ?? "off board")} → ${dash(c.column.to ?? "off board")}`;
+}
+
+/** Changed lines of a text field, at most `max` lines. */
+export function textLines(c: FieldChange, max: number, width = 100): string[] {
+  if (c.kind !== "text" || !c.text) return [];
+  const lines = [...c.text.removed.map((l) => `− ${truncate(l, width)}`), ...c.text.added.map((l) => `+ ${truncate(l, width)}`)];
+  if (lines.length > max) return [...lines.slice(0, max), `… ${lines.length - max} more lines`];
+  return lines;
+}
