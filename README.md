@@ -14,7 +14,7 @@ In a terminal, each issue reads like a file in a code diff, and each changed fie
 
 ![Interactive viewer: changed issues listed on the left, the selected issue's before and after values on the right](docs/viewer.png)
 
-The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked:
+The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked. A moved card sits on the same row as the red ghost it left, with an arrow from the ghost (before) to the card (after):
 
 ![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board](docs/board.png)
 
@@ -142,12 +142,14 @@ Names also forgive small differences:
 | `→` green / `←` | Moved into this column from an earlier / a later column (`←` is a move back) |
 | `~` | Changed, but stayed in its column; the card lists what changed |
 | `−` red | A ghost: where a card was at the start. It moved to another column, or left the board |
+| `──▶` / `◀──` | A move: the red ghost (before) and the green card (after) on one row, the arrow pointing from the ghost to the card. A long move's arrow runs through the columns in between |
 | `!n` | Needs attention (n reasons) |
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
-- Columns that do not fit the width continue below, as a further row of columns.
+- Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
+- Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
 
 #### The interactive viewer
 
@@ -177,7 +179,7 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
-- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira.
+- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
