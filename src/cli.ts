@@ -33,6 +33,7 @@ import {
   viewsListing,
   type Listing,
 } from "./discover.ts";
+import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
@@ -97,7 +98,9 @@ Fields (names, ids, cf[123], globs like "Date-In*", or groups)
   Pseudo-fields: created (new issues), comment, scope (joined / left a scope)
 
 Output
-  -o, --format <f>          text (default), markdown (md), json
+  -o, --format <f>          text (default), markdown (md), json, html (one
+                            page with the diff and the board; fits phones,
+                            tablets and desktops)
   -d, --display <d>         How text output looks:
                               split    before | after, side by side
                               unified  before above after
@@ -133,6 +136,7 @@ Examples
   jiradiff -b 42 --since monday --fields @workflow,@people,duedate
   jiradiff ui -b 42 --since monday
   jiradiff -b 42 --display board
+  jiradiff -b 42 --format html > today.html
   jiradiff -b 42 --display split --color always | less -R
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
@@ -178,7 +182,7 @@ const OPTIONS = {
 
 type Args = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>["values"];
 
-type Format = "text" | "markdown" | "json";
+type Format = "text" | "markdown" | "json" | "html";
 type Display = "auto" | "split" | "unified" | "compact" | "board";
 
 function parseDisplay(v: string | undefined): Display {
@@ -209,7 +213,8 @@ function parseFormat(v: string | undefined): Format {
   if (f === "text" || f === "txt") return "text";
   if (f === "markdown" || f === "md") return "markdown";
   if (f === "json") return "json";
-  throw new UsageError(`Unknown --format "${v}". Use text, markdown or json.`);
+  if (f === "html" || f === "htm") return "html";
+  throw new UsageError(`Unknown --format "${v}". Use text, markdown, json or html.`);
 }
 
 function positiveInt(v: string | undefined, name: string, dflt: number): number {
@@ -404,6 +409,10 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   const { report, settings, boardExtras } = await loadReport(args, config, log);
   const brief = Boolean(args.brief);
   if (format === "json") return out(renderJson(report));
+  if (format === "html") {
+    const extras = brief || report.mode === "log" ? undefined : await boardExtras();
+    return out(renderHtml(report, { context: 2, maxRows: Math.max(1, positiveInt(args["text-lines"], "--text-lines", 60)), brief, extras }));
+  }
   if (format === "markdown") return out(renderMarkdown(report, { brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4) }));
 
   const isTTY = Boolean(process.stdout.isTTY);
@@ -529,21 +538,25 @@ export async function main(argv: string[]): Promise<number> {
     }
     const [command = "diff", ...rest] = positionals;
     const format = parseFormat(args.format);
-    const lookup = await runLookup(command, args, rest, log);
+    if (format === "html" && LOOKUP_COMMANDS.includes(command)) {
+      throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
+    }
+    const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
+    const lookup = command === "diff" || command === "ui" ? null : await runLookup(command, args, rest, log);
     if (lookup) {
-      out(renderListing(lookup, format));
+      out(renderListing(lookup, listFormat()));
       return 0;
     }
     const { config, path } = loadConfig(args.config);
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "ui") await runUi(args, config, log);
-    else if (command === "views") out(renderListing(viewsListing(config, path, args.config), format));
+    else if (command === "views") out(renderListing(viewsListing(config, path, args.config), listFormat()));
     else if (command === "fields") {
       const name = rest.join(" ").trim() || undefined;
       const listing = hasScopeArgs(args)
         ? await runChangedFields(args, config, name, log)
         : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
-      out(renderListing(listing, format));
+      out(renderListing(listing, listFormat()));
     } else {
       throw new UsageError(`Unknown command "${command}". Commands: diff, ui, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
     }

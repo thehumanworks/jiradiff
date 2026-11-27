@@ -12,7 +12,8 @@
     "jiradiff": "bun src/cli.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "build": "bun build src/cli.ts --compile --outfile dist/jiradiff"
+    "build": "bun build src/cli.ts --compile --outfile dist/jiradiff",
+    "test:mobile": "bun test/mobile-check.ts"
   },
   "engines": {
     "bun": ">=1.1",

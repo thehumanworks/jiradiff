@@ -1,0 +1,236 @@
+/// <reference lib="dom" />
+// Checks the HTML report at phone, tablet and desktop widths in a real browser (Chromium via
+// Playwright): no horizontal scrolling, nothing outside the screen, no overlapping parts, tap
+// targets of at least 44 px, and every function usable by touch. Not part of `bun test`,
+// because it needs Playwright and a browser:
+//
+//   bun run test:mobile                      # the built-in sample report
+//   bun run test:mobile -- report.html       # any report made with --format html
+//   bun run test:mobile -- --shots out/      # also save screenshots
+
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { renderHtml } from "../src/render/html.ts";
+import { H, T0, hist, human, issue, item } from "./helpers.ts";
+import { sampleReport } from "./sample.ts";
+
+type Page = any;
+
+const WIDTHS = [
+  { name: "phone-360", width: 360, height: 740, mobile: true },
+  { name: "phone-375", width: 375, height: 667, mobile: true },
+  { name: "phone-412", width: 412, height: 915, mobile: true },
+  { name: "phone-480", width: 480, height: 850, mobile: true },
+  { name: "tablet-600", width: 600, height: 960, mobile: true },
+  { name: "tablet-768", width: 768, height: 1024, mobile: true },
+  { name: "desktop-1024", width: 1024, height: 768, mobile: false },
+  { name: "desktop-1440", width: 1440, height: 900, mobile: false },
+];
+
+function sampleHtml(): string {
+  const r = sampleReport([
+    issue({
+      id: "105",
+      key: "ABC-105",
+      summary: "Rate-limit the public search API so that one client cannot starve the others during peak hours",
+      url: "https://example.atlassian.net/browse/ABC-105",
+      status: { id: "3", name: "Review", category: "indeterminate" },
+      priority: { id: "2", name: "High" },
+      histories: [
+        hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
+        hist(T0 + 11 * H, [item("labels", "api", "api a-very-long-label-without-any-spaces-that-could-push-the-layout-sideways-on-a-phone")], human("Bob Ray")),
+      ],
+    }),
+  ]);
+  const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
+  return renderHtml(r, { context: 2, maxRows: 60, brief: false, extras });
+}
+
+/** Problems on the current screen: horizontal scroll, elements outside the screen, overlaps, small tap targets. */
+async function layoutProblems(page: Page, checkTargets: boolean): Promise<string[]> {
+  return page.evaluate((checkTargets: boolean) => {
+    const out: string[] = [];
+    const vw = window.innerWidth;
+    const doc = document.documentElement;
+    if (doc.scrollWidth > vw) out.push(`page is ${doc.scrollWidth}px wide in a ${vw}px viewport (horizontal scroll)`);
+    const visible = (el: Element): boolean => {
+      const s = getComputedStyle(el);
+      if (s.display === "none" || s.visibility === "hidden") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && !el.closest(".vh") && !el.classList.contains("vh");
+    };
+    const name = (el: Element): string => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.className && typeof el.className === "string" ? `.${el.className.trim().split(/\s+/).join(".")}` : ""} "${(el.textContent ?? "").trim().slice(0, 30)}"`;
+    for (const el of Array.from(document.querySelectorAll("body *"))) {
+      if (!visible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.right > vw + 0.5 || r.left < -0.5) out.push(`${name(el)} sticks out: ${Math.round(r.left)}..${Math.round(r.right)} of ${vw}`);
+    }
+    // Parts of one card, issue header, hunk header, column header or tab bar must not overlap.
+    for (const parent of Array.from(document.querySelectorAll(".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a"))) {
+      if (!visible(parent)) continue;
+      const kids = Array.from(parent.children).filter(visible);
+      for (let i = 0; i < kids.length; i++) {
+        for (let j = i + 1; j < kids.length; j++) {
+          const a = kids[i]!.getBoundingClientRect();
+          const b = kids[j]!.getBoundingClientRect();
+          const x = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const y = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (x > 1 && y > 1) out.push(`overlap in ${name(parent)}: ${name(kids[i]!)} and ${name(kids[j]!)}`);
+        }
+      }
+    }
+    if (checkTargets) {
+      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a"))) {
+        if (!visible(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height < 44 || r.width < 44) out.push(`tap target ${name(el)} is ${Math.round(r.width)}×${Math.round(r.height)}px (needs 44×44)`);
+      }
+    }
+    return out;
+  }, checkTargets);
+}
+
+async function isShown(page: Page, selector: string): Promise<boolean> {
+  return page.evaluate((s: string) => {
+    const el = document.querySelector(s);
+    return Boolean(el && getComputedStyle(el).display !== "none" && el.getBoundingClientRect().height > 0);
+  }, selector);
+}
+
+/** The element is on screen and not under the sticky tab bar, once scrolling has stopped. */
+async function inView(page: Page, selector: string): Promise<boolean> {
+  let last = -1;
+  for (let k = 0; k < 20; k++) {
+    await page.waitForTimeout(100);
+    const y = await page.evaluate(() => scrollY);
+    if (y === last) break;
+    last = y;
+  }
+  return page.evaluate((s: string) => {
+    const el = document.querySelector(s);
+    const nav = document.querySelector("nav.tabs");
+    if (!el || !nav) return false;
+    const r = el.getBoundingClientRect();
+    return r.top >= nav.getBoundingClientRect().bottom - 1 && r.top < window.innerHeight;
+  }, selector);
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const shotsAt = args.indexOf("--shots");
+  const shots = shotsAt >= 0 ? resolve(args.splice(shotsAt, 2)[1] ?? "shots") : null;
+  let file = args[0] ? resolve(args[0]) : "";
+  if (!file) {
+    file = join(mkdtempSync(join(tmpdir(), "jiradiff-mobile-")), "sample.html");
+    writeFileSync(file, sampleHtml());
+  }
+  if (shots) mkdirSync(shots, { recursive: true });
+
+  let playwright: any;
+  try {
+    // Not a dependency of the project: resolved at run time, so typechecking does not need it.
+    const name = "playwright";
+    playwright = await import(name);
+  } catch {
+    console.log("Skipped: Playwright is not installed (npm i -D playwright && npx playwright install chromium).");
+    return;
+  }
+  const browser = await playwright.chromium.launch();
+  const failures: string[] = [];
+  const fail = (where: string, what: string): void => {
+    failures.push(`${where}: ${what}`);
+  };
+
+  try {
+    for (const v of WIDTHS) {
+      for (const scheme of ["light", "dark"] as const) {
+        const where = `${v.name} ${scheme}`;
+        const ctx = await browser.newContext({ viewport: { width: v.width, height: v.height }, isMobile: v.mobile, hasTouch: v.mobile, deviceScaleFactor: v.mobile ? 2 : 1, colorScheme: scheme });
+        const page = await ctx.newPage();
+        const errors: string[] = [];
+        page.on("pageerror", (e: Error) => errors.push(e.message));
+        await page.goto(`file://${file}`);
+        const tap = async (selector: string): Promise<void> => {
+          if (v.mobile) await page.tap(selector);
+          else await page.click(selector);
+        };
+
+        for (const p of await layoutProblems(page, v.mobile)) fail(`${where} changes`, p);
+        if (!(await isShown(page, "#changes")) || (await isShown(page, "#board"))) fail(where, "the Changes tab is not the one shown at start");
+        if (v.width < 720 && (await page.$(".rows"))) {
+          const tracks = await page.evaluate(() => getComputedStyle(document.querySelector(".rows")!).gridTemplateColumns.split(" ").length);
+          if (tracks !== 1) fail(where, `before/after should stack below 720px, found ${tracks} columns`);
+        }
+        const indexOpen = await page.evaluate(() => document.querySelector("details.index")?.hasAttribute("open") ?? false);
+        if (indexOpen !== v.width >= 1100) fail(where, `issue list should be ${v.width >= 1100 ? "open" : "closed"}`);
+        if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-changes.png`), fullPage: true });
+
+        await tap('label[for="v-board"]');
+        if (!(await isShown(page, "#board")) || (await isShown(page, "#changes"))) fail(where, "tapping Board does not show the board");
+        for (const p of await layoutProblems(page, v.mobile)) fail(`${where} board`, p);
+        if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-board.png`), fullPage: true });
+
+        // The first card that links to an issue (in the sample: ABC-103, moved back).
+        const card = await page.evaluate(() => {
+          const a = document.querySelector("a.card[id]");
+          return a ? { card: `#${a.id}`, issue: a.getAttribute("href")! } : null;
+        });
+        if (card) {
+          await tap(card.card);
+          if (!(await isShown(page, "#changes"))) fail(where, "tapping a card does not open the Changes tab");
+          if (!(await inView(page, card.issue))) fail(where, "the tapped card's issue is not on screen below the tab bar");
+          await page.goBack();
+          await page.waitForTimeout(100);
+          if (!(await isShown(page, "#board"))) fail(where, "the back button does not return to the board");
+        }
+        {
+
+          await tap('label[for="v-changes"]');
+          await tap('label[for="f-attn"]');
+          const counts = await page.evaluate(() => {
+            const shown = (s: string): number => Array.from(document.querySelectorAll(s)).filter((e) => getComputedStyle(e).display !== "none").length;
+            return { issues: shown(".issue"), attn: document.querySelectorAll(".issue.attn").length };
+          });
+          if (counts.issues !== counts.attn) fail(where, `attention filter shows ${counts.issues} issues, expected ${counts.attn}`);
+          await tap('label[for="f-attn"]');
+
+          const link = await page.evaluate(() => document.querySelector(".attn-list a")?.getAttribute("href") ?? null);
+          if (link) {
+            await tap(`.attn-list a[href="${link}"]`);
+            if (!(await inView(page, link))) fail(where, "an attention link does not bring its issue on screen");
+          }
+
+          if (v.width < 1100 && (await page.$("details.index"))) {
+            await page.evaluate(() => scrollTo(0, 0));
+            await tap("details.index summary");
+            const open = await page.evaluate(() => document.querySelector("details.index")!.hasAttribute("open"));
+            if (!open) fail(where, "tapping the issue list does not open it");
+          }
+        }
+        if (errors.length) fail(where, `script errors: ${errors.join("; ")}`);
+        await ctx.close();
+      }
+    }
+
+    // Without JavaScript the tabs and the filter still work (CSS only).
+    const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, javaScriptEnabled: false });
+    const page = await ctx.newPage();
+    await page.goto(`file://${file}`);
+    await page.tap('label[for="v-board"]');
+    if (!(await isShown(page, "#board"))) fail("phone-360 no-js", "Board tab does not work without JavaScript");
+    for (const p of await layoutProblems(page, true)) fail("phone-360 no-js board", p);
+    await ctx.close();
+  } finally {
+    await browser.close();
+  }
+
+  if (failures.length) {
+    console.log(`FAIL: ${failures.length} problem(s)\n${failures.map((f) => `  - ${f}`).join("\n")}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`OK: ${WIDTHS.length} widths × light and dark, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`);
+  }
+}
+
+await main();
