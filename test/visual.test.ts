@@ -3,7 +3,7 @@ import { main } from "../src/cli.ts";
 import { Painter, detectDepth, detectTheme, sanitize, strWidth, to256, wrapSegs } from "../src/render/ansi.ts";
 import { issueView, renderVisual, textRows } from "../src/render/visual.ts";
 import { lineOps, wordEmphasis } from "../src/textdiff.ts";
-import { Viewer, parseKeys } from "../src/tui.ts";
+import { Viewer, browserCommands, isWsl, openUrl, parseKeys } from "../src/tui.ts";
 import { sampleReport } from "./sample.ts";
 
 const plain = new Painter("none");
@@ -193,6 +193,36 @@ describe("interactive viewer", () => {
     const f = viewer().frame(80, 20);
     expect(f.some((l) => l.startsWith(">"))).toBe(false);
     for (const l of f) expect(visible(l)).toBe(80);
+  });
+});
+
+describe("opening links", () => {
+  const url = "https://example.atlassian.net/browse/ABC-103?a=1&b=2";
+  /** Resolves true if `onError` ran within the wait, false if an opener started. */
+  const failed = (commands: [string, string[]][]): Promise<boolean> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 500);
+      openUrl(url, () => (clearTimeout(timer), resolve(true)), commands);
+    });
+
+  test("WSL is told by the kernel release or WSL_DISTRO_NAME", () => {
+    expect(isWsl("6.6.87.2-microsoft-standard-WSL2", {})).toBe(true);
+    expect(isWsl("4.4.0-19041-Microsoft", {})).toBe(true);
+    expect(isWsl("6.12.1-custom", { WSL_DISTRO_NAME: "Ubuntu" })).toBe(true);
+    expect(isWsl("6.12.1-arch1-1", {})).toBe(false);
+  });
+
+  test("on WSL the Windows browser comes before xdg-open", () => {
+    expect(browserCommands(url, "linux", true).map(([cmd]) => cmd)).toEqual(["wslview", "explorer.exe", "/mnt/c/Windows/explorer.exe", "xdg-open"]);
+    expect(browserCommands(url, "linux", false)).toEqual([["xdg-open", [url]]]);
+    expect(browserCommands(url, "darwin", false)).toEqual([["open", [url]]]);
+    for (const [, args] of browserCommands(url, "linux", true)) expect(args).toEqual([url]);
+  });
+
+  test("a missing opener falls through to the next; none left reports an error", async () => {
+    expect(await failed([["jiradiff-no-such-opener", [url]], ["true", []]])).toBe(false);
+    expect(await failed([["jiradiff-no-such-opener", [url]], ["jiradiff-no-such-opener-2", [url]]])).toBe(true);
+    expect(await failed([])).toBe(true);
   });
 });
 

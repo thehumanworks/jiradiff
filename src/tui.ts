@@ -2,6 +2,7 @@
 // scrolling stream of their visual diffs on the right. Read-only: it never writes to Jira.
 
 import { spawn } from "node:child_process";
+import { release as osRelease } from "node:os";
 import type { Report } from "./report.ts";
 import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
 import { plural } from "./render/common.ts";
@@ -641,16 +642,35 @@ export class Viewer {
   }
 }
 
-/** Open a link with the system's browser opener; `onError` runs if there is none. */
-export function openUrl(url: string, onError: () => void): void {
-  const [cmd, args] =
-    process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+/** True on Windows Subsystem for Linux: its kernel names Microsoft, and WSL sets WSL_DISTRO_NAME. */
+export function isWsl(release: string = osRelease(), env: NodeJS.ProcessEnv = process.env): boolean {
+  return /microsoft/i.test(release) || Boolean(env.WSL_DISTRO_NAME);
+}
+
+/**
+ * The commands that can open a link, best first. On WSL, xdg-open is often not installed and a Linux
+ * browser is rarely set up, so the link goes to the Windows browser: through wslview (wslu) if present,
+ * else through explorer.exe, also by its full path for when the Windows PATH is not appended.
+ */
+export function browserCommands(url: string, platform: NodeJS.Platform = process.platform, wsl: boolean = isWsl()): [string, string[]][] {
+  if (platform === "darwin") return [["open", [url]]];
+  if (platform === "win32") return [["cmd", ["/c", "start", "", url]]];
+  const xdg: [string, string[]] = ["xdg-open", [url]];
+  if (!wsl) return [xdg];
+  return [["wslview", [url]], ["explorer.exe", [url]], ["/mnt/c/Windows/explorer.exe", [url]], xdg];
+}
+
+/** Open a link with the first browser opener that starts; `onError` runs if none does. */
+export function openUrl(url: string, onError: () => void, commands: [string, string[]][] = browserCommands(url)): void {
+  const [first, ...rest] = commands;
+  if (!first) return onError();
+  const next = (): void => openUrl(url, onError, rest);
   try {
-    const child = spawn(cmd, args as string[], { stdio: "ignore", detached: true });
-    child.on("error", onError);
+    const child = spawn(first[0], first[1], { stdio: "ignore", detached: true });
+    child.once("error", next);
     child.unref();
   } catch {
-    onError();
+    next();
   }
 }
 

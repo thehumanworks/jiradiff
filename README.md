@@ -169,6 +169,8 @@ Names also forgive small differences:
 
 The list is hidden when the terminal is narrower than 100 columns.
 
+`o` opens links with `open` on macOS and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
+
 On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `j` `k`, `Space` and `b` scroll.
 
 #### On a phone or in a browser: the HTML report
