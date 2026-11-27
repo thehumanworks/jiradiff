@@ -1,0 +1,29 @@
+# Instructions for coding agents
+
+README.md explains what jiradiff does and how the source is laid out ([Develop](README.md#develop)).
+
+## Tools come from Nix
+
+- A missing tool is never a reason to stop, skip a step or hand it back. Install it with Nix and finish the job:
+  - the project needs it again: add it to the dev shell in `flake.nix`;
+  - a one-off: `nix shell nixpkgs#<package> -c <command>`.
+- Run project commands in the dev shell: `nix develop -c <command>`. It has Bun, Playwright's browsers (from Nix) and the fonts for screenshots.
+- The npm `playwright` in package.json must match nixpkgs' `playwright-driver` version. After a `nix flake update`, the shell warns when they differ: `bun add -d playwright@<version>`.
+
+## Visual changes need a screenshot
+
+Look at the screenshot before calling the work done:
+
+- Terminal views (board, diff, interactive viewer): `nix develop -c bun run shot board|diff <out.png>`, with `--width`, `--height`, `--select KEY` and `--theme light` as needed.
+- HTML report: `nix develop -c bun run test:mobile -- --shots <dir>`. This also fails on layout problems at 8 widths, in light and dark mode.
+- When a change alters what `docs/*.png` show, regenerate them: `docs/board.png` with `bun run shot board docs/board.png`; `docs/mobile.png` from the 360 px `--shots`, changes tab (left) and board (right).
+
+## Tests
+
+- Test the parts you are least sure of, and the edge cases, before you finish. Throwaway scripts in a scratch directory are fine for that.
+- Keep the suite lean. Add a test only when it guards behaviour a later change could break, and extend an existing test before writing a new one.
+- Before finishing, run: `bun test`, `bun run typecheck`, `nix flake check` (builds the package, which runs the unit tests), `nix fmt -- --ci` after editing Nix files, and `bun run test:mobile` after HTML changes.
+
+## Versions
+
+The version is in `package.json` and `src/version.ts` (the Nix package's install check fails when they differ), and in the `jiradiff serve` example in README.md.

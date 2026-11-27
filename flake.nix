@@ -1,5 +1,5 @@
 {
-  description = "A Nix-flake-based Bun development environment";
+  description = "jiradiff: show what changed in Jira between two points in time";
 
   inputs.nixpkgs.url = "https://flakehub.com/f/NixOS/nixpkgs/0.1"; # unstable Nixpkgs
 
@@ -24,6 +24,27 @@
         );
     in
     {
+      # `nix run github:thehumanworks/jiradiff -- --help`, or `nix profile install` it.
+      packages = forEachSupportedSystem (
+        { pkgs, system }:
+        {
+          jiradiff = pkgs.callPackage ./nix/package.nix { };
+          default = self.packages.${system}.jiradiff;
+        }
+      );
+
+      overlays.default = final: _prev: {
+        jiradiff = final.callPackage ./nix/package.nix { };
+      };
+
+      # Building the package runs the unit tests.
+      checks = forEachSupportedSystem (
+        { system, ... }:
+        {
+          jiradiff = self.packages.${system}.jiradiff;
+        }
+      );
+
       devShells = forEachSupportedSystem (
         { pkgs, system }:
         let
@@ -40,8 +61,20 @@
               self.formatter.${system}
             ];
 
+            # Browsers for `bun run test:mobile` and `bun run shot`. They come from Nix, so the
+            # npm `playwright` package in package.json must stay at playwright-driver's version.
+            PLAYWRIGHT_BROWSERS_PATH = pkgs.playwright-driver.browsers;
+            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+            PLAYWRIGHT_NIX_VERSION = pkgs.playwright-driver.version;
+            FONTCONFIG_FILE = import ./nix/fonts.nix { inherit pkgs; };
+
             shellHook = ''
               eval "$(${pkgs.lib.getExe atlassianSecrets})"
+              npm_pw=$(sed -n 's/.*"playwright": *"\([^"]*\)".*/\1/p' package.json 2>/dev/null)
+              if [ -n "$npm_pw" ] && [ "$npm_pw" != "$PLAYWRIGHT_NIX_VERSION" ]; then
+                echo "warning: package.json has playwright $npm_pw, Nix has $PLAYWRIGHT_NIX_VERSION; run: bun add -d playwright@$PLAYWRIGHT_NIX_VERSION" >&2
+              fi
             '';
           };
         }

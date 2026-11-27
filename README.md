@@ -53,6 +53,8 @@ bun src/cli.ts --board 42            # with Bun
 node src/cli.ts --board 42           # with Node 22.18+
 bun run build && ./dist/jiradiff -h   # one self-contained binary
 bun link                              # puts `jiradiff` on your PATH
+nix run github:thehumanworks/jiradiff -- --board 42   # with Nix, no clone needed
+nix profile install github:thehumanworks/jiradiff     # `jiradiff` on your PATH, from Nix
 ```
 
 ### Credentials
@@ -404,12 +406,17 @@ Limits:
 ## Develop
 
 ```sh
-bun install        # dev dependencies only (TypeScript, Bun types)
+nix develop        # Bun, Playwright's browsers and screenshot fonts, all from Nix
+bun install        # dev dependencies only (TypeScript, Bun types, Playwright)
 bun test           # unit tests, no network
 bun run typecheck
 bun run build      # dist/jiradiff
-bun run test:mobile  # the HTML report in Chromium at 8 widths (needs Playwright)
+bun run test:mobile  # the HTML report in Chromium at 8 widths
+bun run shot board out.png  # a screenshot of the interactive viewer (board or diff)
+nix flake check    # builds the Nix package; the build runs the unit tests
 ```
+
+Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
 `bun run test:mobile` opens the HTML report at widths from 360 px (phone) to 1440 px (desktop), in light and dark mode, with touch input. It fails on horizontal scrolling, anything outside the screen, overlapping parts, tap targets under 44 px, or a function that does not work by touch: tabs, card to issue, the back button, the attention filter, the issue list. It also checks the tabs without JavaScript. Pass a file to check a real report: `bun run test:mobile -- today.html`. Add `--shots <dir>` for screenshots.
 
@@ -427,6 +434,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report (`bun run shot`) |
+| `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
