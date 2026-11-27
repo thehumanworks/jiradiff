@@ -58,6 +58,7 @@
             packages = with pkgs; [
               bun
               doppler
+              self.packages.${system}.jiradiff
               self.formatter.${system}
             ];
 

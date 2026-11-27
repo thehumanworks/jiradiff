@@ -407,6 +407,7 @@ Limits:
 
 ```sh
 nix develop        # Bun, Playwright's browsers and screenshot fonts, all from Nix
+jiradiff --help     # run the Nix package built from this checkout; re-enter after source edits
 bun install        # dev dependencies only (TypeScript, Bun types, Playwright)
 bun test           # unit tests, no network
 bun run typecheck
