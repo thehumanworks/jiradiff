@@ -81,6 +81,8 @@ export interface IssueDiff {
   issueType: string | null;
   priority: string | null;
   status: string | null;
+  /** Status id at the end of the window; places the card on a board column. */
+  statusId: string | null;
   statusCategory: StatusCategory | null;
   assignee: string | null;
   created: number;
@@ -347,6 +349,7 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     issueType: typeEnd ? typeEnd.text : issue.issueType,
     priority: priorityEnd ? priorityEnd.text : issue.priority?.name ?? null,
     status: statusName,
+    statusId,
     statusCategory: statusId ? ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null : null,
     assignee: assigneeEnd ? assigneeEnd.text : issue.assignee,
     created: issue.created,

@@ -92,6 +92,10 @@ export interface Scope {
   filterId?: string;
   /** Board columns in left-to-right order. Only for boards. */
   columns?: BoardColumn[];
+  /** "scrum", "kanban" or "simple". Only for boards. */
+  boardType?: string;
+  /** Kanban boards: the board's sub-filter, which hides old done cards. */
+  subQuery?: string;
 }
 
 export interface FieldMeta {

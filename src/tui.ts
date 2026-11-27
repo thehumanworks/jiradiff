@@ -5,6 +5,8 @@ import { spawn } from "node:child_process";
 import type { Report } from "./report.ts";
 import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
 import { plural } from "./render/common.ts";
+import type { BoardExtras } from "./collect.ts";
+import { boardLegend, buildBoard, layoutBoard, type CardPos } from "./render/board.ts";
 import { LETTER_ROLE, columnHeader, compose, issueView, layoutIssue, scopeRule, type IssueView, type Part, type ViewOptions } from "./render/visual.ts";
 import { formatDateTime, formatDuration } from "./time.ts";
 
@@ -88,10 +90,15 @@ const HELP: Array<[string, string]> = [
   ["n  →  Tab  ]", "Next issue"],
   ["p  ←  Shift-Tab  [", "Previous issue"],
   ["g  Home / G  End", "First / last issue"],
+  ["v", "Board view, or diff view"],
   ["s", "Side by side, or before above after"],
   ["a", "Only issues that need attention (again: all)"],
   ["o  Enter", "Open the issue in the browser"],
-  ["Mouse", "Wheel scrolls; click an issue in the list to go to it"],
+  ["Mouse", "Wheel scrolls; click an issue in the list (or a card) to go to it"],
+  ["Board view:", ""],
+  ["  ← → / ↑ ↓", "Previous / next column, previous / next card"],
+  ["  Enter", "The selected card's changes in the diff view"],
+  ["  j k  Space  b", "Scroll"],
   ["?", "This help (any key closes it)"],
   ["q  Esc", "Quit"],
 ];
@@ -105,7 +112,22 @@ interface Stream {
 
 type SideEntry = { kind: "scope"; text: string } | { kind: "issue"; index: number };
 
+/** A card that can be selected on the board view, at its place in the board stream. */
+type NavCard = CardPos & { scopeId: string; col: number };
+
+interface BoardStream {
+  key: string;
+  lines: string[];
+  nav: NavCard[];
+}
+
+export type ViewMode = "diff" | "board";
+
 export interface ViewerOptions extends ViewOptions {
+  /** View to start in. Default: diff. */
+  mode?: ViewMode;
+  /** Card counts per column, or all cards, for the board view. */
+  extras?: BoardExtras;
   /** Side by side (true), before above after (false), or chosen from the width (null). */
   split: boolean | null;
   /** Called to open an issue; may report failure later through `viewer.message`. */
@@ -124,6 +146,11 @@ export class Viewer {
   private height = 30;
   private readonly all: IssueView[];
   private cache: Stream | null = null;
+  mode: ViewMode;
+  /** Selected card on the board view: "<scope id>|<issue key>". */
+  cardId: string | null = null;
+  boardTop = 0;
+  private boardCache: BoardStream | null = null;
   readonly report: Report;
   readonly p: Painter;
   readonly o: ViewerOptions;
@@ -133,7 +160,173 @@ export class Viewer {
     this.p = p;
     this.o = o;
     this.split = o.split;
+    this.mode = o.mode ?? "diff";
     this.all = report.issues.map((d) => issueView(d, report, o));
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Board view
+
+  private boardStream(): BoardStream {
+    const key = `${this.width}|${this.attentionOnly}|${this.cardId}`;
+    if (this.boardCache?.key === key) return this.boardCache;
+    const lines: string[] = [];
+    const nav: NavCard[] = [];
+    let colBase = 0;
+    for (const s of this.report.scopes) {
+      const board = buildBoard(this.report, s.id, { extras: this.o.extras, attentionOnly: this.attentionOnly });
+      lines.push(scopeRule(this.p, this.report, s.id, this.width));
+      if (board.note) lines.push(compose(this.p, [[` ${board.note}`, "muted"]], this.width));
+      lines.push("");
+      const selected = this.cardId?.startsWith(`${s.id}|`) ? this.cardId.slice(s.id.length + 1) : null;
+      const lay = layoutBoard(this.p, board, { width: this.width, selected });
+      const offset = lines.length;
+      const placed = new Set(lay.cards.filter((c) => c.kind !== "gone").map((c) => c.key));
+      for (const c of lay.cards) {
+        if (c.issue === null || (c.kind === "gone" && placed.has(c.key))) continue;
+        nav.push({ ...c, line: c.line + offset, scopeId: s.id, col: colBase + c.column });
+      }
+      lines.push(...lay.lines, "");
+      colBase += board.columns.length;
+    }
+    this.boardCache = { key, lines, nav };
+    return this.boardCache;
+  }
+
+  private cardIndex(): number {
+    return this.boardStream().nav.findIndex((c) => `${c.scopeId}|${c.key}` === this.cardId);
+  }
+
+  private boardStreamH(): number {
+    return Math.max(1, this.height - 3);
+  }
+
+  private boardScroll(n: number): void {
+    const max = Math.max(0, this.boardStream().lines.length - this.boardStreamH());
+    this.boardTop = Math.min(max, Math.max(0, this.boardTop + n));
+  }
+
+  /** Select a card and scroll so that it, and the column header above a first card, are visible. */
+  selectCard(index: number): void {
+    const nav = this.boardStream().nav;
+    if (!nav.length) {
+      this.cardId = null;
+      return;
+    }
+    const c = nav[Math.min(nav.length - 1, Math.max(0, index))]!;
+    this.cardId = `${c.scopeId}|${c.key}`;
+    const h = this.boardStreamH();
+    if (c.line - 4 < this.boardTop) this.boardTop = Math.max(0, c.line - 4);
+    else if (c.line + c.height > this.boardTop + h) this.boardTop = Math.max(0, c.line + c.height - h);
+  }
+
+  private showDetails(c: NavCard | undefined): void {
+    this.mode = "diff";
+    if (!c) return;
+    const i = this.visible().findIndex((v) => v.diff.key === c.key);
+    if (i >= 0) this.jump(i);
+  }
+
+  private toggleMode(): void {
+    if (this.mode === "board") {
+      this.showDetails(this.boardStream().nav[this.cardIndex()]);
+      this.message = "Diff view";
+      return;
+    }
+    this.mode = "board";
+    const key = this.visible()[this.index]?.diff.key;
+    const i = this.boardStream().nav.findIndex((c) => c.key === key);
+    this.selectCard(Math.max(0, i));
+    this.message = "Board view";
+  }
+
+  /** Keys with a meaning of their own on the board view; undefined for the shared ones. */
+  private handleBoard(key: Key): "quit" | null | undefined {
+    const nav = this.boardStream().nav;
+    const i = this.cardIndex();
+    const cur = nav[i];
+    const page = Math.max(1, this.boardStreamH() - 2);
+    if ("mouse" in key) {
+      if (key.mouse === "wheelup") this.boardScroll(-3);
+      else if (key.mouse === "wheeldown") this.boardScroll(3);
+      else {
+        const line = this.boardTop + key.y - 2;
+        const hit = nav.findIndex((c) => line >= c.line && line < c.line + c.height && key.x >= c.x && key.x < c.x + c.width);
+        if (hit >= 0 && hit === i) this.showDetails(cur);
+        else if (hit >= 0) this.selectCard(hit);
+      }
+      return null;
+    }
+    switch (key.name) {
+      case "down":
+      case "n":
+      case "tab":
+      case "]":
+        this.selectCard(i + 1);
+        return null;
+      case "up":
+      case "p":
+      case "backtab":
+      case "[":
+        this.selectCard(i < 0 ? 0 : i - 1);
+        return null;
+      case "right": {
+        const next = nav.findIndex((c) => c.col > (cur?.col ?? -1));
+        if (next >= 0) this.selectCard(next);
+        return null;
+      }
+      case "left": {
+        const before = nav.filter((c) => c.col < (cur?.col ?? 0));
+        if (before.length) this.selectCard(nav.findIndex((c) => c.col === before[before.length - 1]!.col));
+        return null;
+      }
+      case "j":
+        this.boardScroll(1);
+        return null;
+      case "k":
+        this.boardScroll(-1);
+        return null;
+      case "space":
+      case "pagedown":
+      case "ctrl-f":
+        this.boardScroll(page);
+        return null;
+      case "b":
+      case "pageup":
+      case "ctrl-b":
+        this.boardScroll(-page);
+        return null;
+      case "ctrl-d":
+        this.boardScroll(Math.ceil(page / 2));
+        return null;
+      case "ctrl-u":
+        this.boardScroll(-Math.ceil(page / 2));
+        return null;
+      case "g":
+      case "home":
+        this.selectCard(0);
+        this.boardTop = 0;
+        return null;
+      case "G":
+      case "end":
+        this.selectCard(nav.length - 1);
+        return null;
+      case "enter":
+        this.showDetails(cur);
+        return null;
+      case "o": {
+        const d = cur?.issue !== undefined && cur.issue !== null ? this.report.issues[cur.issue] : undefined;
+        if (d && this.o.open) {
+          this.o.open(d.url);
+          this.message = `Opening ${d.key} in the browser`;
+        } else if (d) {
+          this.message = d.url;
+        }
+        return null;
+      }
+      default:
+        return undefined;
+    }
   }
 
   visible(): IssueView[] {
@@ -228,6 +421,14 @@ export class Viewer {
       return null;
     }
     this.message = "";
+    if ("name" in key && key.name === "v") {
+      this.toggleMode();
+      return null;
+    }
+    if (this.mode === "board") {
+      const r = this.handleBoard(key);
+      if (r !== undefined) return r;
+    }
     if ("mouse" in key) {
       if (key.mouse === "wheelup") this.scroll(-3);
       else if (key.mouse === "wheeldown") this.scroll(3);
@@ -300,6 +501,9 @@ export class Viewer {
         const n = this.visible().length;
         this.index = 0;
         this.top = 0;
+        this.cardId = null;
+        this.boardTop = 0;
+        if (this.mode === "board") this.selectCard(0);
         this.message = this.attentionOnly ? `${plural(n, "issue")} need${n === 1 ? "s" : ""} attention` : "All issues";
         break;
       }
@@ -326,14 +530,23 @@ export class Viewer {
     const scopes = r.scopes.map((s) => s.title).join(", ");
     const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)})`;
     const right = ` ${plural(r.summary.issues, "issue")} · ${r.summary.attention} need attention `;
-    const left: Part[] = [[" jiradiff ", "barBold"], [" ", "bar"], [window, "bar"], ["  ", "bar"], [sanitize(scopes, true), "bar"]];
+    const tab = (name: string, mode: ViewMode): Part => (this.mode === mode ? [`[${name}]`, "selKey"] : [` ${name} `, "bar"]);
+    const left: Part[] = [[" jiradiff ", "barBold"], tab("Diff", "diff"), tab("Board", "board"), ["  ", "bar"], [window, "bar"], ["  ", "bar"], [sanitize(scopes, true), "bar"]];
     const leftW = left.reduce((n, [t]) => n + strWidth(t), 0);
     const room = this.width - strWidth(right);
-    if (leftW > room) return compose(this.p, [...left.slice(0, 3), ["", "bar"]], room, "bar") + this.p.paint(right, "bar");
+    if (leftW > room) return compose(this.p, [...left.slice(0, 5), ["", "bar"]], room, "bar") + this.p.paint(right, "bar");
     return compose(this.p, left, room, "bar") + this.p.paint(right, "bar");
   }
 
   private footer(): string {
+    if (this.mode === "board") {
+      const nav = this.boardStream().nav;
+      const i = this.cardIndex();
+      const pos = i >= 0 ? ` ${nav[i]!.key}  ${i + 1}/${nav.length} ` : " ";
+      const hint = " ←→ column  ↑↓ card  Enter changes  v diff view  j/k scroll  a attention  o open  ? help  q quit";
+      const left: Part = this.message ? [` ${this.message}`, "warn"] : [hint, "muted"];
+      return compose(this.p, [left], this.width - strWidth(pos)) + this.p.paint(pos, "bar");
+    }
     const views = this.visible();
     const v = views[this.index];
     const s = this.stream();
@@ -388,7 +601,7 @@ export class Viewer {
   }
 
   private helpLines(rows: number, width: number): string[] {
-    const keyW = Math.max(...HELP.map(([k]) => strWidth(k))) + 3;
+    const keyW = Math.max(...HELP.map(([k]) => strWidth(k))) + 4;
     const lines = [
       compose(this.p, [["  Keys", "bold"]], width),
       "",
@@ -403,6 +616,16 @@ export class Viewer {
   /** The whole screen: `height` lines of exactly `width` columns. */
   frame(width: number, height: number): string[] {
     this.resize(width, height);
+    if (this.mode === "board") {
+      if (this.cardIndex() < 0) this.selectCard(0);
+      const s = this.boardStream();
+      const h = this.boardStreamH();
+      this.boardScroll(0);
+      const body = this.help
+        ? this.helpLines(h + 1, width)
+        : [boardLegend(this.p, width), ...Array.from({ length: h }, (_, k) => s.lines[this.boardTop + k] || " ".repeat(width))];
+      return [this.topBar(), ...body, this.footer()];
+    }
     const g = this.geometry();
     const s = this.stream();
     this.top = Math.min(this.top, this.maxTop());

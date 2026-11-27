@@ -83,6 +83,8 @@ export interface BoardConfig {
   type: string;
   filterId: string;
   columns: BoardColumn[];
+  /** Kanban sub-filter (for example "fixVersion in unreleasedVersions() OR fixVersion is EMPTY"). */
+  subQuery?: string;
   projectKey?: string;
 }
 
@@ -302,7 +304,14 @@ export class JiraClient {
         name: String(col.name),
         statusIds: (col.statuses ?? []).map((s: any) => String(s.id)),
       })),
+      subQuery: c.subQuery?.query ? String(c.subQuery.query) : undefined,
     };
+  }
+
+  /** Number of issues that match the JQL (Jira's approximate count, exact for small numbers). */
+  async approximateCount(jql: string): Promise<number> {
+    const r = await this.request<any>("POST", "/rest/api/3/search/approximate-count", { jql });
+    return Number(r.count ?? 0);
   }
 
   async boardProjects(id: number): Promise<string[]> {

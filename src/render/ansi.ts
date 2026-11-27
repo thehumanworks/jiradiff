@@ -61,7 +61,8 @@ export type Role =
   | "selBar"
   | "before"
   | "after"
-  | "warn";
+  | "warn"
+  | "selKey";
 
 interface Style {
   fg?: string;
@@ -105,6 +106,7 @@ const DARK: Record<Role, Style> = {
   before: { fg: "#f85149", bold: true },
   after: { fg: "#3fb950", bold: true },
   warn: { fg: "#d29922" },
+  selKey: { fg: "#0d1117", bg: "#f0b429", bold: true },
 };
 
 const LIGHT: Record<Role, Style> = {
@@ -140,6 +142,7 @@ const LIGHT: Record<Role, Style> = {
   before: { fg: "#cf222e", bold: true },
   after: { fg: "#1a7f37", bold: true },
   warn: { fg: "#9a6700" },
+  selKey: { fg: "#ffffff", bg: "#bc4c00", bold: true },
 };
 
 /** Terminals with 8/16 colours: no backgrounds except reverse video for changed words. */
@@ -175,6 +178,7 @@ const BASIC: Partial<Record<Role, string>> = {
   before: "31;1",
   after: "32;1",
   warn: "33",
+  selKey: "30;43;1",
 };
 
 function rgb(hex: string): [number, number, number] {

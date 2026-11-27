@@ -1,6 +1,7 @@
 // A varied, made-up report for renderer tests and for previews of the visual views.
 
 import { buildReport, type Report } from "../src/report.ts";
+import type { IssueRecord } from "../src/types.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 
 const DESCRIPTION_BEFORE = [
@@ -26,7 +27,8 @@ const DESCRIPTION_AFTER = [
   "Root cause: the tax service is called once per item.",
 ].join("\n");
 
-export function sampleReport(): Report {
+/** `extra` adds issues, for previews that need more kinds of change. */
+export function sampleReport(extra: IssueRecord[] = []): Report {
   const ctx = context();
   const ann = human("Ann Lee");
   const bob = human("Bob Ray");
@@ -86,6 +88,7 @@ export function sampleReport(): Report {
         leftScopeCandidateIds: ["board:1"],
         histories: [hist(T0 + 9 * H, [statusItem("2", "6")], ann)],
       }),
+      ...extra,
     ],
   });
 }
