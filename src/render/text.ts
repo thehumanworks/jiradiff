@@ -3,7 +3,7 @@
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, plural, scopeTags, textLines, truncate } from "./common.ts";
+import { describeChange, describeColumn, plural, scopeTags, textLines, truncate, when } from "./common.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -41,11 +41,6 @@ export function summaryLine(r: Report): string {
   if (s.comments) parts.push(plural(s.comments, "comment"));
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
-}
-
-function when(at: number, r: Report): string {
-  const short = r.window.until - r.window.since <= 36 * 3_600_000;
-  return short ? formatClock(at, r.window.timezone) : formatDateTime(at, r.window.timezone, false);
 }
 
 function header(r: Report, p: ReturnType<typeof palette>): string[] {

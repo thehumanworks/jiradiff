@@ -35,8 +35,11 @@ import {
 } from "./discover.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
+import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
-import { buildReport, type Mode } from "./report.ts";
+import { renderVisual } from "./render/visual.ts";
+import { runViewer } from "./tui.ts";
+import { buildReport, type Mode, type Report } from "./report.ts";
 import { resolveScopes, scopeTitle } from "./scope.ts";
 import { assertTimeZone, formatDateTime, parseTime } from "./time.ts";
 import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
@@ -49,6 +52,8 @@ const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in ti
 
 Usage
   jiradiff [diff] [scope] [window] [fields] [output]
+  jiradiff ui [scope] [window] [fields]   Interactive viewer: issue list and
+                                          side-by-side diff (press ? for keys)
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -91,9 +96,19 @@ Fields (names, ids, cf[123], globs like "Date-In*", or groups)
 
 Output
   -o, --format <f>          text (default), markdown (md), json
+  -d, --display <d>         How text output looks:
+                              split    before | after, side by side
+                              unified  before above after
+                              compact  one line per change
+                              auto     split or unified on a terminal (by
+                                       width), compact in a pipe (default)
+      --color <when>        auto (default), always (for less -R), never
+      --theme <t>           dark (default) or light terminal background
+      --width <n>           Line width (default: the terminal width, else 120)
       --log                 Every change in time order, instead of the net change
       --brief               Summary and "needs attention" only
-      --text-lines <n>      Changed lines shown per long text field (default 4)
+      --text-lines <n>      Lines shown per long text field (default 4 compact,
+                            30 split / unified)
       --max-issues <n>      Issue limit per scope (default 2000)
       --no-color            No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
@@ -110,6 +125,8 @@ Examples
   jiradiff --filter AIOUT --filter "API2 Project Filter"
   jiradiff boards -p SQUAD
   jiradiff -b 42 --since monday --fields @workflow,@people,duedate
+  jiradiff ui -b 42 --since monday
+  jiradiff -b 42 --display split --color always | less -R
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
 `;
@@ -134,6 +151,10 @@ const OPTIONS = {
   "ignore-bots": { type: "boolean" },
   "show-reverted": { type: "boolean" },
   format: { type: "string", short: "o" },
+  display: { type: "string", short: "d" },
+  color: { type: "string" },
+  theme: { type: "string" },
+  width: { type: "string" },
   log: { type: "boolean" },
   brief: { type: "boolean" },
   "text-lines": { type: "string" },
@@ -150,6 +171,29 @@ const OPTIONS = {
 type Args = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>["values"];
 
 type Format = "text" | "markdown" | "json";
+type Display = "auto" | "split" | "unified" | "compact";
+
+function parseDisplay(v: string | undefined): Display {
+  const d = (v ?? "auto").toLowerCase();
+  if (d === "auto") return "auto";
+  if (["split", "side-by-side", "sbs", "side"].includes(d)) return "split";
+  if (["unified", "inline", "stacked"].includes(d)) return "unified";
+  if (["compact", "list"].includes(d)) return "compact";
+  throw new UsageError(`Unknown --display "${v}". Use split, unified, compact or auto.`);
+}
+
+function parseColor(args: Args): ColorMode {
+  if (args["no-color"]) return "never";
+  const c = (args.color ?? "auto").toLowerCase();
+  if (c === "auto" || c === "always" || c === "never") return c;
+  throw new UsageError(`Unknown --color "${args.color}". Use auto, always or never.`);
+}
+
+function themeArg(args: Args, config: FileConfig): "dark" | "light" {
+  const t = args.theme ?? config.theme;
+  if (t !== undefined && t !== "dark" && t !== "light") throw new UsageError(`Unknown --theme "${t}". Use dark or light.`);
+  return detectTheme(t);
+}
 
 function parseFormat(v: string | undefined): Format {
   const f = (v ?? "text").toLowerCase();
@@ -178,6 +222,7 @@ interface Settings {
   ignoreBots: boolean;
   showReverted: boolean;
   mode: Mode;
+  display: Display;
 }
 
 function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Settings {
@@ -226,6 +271,7 @@ function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Setti
     ignoreBots: Boolean(args["ignore-bots"] ?? view.ignoreBots ?? config.ignoreBots ?? false),
     showReverted: Boolean(args["show-reverted"]),
     mode: args.log ? "log" : view.mode ?? "net",
+    display: parseDisplay(args.display ?? view.display ?? config.display),
   };
 }
 
@@ -310,8 +356,7 @@ async function load(args: Args, config: FileConfig, log: (s: string) => void): P
   return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
 }
 
-async function runDiff(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
-  const format = parseFormat(args.format);
+async function loadReport(args: Args, config: FileConfig, log: (s: string) => void): Promise<{ report: Report; settings: Settings }> {
   const l = await load(args, config, log);
   const report = buildReport({
     site: l.client.baseUrl,
@@ -322,13 +367,46 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
     fields: { include: l.settings.include, exclude: l.settings.exclude },
     now: l.now,
   });
-  const textLines = positiveInt(args["text-lines"], "--text-lines", 4);
-  if (format === "json") out(renderJson(report));
-  else if (format === "markdown") out(renderMarkdown(report, { brief: Boolean(args.brief), textLines }));
-  else {
-    const color = !args["no-color"] && !process.env.NO_COLOR && Boolean(process.stdout.isTTY);
-    out(renderText(report, { color, brief: Boolean(args.brief), textLines, width: process.stdout.columns || 120 }));
+  return { report, settings: l.settings };
+}
+
+async function runDiff(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
+  const format = parseFormat(args.format);
+  parseDisplay(args.display);
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(40, positiveInt(args.width, "--width", 120));
+  const { report, settings } = await loadReport(args, config, log);
+  const brief = Boolean(args.brief);
+  if (format === "json") return out(renderJson(report));
+  if (format === "markdown") return out(renderMarkdown(report, { brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4) }));
+
+  const isTTY = Boolean(process.stdout.isTTY);
+  const w = width ?? (process.stdout.columns || 120);
+  const display = settings.display === "auto" ? (isTTY ? (w >= 110 ? "split" : "unified") : "compact") : settings.display;
+  const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+  if (display === "compact") {
+    out(renderText(report, { color: painter.on, brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4), width: w }));
+  } else {
+    const maxRows = positiveInt(args["text-lines"], "--text-lines", 30);
+    out(renderVisual(report, painter, { width: w, split: display === "split", brief, context: 2, maxRows: Math.max(1, maxRows) }));
   }
+}
+
+async function runUi(args: Args, config: FileConfig, log: (s: string) => void): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new UsageError("jiradiff ui needs an interactive terminal. To print the visual diff instead, use --display split (or unified).");
+  }
+  if (args.log) throw new UsageError("jiradiff ui shows the net change per field; --log is not available there.");
+  parseDisplay(args.display);
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  log("Reading changes from Jira…");
+  const { report, settings } = await loadReport(args, config, log);
+  const split = settings.display === "split" ? true : settings.display === "unified" ? false : null;
+  const maxRows = positiveInt(args["text-lines"], "--text-lines", 400);
+  await runViewer(report, new Painter(detectDepth(colorMode, true), theme), { split, context: 3, maxRows: Math.max(1, maxRows) });
+  for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
 async function runChangedFields(args: Args, config: FileConfig, nameFilter: string | undefined, log: (s: string) => void): Promise<Listing> {
@@ -423,6 +501,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     const { config, path } = loadConfig(args.config);
     if (command === "diff") await runDiff(args, config, out, log);
+    else if (command === "ui") await runUi(args, config, log);
     else if (command === "views") out(renderListing(viewsListing(config, path, args.config), format));
     else if (command === "fields") {
       const name = rest.join(" ").trim() || undefined;
@@ -431,7 +510,7 @@ export async function main(argv: string[]): Promise<number> {
         : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
       out(renderListing(listing, format));
     } else {
-      throw new UsageError(`Unknown command "${command}". Commands: diff, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
+      throw new UsageError(`Unknown command "${command}". Commands: diff, ui, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
     }
     return 0;
   } catch (err) {

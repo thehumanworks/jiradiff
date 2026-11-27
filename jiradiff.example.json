@@ -2,6 +2,8 @@
   "timezone": "Europe/London",
   "exclude": ["Date-In*", "Zendesk*"],
   "ignoreBots": false,
+  "display": "auto",
+  "theme": "dark",
   "defaultView": "daily",
   "views": {
     "daily": {
