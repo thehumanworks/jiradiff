@@ -1,0 +1,369 @@
+// MCP server: the diff and the lookups as read-only tools for AI agents (Model Context Protocol).
+// One JSON-RPC handler, two transports: stdio (`jiradiff mcp`) for local agents, and Streamable
+// HTTP (POST /mcp on `jiradiff serve`) for agents that reach a shared server. No dependencies.
+
+import { createInterface } from "node:readline";
+import type { FileConfig } from "./config.ts";
+import { fieldCatalogListing, viewsListing, type Listing } from "./discover.ts";
+import { DEFAULT_EXCLUDE } from "./fields.ts";
+import { JiraError } from "./jira.ts";
+import { Painter } from "./render/ansi.ts";
+import { renderBoards } from "./render/board.ts";
+import { renderJson } from "./render/json.ts";
+import { renderMarkdown } from "./render/markdown.ts";
+import { renderText } from "./render/text.ts";
+import { UsageError, envClient, hasScopeArgs, loadReport, runChangedFields, runLookup, type ClientFactory, type DiffArgs } from "./service.ts";
+import { VERSION } from "./version.ts";
+
+/** Protocol versions this server speaks, newest first. */
+export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+type Id = string | number | null;
+type Json = Record<string, unknown>;
+
+export interface McpOptions {
+  config: FileConfig;
+  configPath: string | null;
+  makeClient?: ClientFactory;
+  log?: (s: string) => void;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tools
+
+const str = (description: string): Json => ({ type: "string", description });
+const strs = (description: string): Json => ({ type: "array", items: { type: "string" }, description });
+const bool = (description: string): Json => ({ type: "boolean", description });
+
+const SCOPE: Json = {
+  boards: strs("Boards, by id or name (see list_boards). The board's saved filter and columns are used."),
+  filters: strs("Saved filters, by id or name (see list_filters)."),
+  projects: strs("Projects, by key or name (see list_projects)."),
+  jql: strs("Any JQL, one scope per entry."),
+  where: str('Extra JQL added to every scope, e.g. "assignee = currentUser()".'),
+  view: str("A saved view from the config file (see list_views). Used when no scope is given."),
+};
+
+const WINDOW: Json = {
+  since: str('Start of the window ("B"). Examples: "24h", "7d", "yesterday", "monday", "2026-11-01", "2026-11-01 09:00", ISO 8601. Default: 24 hours before `until`.'),
+  until: str('End of the window ("A"). Same formats. Default: now.'),
+  timezone: str("IANA time zone for reading and showing times. Default: the config file's, else the Jira user's."),
+};
+
+const FIELDS: Json = {
+  fields: strs('Only these fields: names, ids, globs ("Date-In*") or groups (@workflow, @people, @dates, @content, @planning, @links, @time, @other). See list_fields.'),
+  exclude: strs("Hide these fields (same forms as `fields`)."),
+  all_fields: bool("Also show fields hidden by default (Rank and similar noise)."),
+  ignore_bots: bool("Hide fields that only apps (Automation, integrations) changed."),
+  show_reverted: bool("Also show fields that changed and went back to their start value."),
+};
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+
+interface Tool {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: Json;
+  annotations: Json;
+}
+
+export const TOOLS: Tool[] = [
+  {
+    name: "jira_diff",
+    title: "What changed in Jira",
+    description:
+      "What changed in Jira between two times for boards, saved filters, projects or JQL: per issue, the net change of each field " +
+      "(status and board column, assignee, due dates, description, ...), issues that are new, joined or left the scope, comments, " +
+      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, ...). Read-only. Default window: the last 24 hours. " +
+      "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
+      "Use brief=true on large scopes to get only the summary and the attention list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        ...WINDOW,
+        ...FIELDS,
+        mode: { type: "string", enum: ["net", "log"], description: "net (default): the net change per field. log: every change in time order." },
+        format: { type: "string", enum: ["json", "markdown", "text", "board"], description: "Output format. Default json." },
+        brief: bool("Only the summary and the 'needs attention' list."),
+        all_cards: bool("format=board: also list unchanged cards, not only their count per column."),
+        max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_boards",
+    title: "List boards",
+    description: "Jira boards (id, type, project, name), for the `boards` argument of jira_diff. details=true adds each board's filter and JQL.",
+    inputSchema: { type: "object", properties: { name: str("Part of the board name."), project: str("Only boards of this project key."), details: bool("Add each board's saved filter and JQL (slower).") }, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_filters",
+    title: "List saved filters",
+    description: "Saved filters (id, name, owner, JQL), for the `filters` argument of jira_diff.",
+    inputSchema: { type: "object", properties: { name: str("Part of the filter name.") }, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_projects",
+    title: "List projects",
+    description: "Projects (key, name, type, lead), for the `projects` argument of jira_diff.",
+    inputSchema: { type: "object", properties: { name: str("Part of the project key or name.") }, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_fields",
+    title: "List fields",
+    description:
+      "Every Jira field (name, id, group), for the `fields` and `exclude` arguments of jira_diff. " +
+      "With a scope (boards, filters, projects, jql or view) and a window, lists only the fields that changed there, with counts.",
+    inputSchema: { type: "object", properties: { name: str("Part of the field name or id."), ...SCOPE, ...WINDOW, all_fields: FIELDS.all_fields }, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_versions",
+    title: "List fix versions",
+    description: "Fix versions of a project (open ones; all=true adds released and archived), for JQL in `jql` or `where`.",
+    inputSchema: { type: "object", properties: { project: str("Project key."), name: str("Part of the version name."), all: bool("Include released and archived versions.") }, required: ["project"], additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_statuses",
+    title: "List statuses",
+    description: "Statuses and their category, for JQL in `jql` or `where`.",
+    inputSchema: { type: "object", properties: { project: str("Only the statuses of this project key."), name: str("Part of the status name.") }, additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_users",
+    title: "Find users",
+    description: "Users matching a name, with their account ids, for JQL in `jql` or `where`.",
+    inputSchema: { type: "object", properties: { name: str("Part of the user's name or email.") }, required: ["name"], additionalProperties: false },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "list_views",
+    title: "List saved views",
+    description: "Saved views from the jiradiff config file, for the `view` argument of jira_diff.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { ...READ_ONLY, openWorldHint: false },
+  },
+  {
+    name: "attention_rules",
+    title: "Needs-attention rules",
+    description: "The rules that mark a change as needing attention, with their codes (as used in jira_diff's attention list).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { ...READ_ONLY, openWorldHint: false },
+  },
+];
+
+const list = (v: unknown): string[] | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const arr = Array.isArray(v) ? v : [v];
+  return arr.map((x) => String(x)).filter((x) => x.trim() !== "");
+};
+const text = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : String(v));
+const flag = (v: unknown): boolean | undefined => (v === undefined || v === null ? undefined : v === true || v === "true" || v === 1);
+
+/** Tool arguments (snake_case, JSON types) to the options of a diff. */
+export function diffArgsFrom(a: Json): DiffArgs {
+  const max = a.max_issues;
+  if (max !== undefined && (!Number.isInteger(Number(max)) || Number(max) < 1)) throw new UsageError("max_issues needs a whole number of at least 1.");
+  return {
+    board: list(a.boards),
+    filter: list(a.filters),
+    project: list(a.projects),
+    jql: list(a.jql),
+    where: text(a.where),
+    view: text(a.view),
+    since: text(a.since),
+    until: text(a.until),
+    tz: text(a.timezone),
+    fields: list(a.fields),
+    exclude: list(a.exclude),
+    "all-fields": flag(a.all_fields),
+    "ignore-bots": flag(a.ignore_bots),
+    "show-reverted": flag(a.show_reverted),
+    log: a.mode === "log" ? true : undefined,
+    "all-cards": flag(a.all_cards),
+    "max-issues": max === undefined ? undefined : String(max),
+  };
+}
+
+function listingText(l: Listing): string {
+  return JSON.stringify(l.data, null, 2);
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON-RPC
+
+interface Rpc {
+  jsonrpc?: string;
+  id?: Id;
+  method?: unknown;
+  params?: unknown;
+}
+
+/** A JSON-RPC error with its code (an unknown tool is -32602, invalid params). */
+class RpcError extends Error {
+  readonly code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export class McpServer {
+  private readonly o: McpOptions;
+  private readonly log: (s: string) => void;
+  private readonly makeClient: ClientFactory;
+
+  constructor(o: McpOptions) {
+    this.o = o;
+    this.log = o.log ?? ((s) => process.stderr.write(`${s}\n`));
+    this.makeClient = o.makeClient ?? envClient({}, this.log);
+  }
+
+  /** Handle one message. Returns the response, or null for a notification. */
+  async handle(message: unknown): Promise<Json | null> {
+    if (!isObj(message)) return this.error(null, -32600, "Invalid request: expected a JSON-RPC object.");
+    const m = message as Rpc;
+    const id = m.id ?? null;
+    const isNotification = !("id" in m);
+    if (m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      return isNotification ? null : this.error(id, -32600, 'Invalid request: needs "jsonrpc": "2.0" and a method.');
+    }
+    if (isNotification) return null; // notifications/initialized, notifications/cancelled, ...
+    const params = isObj(m.params) ? m.params : {};
+    try {
+      switch (m.method) {
+        case "initialize": {
+          const asked = String(params.protocolVersion ?? "");
+          return this.result(id, {
+            protocolVersion: PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0],
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: "jiradiff", title: "Jira diff", version: VERSION },
+            instructions:
+              "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
+              "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names.",
+          });
+        }
+        case "ping":
+          return this.result(id, {});
+        case "tools/list":
+          return this.result(id, { tools: TOOLS });
+        case "tools/call":
+          return this.result(id, await this.call(String(params.name ?? ""), isObj(params.arguments) ? params.arguments : {}));
+        default:
+          return this.error(id, -32601, `Method not found: ${m.method}`);
+      }
+    } catch (err) {
+      return this.error(id, err instanceof RpcError ? err.code : -32603, (err as Error).message ?? String(err));
+    }
+  }
+
+  private result(id: Id, result: Json): Json {
+    return { jsonrpc: "2.0", id, result };
+  }
+
+  private error(id: Id, code: number, message: string): Json {
+    return { jsonrpc: "2.0", id, error: { code, message } };
+  }
+
+  /** Run a tool. Bad input and Jira errors are tool errors (isError), so the agent can read and fix them. */
+  async call(name: string, args: Json): Promise<Json> {
+    const tool = TOOLS.find((t) => t.name === name);
+    if (!tool) throw new RpcError(-32602, `Unknown tool: ${name}. Tools: ${TOOLS.map((t) => t.name).join(", ")}.`);
+    try {
+      return { content: [{ type: "text", text: await this.run(name, args) }] };
+    } catch (err) {
+      if (err instanceof UsageError || err instanceof JiraError) return { content: [{ type: "text", text: err.message }], isError: true };
+      return { content: [{ type: "text", text: `jiradiff error: ${(err as Error).message ?? String(err)}` }], isError: true };
+    }
+  }
+
+  private async run(name: string, a: Json): Promise<string> {
+    const config = this.o.config;
+    const lookup = async (command: string, args: DiffArgs, rest: string[] = []): Promise<string> => {
+      const l = await runLookup(command, args, rest, this.log, this.makeClient);
+      return listingText(l!);
+    };
+    switch (name) {
+      case "jira_diff": {
+        const args = diffArgsFrom(a);
+        const format = text(a.format) ?? "json";
+        if (!["json", "markdown", "text", "board"].includes(format)) throw new UsageError(`Unknown format "${format}". Use json, markdown, text or board.`);
+        const brief = Boolean(flag(a.brief));
+        const { report, boardExtras } = await loadReport(args, config, this.log, this.makeClient);
+        if (format === "markdown") return renderMarkdown(report, { brief, textLines: 8 });
+        if (format === "text") return renderText(report, { color: false, brief, textLines: 8, width: 120 });
+        if (format === "board") {
+          const extras = brief || report.mode === "log" ? undefined : await boardExtras();
+          return renderBoards(report, new Painter("none"), { width: 120, brief, extras });
+        }
+        const json = renderJson(report);
+        if (!brief) return json;
+        const full = JSON.parse(json) as Json;
+        return JSON.stringify({ schemaVersion: full.schemaVersion, mode: full.mode, site: full.site, window: full.window, scopes: full.scopes, summary: full.summary, attention: full.attention, warnings: full.warnings }, null, 2);
+      }
+      case "list_boards":
+        return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);
+      case "list_filters":
+        return lookup("filters", {}, list(a.name) ?? []);
+      case "list_projects":
+        return lookup("projects", {}, list(a.name) ?? []);
+      case "list_versions":
+        return lookup("versions", { project: list(a.project), all: flag(a.all) }, list(a.name) ?? []);
+      case "list_statuses":
+        return lookup("statuses", { project: list(a.project) }, list(a.name) ?? []);
+      case "list_users":
+        return lookup("users", {}, list(a.name) ?? []);
+      case "list_fields": {
+        const args = diffArgsFrom(a);
+        const nameFilter = text(a.name);
+        if (hasScopeArgs(args)) return listingText(await runChangedFields(args, config, nameFilter, this.log, this.makeClient));
+        return listingText(await fieldCatalogListing(this.makeClient(), { name: nameFilter, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE }));
+      }
+      case "list_views":
+        return listingText(viewsListing(config, this.o.configPath));
+      case "attention_rules":
+        return lookup("rules", {});
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  }
+}
+
+/** stdio transport: one JSON-RPC message per line on stdin, responses on stdout, logs on stderr. */
+export async function runMcpStdio(server: McpServer): Promise<void> {
+  const write = (msg: Json): void => {
+    process.stdout.write(`${JSON.stringify(msg)}\n`);
+  };
+  const pending = new Set<Promise<void>>();
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  for await (const line of rl) {
+    if (!line.trim()) continue;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: not valid JSON." } });
+      continue;
+    }
+    // Calls run concurrently, so a ping is answered while a long diff is still running.
+    const job = (async () => {
+      const batch = Array.isArray(msg) ? msg : [msg];
+      const out = (await Promise.all(batch.map((m) => server.handle(m)))).filter((r): r is Json => r !== null);
+      if (Array.isArray(msg) && out.length) process.stdout.write(`${JSON.stringify(out)}\n`);
+      else for (const r of out) write(r);
+    })().finally(() => pending.delete(job));
+    pending.add(job);
+  }
+  await Promise.all(pending);
+}

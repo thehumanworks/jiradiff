@@ -7,6 +7,7 @@
 //   bun run test:mobile                      # the built-in sample report
 //   bun run test:mobile -- report.html       # any report made with --format html
 //   bun run test:mobile -- --shots out/      # also save screenshots
+//   bun run test:mobile -- "http://127.0.0.1:8787/?board=42&token=..."   # a page from jiradiff serve
 
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,7 +68,7 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
       if (r.right > vw + 0.5 || r.left < -0.5) out.push(`${name(el)} sticks out: ${Math.round(r.left)}..${Math.round(r.right)} of ${vw}`);
     }
     // Parts of one card, issue header, hunk header, column header or tab bar must not overlap.
-    for (const parent of Array.from(document.querySelectorAll(".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a"))) {
+    for (const parent of Array.from(document.querySelectorAll(".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a, .ctl, .ctl .actions"))) {
       if (!visible(parent)) continue;
       const kids = Array.from(parent.children).filter(visible);
       for (let i = 0; i < kids.length; i++) {
@@ -81,7 +82,7 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
       }
     }
     if (checkTargets) {
-      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a"))) {
+      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a, details.controls > summary, .ctl input:not([type=checkbox]), .ctl select, .ctl button, .ctl label.check, .ctl .actions a"))) {
         if (!visible(el)) continue;
         const r = el.getBoundingClientRect();
         if (r.height < 44 || r.width < 44) out.push(`tap target ${name(el)} is ${Math.round(r.width)}×${Math.round(r.height)}px (needs 44×44)`);
@@ -120,7 +121,8 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const shotsAt = args.indexOf("--shots");
   const shots = shotsAt >= 0 ? resolve(args.splice(shotsAt, 2)[1] ?? "shots") : null;
-  let file = args[0] ? resolve(args[0]) : "";
+  const isUrl = /^https?:\/\//i.test(args[0] ?? "");
+  let file = args[0] ? (isUrl ? args[0]! : resolve(args[0])) : "";
   if (!file) {
     file = join(mkdtempSync(join(tmpdir(), "jiradiff-mobile-")), "sample.html");
     writeFileSync(file, sampleHtml());
@@ -150,12 +152,26 @@ async function main(): Promise<void> {
         const page = await ctx.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e: Error) => errors.push(e.message));
-        await page.goto(`file://${file}`);
+        await page.goto(isUrl ? file : `file://${file}`);
         const tap = async (selector: string): Promise<void> => {
           if (v.mobile) await page.tap(selector);
           else await page.click(selector);
         };
 
+        if (!(await page.$("nav.tabs"))) {
+          // A page without a report (the server's start or error page): layout and the form only.
+          for (const p of await layoutProblems(page, v.mobile)) fail(`${where} page`, p);
+          if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-page.png`), fullPage: true });
+          if (await page.$("details.controls")) {
+            const before = await page.evaluate(() => document.querySelector("details.controls")!.hasAttribute("open"));
+            await tap("details.controls > summary");
+            const after = await page.evaluate(() => document.querySelector("details.controls")!.hasAttribute("open"));
+            if (before === after) fail(where, "tapping the form's heading does not fold or unfold it");
+          }
+          if (errors.length) fail(where, `script errors: ${errors.join("; ")}`);
+          await ctx.close();
+          continue;
+        }
         for (const p of await layoutProblems(page, v.mobile)) fail(`${where} changes`, p);
         if (!(await isShown(page, "#changes")) || (await isShown(page, "#board"))) fail(where, "the Changes tab is not the one shown at start");
         if (v.width < 720 && (await page.$(".rows"))) {
@@ -216,10 +232,12 @@ async function main(): Promise<void> {
     // Without JavaScript the tabs and the filter still work (CSS only).
     const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, javaScriptEnabled: false });
     const page = await ctx.newPage();
-    await page.goto(`file://${file}`);
-    await page.tap('label[for="v-board"]');
-    if (!(await isShown(page, "#board"))) fail("phone-360 no-js", "Board tab does not work without JavaScript");
-    for (const p of await layoutProblems(page, true)) fail("phone-360 no-js board", p);
+    await page.goto(isUrl ? file : `file://${file}`);
+    if (await page.$("nav.tabs")) {
+      await page.tap('label[for="v-board"]');
+      if (!(await isShown(page, "#board"))) fail("phone-360 no-js", "Board tab does not work without JavaScript");
+    }
+    for (const p of await layoutProblems(page, true)) fail("phone-360 no-js", p);
     await ctx.close();
   } finally {
     await browser.close();

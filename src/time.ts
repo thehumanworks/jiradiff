@@ -1,5 +1,7 @@
 // Time parsing and formatting in an explicit IANA time zone.
 
+import { UsageError } from "./errors.ts";
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -48,7 +50,7 @@ export function assertTimeZone(tz: string): string {
     partsFormatter(tz);
     return tz;
   } catch {
-    throw new Error(`Unknown time zone "${tz}". Use an IANA name such as Europe/London.`);
+    throw new UsageError(`Unknown time zone "${tz}". Use an IANA name such as Europe/London.`);
   }
 }
 

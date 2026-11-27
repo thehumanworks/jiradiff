@@ -4,7 +4,7 @@
 
 Jira shows the current state. A manager needs the *change*: which issues moved, slipped, got new owners, or were reopened since yesterday. `jiradiff` replays each issue's change history (the changelog) and reduces it to the net change per field between the two points. It then marks the changes that need attention.
 
-It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots.
+It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots. `jiradiff mcp` offers the same as tools to any MCP client, and `jiradiff serve` runs it as a small web app for phones and desktops.
 
 In a terminal, each issue reads like a file in a code diff, and each changed field like a hunk. The left side is the value at the start of the window (before), and the right side the value at the end (after). Removed values are red, new values green, and the words that changed inside a value are highlighted. A "needs attention" note sits next to the change that raised it.
 
@@ -85,6 +85,8 @@ jiradiff -b 42 -d split --color always | less -R           # side by side, in a 
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format html > today.html                  # one page for phone, tablet or desktop
+jiradiff serve                                             # web app, JSON API and MCP over HTTP
+jiradiff mcp                                               # MCP server on stdio, for AI agents
 jiradiff -b 42 --format json                               # for agents and scripts
 ```
 
@@ -277,6 +279,75 @@ The rules only look at the fields you selected.
 - Top-level `exclude` applies to every run.
 - `display` (top level or in a view) and `theme` (top level) set defaults for `--display` and `--theme`.
 
+## Web app and API: `jiradiff serve`
+
+`jiradiff serve` runs the HTML report as a web app: a form to choose the board (or filter, project, JQL) and the time window, and the report below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
+
+```sh
+doppler run --project tools --config atlassian -- jiradiff serve
+# jiradiff 0.2.0 serving Jira (read-only) at http://127.0.0.1:8787
+# Open once in each browser (the token is then kept in a cookie):
+#   http://127.0.0.1:8787/?token=<access token>
+```
+
+- **Access token.** Every request needs it, except `/healthz`. Open the printed link once per browser; the server stores the token in an HttpOnly cookie for 30 days and removes it from the address. Scripts and agents send `Authorization: Bearer <token>`. Without `--token` or `JIRADIFF_TOKEN`, a new random token is made at every start; set `JIRADIFF_TOKEN` (16+ characters) to keep links and bookmarks working.
+- **From a phone.** The default address, 127.0.0.1, is reachable from this computer only. To reach it from a phone on the same network or VPN, run `jiradiff serve --host 0.0.0.0` and open `http://<this computer's address>:8787/?token=…` on the phone. Off a trusted network, use HTTPS: `--tls-cert cert.pem --tls-key key.pem`, a reverse proxy, or a VPN such as Tailscale.
+- **Links to share.** The form sends GET parameters, so a report's address can be bookmarked or shared with someone who has the token: `/?board=API2&since=monday&ignoreBots=1`.
+- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`), and at most two reports are computed at a time.
+- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie) and refuses requests from other web origins.
+
+| Address | Returns |
+|---|---|
+| `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
+| `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
+| `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1` |
+| `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
+| `GET /healthz` | `ok` (no token needed) |
+
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only).
+
+## MCP server for AI agents: `jiradiff mcp`
+
+`jiradiff mcp` speaks the [Model Context Protocol](https://modelcontextprotocol.io) on stdio, so an agent (Claude Code, Claude Desktop, or any MCP client) can ask what changed in Jira. Every tool is read-only.
+
+| Tool | Does |
+|---|---|
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`. `format`: `json` (default), `markdown`, `text` or `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
+| `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
+| `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
+| `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
+| `list_views` | Saved views from the config file |
+| `attention_rules` | The "needs attention" rules and their codes |
+
+Bad input (an unknown board, a bad date) comes back as a tool error with the message and suggestions, so the agent can correct itself.
+
+Add it to Claude Code (credentials through Doppler):
+
+```sh
+claude mcp add jiradiff -- doppler run --project tools --config atlassian -- jiradiff mcp
+```
+
+Or in an MCP client's JSON configuration (for example `.mcp.json` or Claude Desktop's config):
+
+```json
+{
+  "mcpServers": {
+    "jiradiff": {
+      "command": "doppler",
+      "args": ["run", "--project", "tools", "--config", "atlassian", "--", "jiradiff", "mcp"]
+    }
+  }
+}
+```
+
+`jiradiff` must be on the PATH (`bun link`, or the built binary); otherwise use `bun /path/to/jiradiff/src/cli.ts mcp`. Add `--config <path>` for saved views, and `-v` to log Jira requests to stderr.
+
+Agents that cannot start a local process can use the HTTP endpoint of `jiradiff serve`:
+
+```sh
+claude mcp add --transport http jiradiff http://127.0.0.1:8787/mcp --header "Authorization: Bearer $JIRADIFF_TOKEN"
+```
+
 ## For coding agents
 
 Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text and Markdown). The shape is stable (`schemaVersion: 1`):
@@ -343,6 +414,10 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | File | Role |
 |---|---|
 | `src/cli.ts` | Options, commands, wiring |
+| `src/service.ts` | Shared by the CLI, the server and MCP: options to a report, and the lookups |
+| `src/server.ts` | `jiradiff serve`: web app, JSON API, MCP over HTTP, access token |
+| `src/mcp.ts` | MCP tools and the JSON-RPC handler; the stdio transport |
+| `src/errors.ts`, `src/version.ts` | The usage error type; the version |
 | `src/tui.ts` | The interactive viewer (`jiradiff ui`) |
 | `src/render/visual.ts` | Split and unified views: issues as files, fields as hunks |
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
