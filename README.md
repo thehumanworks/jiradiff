@@ -18,6 +18,10 @@ The board view draws the same change on the board itself: its columns and cards,
 
 ![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board](docs/board.png)
 
+On a phone, tablet or desktop browser, `--format html` writes the same two views as one self-contained page that fits any screen from 360 px wide (here at 360 px: the changes, and the board):
+
+![The HTML report on a 360 px phone: summary, needs-attention list and tabs on the left; the board stacked one column per row on the right](docs/mobile.png)
+
 In a pipe, or with `--display compact`, the output is one line per change:
 
 ```
@@ -80,6 +84,7 @@ jiradiff -b 42 --display board                             # the board, with the
 jiradiff -b 42 -d split --color always | less -R           # side by side, in a pager
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
+jiradiff -b 42 --format html > today.html                  # one page for phone, tablet or desktop
 jiradiff -b 42 --format json                               # for agents and scripts
 ```
 
@@ -163,6 +168,25 @@ Names also forgive small differences:
 The list is hidden when the terminal is narrower than 100 columns.
 
 On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `j` `k`, `Space` and `b` scroll.
+
+#### On a phone or in a browser: the HTML report
+
+`--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
+
+- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira.
+- **Attention** shows only the issues that need attention, on both tabs.
+- **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
+
+  | Width | Layout |
+  |---|---|
+  | Under 720 px (phones) | Before above after. Board columns stacked, one per row. The issue list folds into a tap-to-open list. |
+  | 720–1099 px (tablets) | Before and after side by side. As many board columns side by side as fit (two at 768 px). |
+  | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
+
+- Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
+- `--text-lines` (default 60 here) limits long text fields. `--all-cards` and `--brief` work as in the terminal; with `--log`, the page lists every change in time order.
+
+To check a report in a real browser at phone, tablet and desktop widths, run `bun run test:mobile -- today.html` (it needs Playwright; see [Develop](#develop)).
 
 ### The window: from B to A
 
@@ -309,7 +333,10 @@ bun install        # dev dependencies only (TypeScript, Bun types)
 bun test           # unit tests, no network
 bun run typecheck
 bun run build      # dist/jiradiff
+bun run test:mobile  # the HTML report in Chromium at 8 widths (needs Playwright)
 ```
+
+`bun run test:mobile` opens the HTML report at widths from 360 px (phone) to 1440 px (desktop), in light and dark mode, with touch input. It fails on horizontal scrolling, anything outside the screen, overlapping parts, tap targets under 44 px, or a function that does not work by touch: tabs, card to issue, the back button, the attention filter, the issue list. It also checks the tabs without JavaScript. Pass a file to check a real report: `bun run test:mobile -- today.html`. Add `--shots <dir>` for screenshots.
 
 The source is plain TypeScript with erasable syntax only, so Node can run it without a build step.
 
@@ -319,6 +346,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/tui.ts` | The interactive viewer (`jiradiff ui`) |
 | `src/render/visual.ts` | Split and unified views: issues as files, fields as hunks |
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
+| `src/render/html.ts` | The responsive HTML report (`--format html`) |
+| `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
