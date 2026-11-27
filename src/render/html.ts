@@ -345,13 +345,22 @@ export function renderPage(o: { title: string; lead?: string; controls?: string;
 // Style and script dark values for dark-mode devices unless data-theme="light" is set.
 const LIGHT_TOKENS = `--bg:#ffffff;--fg:#171717;--muted:#666666;--faint:#737373;--line:#eaeaea;--line-strong:#d4d4d4;--panel:#fafafa;--fill:#f4f4f4;--dot:#e2e2e2;
 --del-bg:#ffeff0;--del-em:#ffc9cc;--del-fg:#d8262f;--add-bg:#e9f9ee;--add-em:#b4ecc6;--add-fg:#18794e;
---chg:#a45b00;--chg-bg:#fff5e0;--attn:#c2410c;--note-bg:#fff3ec;--note-line:#ffd3bd;--accent:#0070f3;--join:#0070f3;--left:#8e4ec6;`;
+--chg:#a45b00;--chg-bg:#fff5e0;--attn:#c2410c;--note-bg:#fff3ec;--note-line:#ffd3bd;--accent:#0070f3;--join:#0070f3;--left:#8e4ec6;
+--grain:.05;--glow:rgb(245 79 132/.09);--glow-edge:rgb(245 79 132/.045);`;
 const DARK_TOKENS = `--bg:#0a0a0a;--fg:#ededed;--muted:#a1a1a1;--faint:#8f8f8f;--line:#262626;--line-strong:#3d3d3d;--panel:#111111;--fill:#161616;--dot:#222222;
 --del-bg:#2b1215;--del-em:#6b1f26;--del-fg:#ff6369;--add-bg:#0e2417;--add-em:#1d5530;--add-fg:#4cc38a;
---chg:#f5a524;--chg-bg:#2a1f0a;--attn:#ff7a3d;--note-bg:#22140c;--note-line:#5c2c14;--accent:#52a8ff;--join:#52a8ff;--left:#bf7af0;`;
+--chg:#f5a524;--chg-bg:#2a1f0a;--attn:#ff7a3d;--note-bg:#22140c;--note-line:#5c2c14;--accent:#52a8ff;--join:#52a8ff;--left:#bf7af0;
+--grain:.07;--glow:rgb(245 79 132/.24);--glow-edge:rgb(245 79 132/.1);`;
+
+// Paper grain: grey fractal noise, tiled over the whole page at low opacity (--grain).
+const GRAIN = `data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220'><filter id='g' x='0' y='0'><feTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/><feColorMatrix values='1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 1'/><feComponentTransfer><feFuncR type='linear' slope='1.8' intercept='-.4'/><feFuncG type='linear' slope='1.8' intercept='-.4'/><feFuncB type='linear' slope='1.8' intercept='-.4'/></feComponentTransfer></filter><rect width='100%' height='100%' filter='url(#g)'/></svg>`,
+).replace(/[()]/g, (c) => (c === "(" ? "%28" : "%29"))}`;
 
 // A dark, quiet page in the spirit of Vercel's: near-black (white in light mode), hairline
 // borders, a sans for text and a mono for small uppercase labels marked with an orange square.
+// Behind it all, one static glow from the edges of the page (magenta and red-orange mixed half
+// and half in OKLab: rgb(245 79 132)), under a paper grain.
 // Red is always before and green after.
 const CSS = `
 :root{${LIGHT_TOKENS}--nav-h:50px;--r:8px;--sans:"Geist","Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;--mono:"Geist Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;color-scheme:light dark}
@@ -360,6 +369,9 @@ const CSS = `
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;overflow-wrap:anywhere;word-break:normal}
+body{position:relative;min-height:100vh}
+body::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(60vw 60vh at 0 0,var(--glow),transparent 70%),radial-gradient(55vw 60vh at 100% 100%,var(--glow),transparent 70%),linear-gradient(90deg,var(--glow-edge),transparent 14%,transparent 86%,var(--glow-edge))}
+body::after{content:"";position:absolute;inset:0;z-index:100;pointer-events:none;opacity:var(--grain);background:url("${GRAIN}") 0 0/220px 220px}
 a{color:var(--fg);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px}
 a:hover{text-decoration-color:currentColor}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -545,7 +557,7 @@ details.controls>summary{min-height:44px;display:flex;align-items:center;gap:8px
 .error{border:1px solid var(--del-fg);background:var(--del-bg);border-radius:var(--r);padding:12px 14px;margin:16px 0}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
-@media print{nav.tabs{display:none}#v-board:checked~main .changes,#v-changes:checked~main .board{display:block}header.top::before{content:none}}
+@media print{nav.tabs{display:none}#v-board:checked~main .changes,#v-changes:checked~main .board{display:block}header.top::before,body::before,body::after{content:none}}
 `.trim();
 
 // Card and attention links switch to the tab that holds their target, keep the back button

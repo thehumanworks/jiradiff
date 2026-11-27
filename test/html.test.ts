@@ -17,8 +17,9 @@ describe("html report", () => {
     expect(html).toContain('<label for="v-board">Board</label>');
     expect(html).toContain('<label for="f-attn" class="filter"');
     expect(html).toContain("@media (max-width:719px)");
-    // Nothing is loaded from elsewhere.
-    expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+href=|@import|url\(/);
+    // Nothing is loaded from elsewhere: the only url() is the paper grain, inline as a data: URI.
+    expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+href=|@import|url\((?!"data:)/);
+    expect(html).toContain('url("data:image/svg+xml,');
   });
 
   test("issues, hunks and cards link to each other", () => {
