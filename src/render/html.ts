@@ -95,19 +95,28 @@ function issue(v: IssueView, boardLink: string | null): string {
 
 const MARK: Record<Card["kind"], string> = { added: "+", moved: "→", changed: "~", gone: "−", same: "" };
 
+/** A move as the column it left (red, before) and the column it is in now (green, after). */
+function moveChip(m: { from: string; to: string }): string {
+  return `<span class="mv"><span class="from">${esc(m.from, true)}</span><span class="arr" aria-hidden="true">→</span><span class="vh"> to </span><span class="to">${esc(m.to, true)}</span></span>`;
+}
+
 function card(c: Card, scope: number, ownsId: boolean): string {
   const mark = c.kind === "moved" && c.back ? "←" : MARK[c.kind];
+  // A moved card and its ghost both show the move; the moved card's note is then what else changed.
+  const note = c.move ? (c.kind === "moved" ? c.detail : "") : c.note;
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,
     c.attention ? `<span class="badge">!&#8202;${c.attention}</span>` : "<span></span>",
     `<span class="sum">${esc(c.summary || "(no summary)", true)}</span>`,
-    c.note ? `<span class="nt">${esc(c.note, true)}</span>` : "",
+    c.move ? moveChip(c.move) : "",
+    note ? `<span class="nt">${esc(note, true)}</span>` : "",
   ].join("");
   const cls = `card ${c.kind}${c.back ? " back" : ""}`;
   const li = c.attention ? ` class="attn"` : "";
   if (c.issue === null) return `<li${li}>${ext(c.url, inner, cls)}</li>`;
-  return `<li${li}><a class="${cls}"${ownsId ? ` id="${cardId(scope, c.key)}"` : ""} href="#${issueId(c.key)}">${inner}</a></li>`;
+  const pair = c.move ? ` data-move="${esc(c.key, true)}"` : "";
+  return `<li${li}><a class="${cls}"${ownsId ? ` id="${cardId(scope, c.key)}"` : ""} href="#${issueId(c.key)}"${pair}>${inner}</a></li>`;
 }
 
 /** Keys of the cards that carry the id for their issue on a board: the card, or the ghost when there is no card. */
@@ -245,7 +254,7 @@ export function renderHtml(r: Report, o: HtmlOptions): string {
       blocks.join(""),
       `</div></div>`,
       `<div class="panel board" id="board">`,
-      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="badge">!n</span> needs attention · tap a card for its changes</p>`,
+      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="mv" aria-hidden="true"><span class="from">A</span><span class="arr">→</span><span class="to">B</span></span> moved from column A to column B · <span class="badge">!n</span> needs attention · tap a card for its changes</p>`,
       boards.map((b, i) => board(b, i, r)).join(""),
       `</div>`,
     );
@@ -421,6 +430,11 @@ details.index{position:sticky;top:calc(var(--nav-h) + 12px);max-height:calc(100v
 .card.gone .mk{color:var(--del-fg)}
 .card.gone .sum,.card.gone code{text-decoration:line-through;text-decoration-color:var(--del-fg)}
 .card.same{background:transparent;color:var(--muted)}
+.mv{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px 6px;font-size:13px;font-weight:600}
+.card .mv{grid-column:1/-1;display:flex}
+.mv .from,.mv .to{border-radius:4px;padding:0 6px;color:var(--bg);min-width:0;overflow-wrap:anywhere}
+.mv .from{background:var(--del-fg)}.mv .to{background:var(--add-fg)}
+.card.pair:not(.flash){outline:2px solid var(--accent);outline-offset:2px}
 .unchanged{color:var(--muted);font-size:13px;margin:8px 4px 2px}
 .log ol{list-style:none;padding:0;margin:0}
 .log li{padding:6px 0;border-top:1px solid var(--line)}
@@ -450,6 +464,17 @@ const SCRIPT = `(() => {
   const nav = document.querySelector("nav.tabs");
   const setNav = () => document.documentElement.style.setProperty("--nav-h", (nav ? nav.offsetHeight : 58) + "px");
   setNav(); addEventListener("resize", setNav);
+  // A moved card and its ghost on the same board: pointing at one marks both.
+  const peers = (el) => {
+    const k = el.dataset && el.dataset.move;
+    const block = k && el.closest(".board-block");
+    return block ? [...block.querySelectorAll("[data-move]")].filter((x) => x.dataset.move === k) : [el];
+  };
+  const mark = (on) => (e) => {
+    const c = e.target.closest && e.target.closest("[data-move]");
+    if (c && !(e.relatedTarget && c.contains(e.relatedTarget))) for (const x of peers(c)) x.classList.toggle("pair", on);
+  };
+  for (const [ev, on] of [["pointerover", true], ["pointerout", false], ["focusin", true], ["focusout", false]]) document.addEventListener(ev, mark(on));
   const viewOf = (el) => (el.closest(".panel.board") ? "board" : "changes");
   const current = () => (tabs.board.checked ? "board" : "changes");
   const show = (hash, view) => {
@@ -458,8 +483,10 @@ const SCRIPT = `(() => {
     tabs[v].checked = true;
     if (el) requestAnimationFrame(() => {
       el.scrollIntoView({ block: "start", behavior: "instant" });
-      el.classList.add("flash");
-      setTimeout(() => el.classList.remove("flash"), 1600);
+      for (const x of peers(el)) {
+        x.classList.add("flash");
+        setTimeout(() => x.classList.remove("flash"), 1600);
+      }
     });
   };
   history.replaceState({ view: current() }, "");

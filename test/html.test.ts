@@ -27,8 +27,14 @@ describe("html report", () => {
     expect(html).toContain('<a href="#card-0-ABC-101">On the board</a>');
     // The card carries the id; the ghost of the same issue only links.
     expect(html.match(/id="card-0-ABC-101"/g)).toHaveLength(1);
-    expect(html).toContain('<a class="card moved" id="card-0-ABC-101" href="#issue-ABC-101">');
-    expect(html).toContain('<a class="card gone" href="#issue-ABC-101">');
+    expect(html).toContain('<a class="card moved" id="card-0-ABC-101" href="#issue-ABC-101" data-move="ABC-101">');
+    expect(html).toContain('<a class="card gone" href="#issue-ABC-101" data-move="ABC-101">');
+    // Both show the move, red (before) to green (after); the moved card keeps what else changed.
+    const move = '<span class="mv"><span class="from">In Progress</span><span class="arr" aria-hidden="true">→</span><span class="vh"> to </span><span class="to">Review</span></span>';
+    expect(html.match(new RegExp(move, "g"))).toHaveLength(2);
+    expect(html).toContain(`${move}<span class="nt">Due date, Labels, Description · 1 comment</span>`);
+    // A card that left the board is not a move.
+    expect(html).toContain('<a class="card gone" id="card-0-ABC-104" href="#issue-ABC-104">');
     expect(html).toMatch(/<div class="c del l"><span class="vh">Before: <\/span><span class="sg" aria-hidden="true">−<\/span><span class="t">2026-12-<mark>01<\/mark><\/span><\/div>/);
     expect(html).toContain("<b>Needs attention</b> Due date slipped 2026-12-01 → 2026-12-08 (+7d)");
     expect(html).toContain('<span class="total" title="Cards in the column now">12</span>');

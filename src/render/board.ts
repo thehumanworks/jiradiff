@@ -1,7 +1,9 @@
 // The board view: the board's columns with its cards, and the change in the window drawn on it.
 // A card that is new, joined the board or moved into a column is green; a card that changed in
 // place is marked "~"; the place a card moved away from (or left the board from) keeps a red
-// "ghost" card. Unchanged cards are counted per column, or shown dimmed with --all-cards.
+// "ghost" card. A move's ghost (before) and card (after) are drawn on the same row, joined by
+// an arrow from the ghost to the card. Unchanged cards are counted per column, or shown dimmed
+// with --all-cards.
 
 import type { BoardExtras } from "../collect.ts";
 import type { Report } from "../report.ts";
@@ -22,6 +24,10 @@ export interface Card {
   back: boolean;
   /** What happened: "new", "from Review · Due date", "moved to Done", ... */
   note: string;
+  /** On a moved card and on its ghost: the column the card left and the column it is in now. */
+  move: { from: string; to: string } | null;
+  /** On a moved card: what else changed ("Due date · 1 comment"), the note without the move. */
+  detail: string;
   attention: number;
   /** Index of the issue in report.issues; null for unchanged cards. */
   issue: number | null;
@@ -105,9 +111,11 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
   const offName = byStatus ? "No status" : "Not on the board";
   const cols: Card[][] = names.map(() => []);
   const off: Card[] = [];
+  // Notes and move ends hold status, column and people names from Jira: clean them for the terminal.
   const place = (k: number | null, card: Card): void => {
-    (k === null ? off : cols[k]!).push(card);
+    (k === null ? off : cols[k]!).push({ ...card, note: sanitize(card.note, true) });
   };
+  const colName = (k: number | null): string => sanitize(k === null ? offName : names[k]!, true);
   const nameOf = (k: number | null): string => (k === null ? offName.toLowerCase() : names[k]!);
 
   for (const { d, i } of issues) {
@@ -123,7 +131,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       others.length ? sanitize(fields, true) : null,
       d.comments.length ? plural(d.comments.length, "comment") : null,
     ]);
-    const base = { key: d.key, summary: sanitize(d.summary, true), url: d.url, attention: d.attention.length, issue: i, back: false };
+    const base = { key: d.key, summary: sanitize(d.summary, true), url: d.url, attention: d.attention.length, issue: i, back: false, move: null, detail: "" };
     if (d.leftScopeIds.includes(scopeId)) {
       place(start, { ...base, kind: "gone", note: join(["left the board", d.status ? `now ${d.status}` : null]) });
     } else if (d.isNew) {
@@ -132,8 +140,9 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       place(end, { ...base, kind: "added", note: join(["joined", detail]) });
     } else if (start !== end) {
       const back = start !== null && end !== null && end < start;
-      place(end, { ...base, kind: "moved", back, note: join([`from ${nameOf(start)}`, detail]) });
-      place(start, { ...base, kind: "gone", back, attention: 0, note: `moved to ${nameOf(end)}` });
+      const move = { from: colName(start), to: colName(end) };
+      place(end, { ...base, kind: "moved", back, move, detail, note: join([`from ${nameOf(start)}`, detail]) });
+      place(start, { ...base, kind: "gone", back, move, attention: 0, note: `moved to ${nameOf(end)}` });
     } else {
       place(end, { ...base, kind: "changed", note: join([st ? `${st.from} → ${st.to}` : null, detail]) || "changed" });
     }
@@ -141,7 +150,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
   for (const c of plain) {
     const k = col(c.statusId, c.status);
     if (k === null && !byStatus) continue; // Not shown on the board in Jira either.
-    place(k, { key: c.key, summary: sanitize(c.summary, true), url: c.url, kind: "same", back: false, note: c.assignee ?? "Unassigned", attention: 0, issue: null });
+    place(k, { key: c.key, summary: sanitize(c.summary, true), url: c.url, kind: "same", back: false, note: c.assignee ?? "Unassigned", move: null, detail: "", attention: 0, issue: null });
   }
 
   const counts = o.extras?.cards.has(scopeId) ? undefined : o.extras?.counts.get(scopeId);
@@ -194,6 +203,8 @@ export interface BoardLayoutOptions {
 
 const MIN_COLUMN = 24;
 const MAX_COLUMN = 44;
+/** Space between columns: room for the arrow from a moved card's ghost to the card. */
+const GAP = 3;
 
 interface Look {
   on?: Role;
@@ -236,34 +247,64 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   return out;
 }
 
-function columnLines(p: Painter, c: BoardColumnView, w: number, allCards: boolean, isSelected: (card: Card) => boolean): { lines: string[]; cards: Array<{ card: Card; row: number; height: number }> } {
+function headerLines(p: Painter, c: BoardColumnView, w: number): string[] {
   const total = c.total === null ? "" : String(c.total);
-  const lines = [compose(p, [[clip(c.name, Math.max(1, w - strWidth(total) - 1)), "bold"], [" ".repeat(Math.max(1, w - strWidth(clip(c.name, w - strWidth(total) - 1)) - strWidth(total))), null], [total, "muted"]], w)];
+  const name = clip(c.name, Math.max(1, w - strWidth(total) - 1));
   const counts: Part[] = [];
   if (c.added) counts.push([`+${c.added} `, "after"]);
   if (c.removed) counts.push([`−${c.removed} `, "before"]);
   if (c.changed) counts.push([`~${c.changed} `, "note"]);
-  lines.push(compose(p, counts.length ? counts : [["no changes", "muted"]], w));
-  lines.push(compose(p, [["━".repeat(w), "muted"]], w));
-  const cards: Array<{ card: Card; row: number; height: number }> = [];
-  for (const card of c.cards) {
-    lines.push(" ".repeat(w));
-    const cl = cardLines(p, card, w, isSelected(card));
-    cards.push({ card, row: lines.length, height: cl.length });
-    lines.push(...cl);
-  }
-  const shown = c.cards.filter((x) => x.kind !== "gone").length;
-  if (!allCards && c.total !== null && c.total > shown) {
-    lines.push(" ".repeat(w), compose(p, [[`· ${c.total - shown} unchanged`, "muted"]], w));
-  } else if (!c.cards.length) {
-    lines.push(" ".repeat(w), compose(p, [["—", "muted"]], w));
-  }
-  return { lines, cards };
+  return [
+    compose(p, [[name, "bold"], [" ".repeat(Math.max(1, w - strWidth(name) - strWidth(total))), null], [total, "muted"]], w),
+    compose(p, counts.length ? counts : [["no changes", "muted"]], w),
+    compose(p, [["━".repeat(w), "muted"]], w),
+  ];
 }
+
+/** What closes a column: its count of unchanged cards, or a dash when it shows nothing. */
+function footerLines(p: Painter, c: BoardColumnView, w: number, allCards: boolean): string[] {
+  const shown = c.cards.filter((x) => x.kind !== "gone").length;
+  if (!allCards && c.total !== null && c.total > shown) return [" ".repeat(w), compose(p, [[`· ${c.total - shown} unchanged`, "muted"]], w)];
+  if (!c.cards.length) return [" ".repeat(w), compose(p, [["—", "muted"]], w)];
+  return [];
+}
+
+/** A move with both ends on the board: the ghost where the card was and the card where it is. */
+interface Lane {
+  key: string;
+  /** Columns of the ghost (before) and of the card (after). */
+  from: number;
+  to: number;
+  ghost: Card;
+  card: Card;
+}
+
+/** The board's moves, most attention first. */
+function lanesOf(b: BoardView): Lane[] {
+  const ends = new Map<string, { ghost?: [number, Card]; card?: [number, Card] }>();
+  b.columns.forEach((col, k) => {
+    for (const c of col.cards) {
+      if (!c.move) continue;
+      const e = ends.get(c.key) ?? {};
+      if (c.kind === "moved") e.card = [k, c];
+      else e.ghost = [k, c];
+      ends.set(c.key, e);
+    }
+  });
+  const lanes: Lane[] = [];
+  for (const [key, e] of ends) if (e.ghost && e.card) lanes.push({ key, from: e.ghost[0], to: e.card[0], ghost: e.ghost[1], card: e.card[1] });
+  return lanes.sort((a, b) => b.card.attention - a.card.attention || (a.card.issue ?? 0) - (b.card.issue ?? 0));
+}
+
+const lo = (l: Lane): number => Math.min(l.from, l.to);
+const hi = (l: Lane): number => Math.max(l.from, l.to);
 
 /**
  * Columns side by side, as many as fit at a readable width; the rest continue below in further
- * rows of columns ("bands").
+ * rows of columns ("bands"). Within a band, each move gets a row of its own, shared with moves
+ * in other columns: the red ghost and the green card side by side, with an arrow from the ghost
+ * to the card. Columns a row's moves leave free take their next card, and the cards left over
+ * stack under each column. A move whose ends are in different bands is two plain cards.
  */
 export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { lines: string[]; cards: CardPos[] } {
   const n = b.columns.length;
@@ -273,23 +314,91 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
   // The selected issue is highlighted on its card; on its ghost only when it has no other card here.
   const placed = new Set(b.columns.flatMap((c) => c.cards.filter((x) => x.kind !== "gone").map((x) => x.key)));
   const isSelected = (card: Card): boolean => card.key === o.selected && card.kind !== "same" && (card.kind !== "gone" || !placed.has(card.key));
-  const perBand = Math.max(1, Math.min(n, Math.floor((o.width + 1) / (MIN_COLUMN + 1))));
-  const colW = Math.max(8, Math.min(MAX_COLUMN, Math.floor((o.width - (perBand - 1)) / perBand)));
+  const perBand = Math.max(1, Math.min(n, Math.floor((o.width + GAP) / (MIN_COLUMN + GAP))));
+  const colW = Math.max(8, Math.min(MAX_COLUMN, Math.floor((o.width - (perBand - 1) * GAP) / perBand)));
+  const blankCol = " ".repeat(colW);
+  const space = " ".repeat(GAP);
+  const lanes = lanesOf(b);
+
   for (let start = 0; start < n; start += perBand) {
+    const end = Math.min(n, start + perBand);
+    const m = end - start;
+    const tail = " ".repeat(Math.max(0, o.width - (m * colW + (m - 1) * GAP)));
+    /** One line of the band: `gap(k)` is drawn between column k - 1 and column k. */
+    const emit = (cell: (k: number) => string, gap: (k: number) => string = () => space): void => {
+      let s = cell(0);
+      for (let k = 1; k < m; k++) s += gap(k) + cell(k);
+      lines.push(s + tail);
+    };
+    const at = (k: number, card: Card, line: number, height: number): void => {
+      cards.push({ key: card.key, issue: card.issue, kind: card.kind, column: start + k, line, height, x: k * (colW + GAP), width: colW });
+    };
+    const cols = b.columns.slice(start, end);
     if (start) lines.push(" ".repeat(o.width));
-    const band = b.columns.slice(start, start + perBand).map((c) => columnLines(p, c, colW, b.allCards, isSelected));
-    const top = lines.length;
-    band.forEach((col, k) => {
-      for (const c of col.cards) {
-        cards.push({ key: c.card.key, issue: c.card.issue, kind: c.card.kind, column: start + k, line: top + c.row, height: c.height, x: k * (colW + 1), width: colW });
-      }
-    });
-    const h = Math.max(...band.map((c) => c.lines.length));
-    const used = band.length * colW + (band.length - 1);
-    for (let row = 0; row < h; row++) {
-      lines.push(band.map((c) => c.lines[row] ?? " ".repeat(colW)).join(" ") + " ".repeat(Math.max(0, o.width - used)));
+    const heads = cols.map((c) => headerLines(p, c, colW));
+    for (let r = 0; r < heads[0]!.length; r++) emit((k) => heads[k]![r]!);
+
+    // Moves in this band, packed into rows: moves that share no column share a row.
+    const here = lanes.filter((l) => lo(l) >= start && hi(l) < end);
+    const rows: Lane[][] = [];
+    for (const l of here) {
+      const row = rows.find((r) => r.every((x) => hi(x) < lo(l) || lo(x) > hi(l)));
+      if (row) row.push(l);
+      else rows.push([l]);
     }
+    const inLane = new Set(here.flatMap((l) => [l.ghost, l.card]));
+    const queues = cols.map((c) => c.cards.filter((x) => !inLane.has(x)));
+
+    for (const row of rows) {
+      lines.push(" ".repeat(o.width));
+      const top = lines.length;
+      const cells: Array<string[] | null> = cols.map(() => null);
+      const lane: Array<Lane | null> = cols.map(() => null);
+      const draw = (k: number, card: Card): void => {
+        cells[k] = cardLines(p, card, colW, isSelected(card));
+        at(k, card, top, cells[k]!.length);
+      };
+      for (const l of row) {
+        for (let k = lo(l); k <= hi(l); k++) lane[k - start] = l;
+        draw(l.from - start, l.ghost);
+        draw(l.to - start, l.card);
+      }
+      for (let k = 0; k < m; k++) if (!lane[k] && queues[k]!.length) draw(k, queues[k]!.shift()!);
+      const h = Math.max(...cells.map((c) => c?.length ?? 0));
+      // The arrow runs along the cards' first line, through any columns between them.
+      const tone = (l: Lane): Role => (l.key === o.selected ? "attn" : "before");
+      const arrowCell = (k: number): string => {
+        const l = lane[k];
+        return l ? p.paint("─".repeat(colW), tone(l)) : blankCol;
+      };
+      const arrowGap = (k: number): string => {
+        const l = lane[k - 1];
+        if (!l || l !== lane[k]) return space;
+        const line = (w: number): string => p.paint("─".repeat(w), tone(l));
+        if (l.to - start === k) return line(GAP - 1) + p.paint("▶", "after");
+        if (l.to - start === k - 1) return p.paint("◀", "after") + line(GAP - 1);
+        return line(GAP);
+      };
+      emit((k) => cells[k]?.[0] ?? arrowCell(k), arrowGap);
+      for (let r = 1; r < h; r++) emit((k) => cells[k]?.[r] ?? blankCol);
+    }
+
+    // The rest of each column, one card under the other.
+    const stacks = queues.map((q, k) => {
+      const out: string[] = [];
+      for (const card of q) {
+        out.push(blankCol);
+        const cl = cardLines(p, card, colW, isSelected(card));
+        at(k, card, lines.length + out.length, cl.length);
+        out.push(...cl);
+      }
+      return [...out, ...footerLines(p, cols[k]!, colW, b.allCards)];
+    });
+    const h = Math.max(...stacks.map((s) => s.length));
+    for (let r = 0; r < h; r++) emit((k) => stacks[k]![r] ?? blankCol);
   }
+  // Column by column, top to bottom: the order the viewer's arrow keys walk.
+  cards.sort((a, b) => a.column - b.column || a.line - b.line);
   return { lines, cards };
 }
 
@@ -308,6 +417,9 @@ export function boardLegend(p: Painter, width: number): string {
       ["changed  ", "muted"],
       ["− ", "before"],
       ["was here: moved away or left  ", "muted"],
+      ["─", "before"],
+      ["▶ ", "after"],
+      ["move  ", "muted"],
       ["!n ", "attn"],
       ["needs attention", "muted"],
     ],

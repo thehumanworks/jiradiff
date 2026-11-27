@@ -44,6 +44,8 @@ function sampleHtml(): string {
       ],
     }),
   ]);
+  // A long column name: in the column header and in the move chips of the cards that left or entered it.
+  r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";
   const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
   return renderHtml(r, { context: 2, maxRows: 60, brief: false, extras });
 }
@@ -131,11 +133,11 @@ async function main(): Promise<void> {
 
   let playwright: any;
   try {
-    // Not a dependency of the project: resolved at run time, so typechecking does not need it.
+    // Resolved at run time; the browsers come from the Nix dev shell (PLAYWRIGHT_BROWSERS_PATH).
     const name = "playwright";
     playwright = await import(name);
   } catch {
-    console.log("Skipped: Playwright is not installed (npm i -D playwright && npx playwright install chromium).");
+    console.log("Skipped: Playwright is not installed. Run it in the dev shell: nix develop -c bun run test:mobile");
     return;
   }
   const browser = await playwright.chromium.launch();

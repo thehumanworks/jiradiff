@@ -14,7 +14,7 @@ In a terminal, each issue reads like a file in a code diff, and each changed fie
 
 ![Interactive viewer: changed issues listed on the left, the selected issue's before and after values on the right](docs/viewer.png)
 
-The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked:
+The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked. A moved card sits on the same row as the red ghost it left, with an arrow from the ghost (before) to the card (after):
 
 ![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board](docs/board.png)
 
@@ -53,6 +53,8 @@ bun src/cli.ts --board 42            # with Bun
 node src/cli.ts --board 42           # with Node 22.18+
 bun run build && ./dist/jiradiff -h   # one self-contained binary
 bun link                              # puts `jiradiff` on your PATH
+nix run github:thehumanworks/jiradiff -- --board 42   # with Nix, no clone needed
+nix profile install github:thehumanworks/jiradiff     # `jiradiff` on your PATH, from Nix
 ```
 
 ### Credentials
@@ -142,12 +144,14 @@ Names also forgive small differences:
 | `→` green / `←` | Moved into this column from an earlier / a later column (`←` is a move back) |
 | `~` | Changed, but stayed in its column; the card lists what changed |
 | `−` red | A ghost: where a card was at the start. It moved to another column, or left the board |
+| `──▶` / `◀──` | A move: the red ghost (before) and the green card (after) on one row, the arrow pointing from the ghost to the card. A long move's arrow runs through the columns in between |
 | `!n` | Needs attention (n reasons) |
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
-- Columns that do not fit the width continue below, as a further row of columns.
+- Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
+- Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
 
 #### The interactive viewer
 
@@ -177,7 +181,7 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
-- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira.
+- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
@@ -287,7 +291,7 @@ The rules only look at the fields you selected.
 
 ```sh
 doppler run --project tools --config atlassian -- jiradiff serve
-# jiradiff 0.2.0 serving Jira (read-only) at http://127.0.0.1:8787
+# jiradiff 0.3.0 serving Jira (read-only) at http://127.0.0.1:8787
 # Open once in each browser (the token is then kept in a cookie):
 #   http://127.0.0.1:8787/?token=<access token>
 ```
@@ -402,12 +406,17 @@ Limits:
 ## Develop
 
 ```sh
-bun install        # dev dependencies only (TypeScript, Bun types)
+nix develop        # Bun, Playwright's browsers and screenshot fonts, all from Nix
+bun install        # dev dependencies only (TypeScript, Bun types, Playwright)
 bun test           # unit tests, no network
 bun run typecheck
 bun run build      # dist/jiradiff
-bun run test:mobile  # the HTML report in Chromium at 8 widths (needs Playwright)
+bun run test:mobile  # the HTML report in Chromium at 8 widths
+bun run shot board out.png  # a screenshot of the interactive viewer (board or diff)
+nix flake check    # builds the Nix package; the build runs the unit tests
 ```
+
+Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
 `bun run test:mobile` opens the HTML report at widths from 360 px (phone) to 1440 px (desktop), in light and dark mode, with touch input. It fails on horizontal scrolling, anything outside the screen, overlapping parts, tap targets under 44 px, or a function that does not work by touch: tabs, card to issue, the back button, the attention filter, the issue list. It also checks the tabs without JavaScript. Pass a file to check a real report: `bun run test:mobile -- today.html`. Add `--shots <dir>` for screenshots.
 
@@ -425,6 +434,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report (`bun run shot`) |
+| `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
