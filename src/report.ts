@@ -34,7 +34,17 @@ export interface Report {
   site: string;
   generatedAt: number;
   window: { since: number; until: number; timezone: string };
-  scopes: Array<{ id: string; kind: string; title: string; jql: string; boardId?: number; filterId?: string }>;
+  scopes: Array<{
+    id: string;
+    kind: string;
+    title: string;
+    jql: string;
+    boardId?: number;
+    filterId?: string;
+    /** Board columns, left to right, with the status ids each one holds. */
+    columns?: Array<{ name: string; statusIds: string[] }>;
+    boardType?: string;
+  }>;
   fields: { include: string[] | null; exclude: string[]; ignoreBots: boolean; showReverted: boolean };
   summary: {
     issues: number;
@@ -107,7 +117,7 @@ export function buildReport(input: ReportInput): Report {
     site: input.site,
     generatedAt: input.now,
     window: { since: ctx.since, until: ctx.until, timezone: ctx.timezone },
-    scopes: ctx.scopes.map((s) => ({ id: s.id, kind: s.kind, title: scopeTitle(s), jql: s.jql, boardId: s.boardId, filterId: s.filterId })),
+    scopes: ctx.scopes.map((s) => ({ id: s.id, kind: s.kind, title: scopeTitle(s), jql: s.jql, boardId: s.boardId, filterId: s.filterId, columns: s.columns, boardType: s.boardType })),
     fields: { ...input.fields, ignoreBots: ctx.ignoreBots, showReverted: ctx.showReverted },
     summary: {
       issues: diffs.length,

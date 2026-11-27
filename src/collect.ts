@@ -4,7 +4,7 @@ import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type Raw
 import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
 import { andJql, jqlValue, quoteJql } from "./scope.ts";
 import { formatJqlDate } from "./time.ts";
-import type { IssueRecord, Scope } from "./types.ts";
+import type { IssueRecord, Scope, StatusCategory } from "./types.ts";
 
 export const SEARCH_FIELDS = [...new Set(["summary", "created", "comment", ...STATE_SEARCH_FIELDS])];
 
@@ -102,4 +102,79 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
   });
 
   return { issues, warnings };
+}
+
+/** A card on the board that did not change in the window (only fetched with --all-cards). */
+export interface PlainCard {
+  key: string;
+  summary: string;
+  url: string;
+  statusId: string | null;
+  status: string | null;
+  statusCategory: StatusCategory | null;
+  assignee: string | null;
+}
+
+/** What the board view needs beyond the diff: cards per column, or all cards. */
+export interface BoardExtras {
+  /** Cards in each board column now, by scope id; null where the count failed. */
+  counts: Map<string, Array<number | null>>;
+  /** Every card in the scope now, by scope id (with --all-cards). */
+  cards: Map<string, PlainCard[]>;
+  warnings: string[];
+}
+
+export interface BoardExtrasOptions {
+  allCards: boolean;
+  maxIssues: number;
+  /** Counts describe the board now, so they are only fetched when the window ends now. */
+  untilIsNow: boolean;
+}
+
+export async function collectBoardExtras(client: JiraClient, scopes: Scope[], opts: BoardExtrasOptions): Promise<BoardExtras> {
+  const extras: BoardExtras = { counts: new Map(), cards: new Map(), warnings: [] };
+  for (const scope of scopes) {
+    // A kanban board hides old done cards with its sub-filter, and a scrum board shows only the
+    // open sprints. Counts and unchanged cards follow the board.
+    const jql = scope.subQuery
+      ? andJql(scope.jql, `(${scope.subQuery})`)
+      : scope.boardType === "scrum"
+        ? andJql(scope.jql, "sprint in openSprints()")
+        : scope.jql;
+    if (opts.allCards) {
+      try {
+        const res = await client.search(jql, ["summary", "status", "assignee"], opts.maxIssues);
+        if (res.truncated) extras.warnings.push(`${scope.label}: the board has more than ${opts.maxIssues} cards; only the first ${opts.maxIssues} are shown. Use --max-issues to raise the limit.`);
+        extras.cards.set(
+          scope.id,
+          res.issues.map((raw) => {
+            const st = raw.fields.status ? toStatus(raw.fields.status) : null;
+            return {
+              key: raw.key,
+              summary: String(raw.fields.summary ?? ""),
+              url: client.issueUrl(raw.key),
+              statusId: st?.id ?? null,
+              status: st?.name ?? null,
+              statusCategory: st?.category ?? null,
+              assignee: raw.fields.assignee?.displayName ?? null,
+            };
+          }),
+        );
+      } catch (err) {
+        extras.warnings.push(`${scope.label}: could not read the board's cards (${(err as Error).message}).`);
+      }
+      continue;
+    }
+    if (!opts.untilIsNow || !scope.columns?.length) continue;
+    const counts = await mapLimit(scope.columns, 6, async (col) => {
+      if (!col.statusIds.length) return 0;
+      try {
+        return await client.approximateCount(andJql(jql, `status in (${col.statusIds.map(jqlValue).join(", ")})`));
+      } catch {
+        return null;
+      }
+    });
+    extras.counts.set(scope.id, counts);
+  }
+  return extras;
 }

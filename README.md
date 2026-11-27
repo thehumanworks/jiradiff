@@ -14,6 +14,10 @@ In a terminal, each issue reads like a file in a code diff, and each changed fie
 
 ![Interactive viewer: changed issues listed on the left, the selected issue's before and after values on the right](docs/viewer.png)
 
+The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked:
+
+![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board](docs/board.png)
+
 In a pipe, or with `--display compact`, the output is one line per change:
 
 ```
@@ -72,6 +76,7 @@ jiradiff -b 42 --fields @workflow,@people,duedate          # only some fields
 jiradiff -b 42 --exclude "Date-In*" --ignore-bots          # less noise
 jiradiff -b 42 --brief                                     # summary + attention only
 jiradiff ui -b 42 --since monday                           # interactive viewer
+jiradiff -b 42 --display board                             # the board, with the change on it
 jiradiff -b 42 -d split --color always | less -R           # side by side, in a pager
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
@@ -111,6 +116,7 @@ Names also forgive small differences:
 | `split` | Before on the left, after on the right (like a side-by-side code diff) | Terminal at least 110 columns wide |
 | `unified` | Before above after, with `-` and `+` (like `git diff`) | Narrower terminal |
 | `compact` | One line per change | Output goes to a pipe or a file |
+| `board` | The board's columns and cards, with the change drawn on it (see below) | Never (choose it) |
 
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
@@ -119,9 +125,26 @@ Names also forgive small differences:
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
 - Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
 
+#### The board view
+
+`--display board` (or `v` in the viewer) shows each scope as a board. A board scope uses the board's own columns. Other scopes (project, filter, JQL) get one column per status, in To Do → In Progress → Done order.
+
+| Card | Meaning |
+|---|---|
+| `+` green | New issue, or joined the board |
+| `→` green / `←` | Moved into this column from an earlier / a later column (`←` is a move back) |
+| `~` | Changed, but stayed in its column; the card lists what changed |
+| `−` red | A ghost: where a card was at the start. It moved to another column, or left the board |
+| `!n` | Needs attention (n reasons) |
+
+- The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
+- `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
+- A card whose status is not mapped to any column goes to a "Not on the board" column.
+- Columns that do not fit the width continue below, as a further row of columns.
+
 #### The interactive viewer
 
-`jiradiff ui [scope] [window] [fields]` takes the same options as a diff. The list on the left follows the scroll position; `n`/`p` jump between issues.
+`jiradiff ui [scope] [window] [fields]` takes the same options as a diff. It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
 
 | Keys | Action |
 |---|---|
@@ -130,6 +153,7 @@ Names also forgive small differences:
 | `n` `→` `Tab` `]` / `p` `←` `Shift-Tab` `[` | Next / previous issue |
 | `g` `Home` / `G` `End` | First / last issue |
 | Click an issue in the list | Go to it |
+| `v` | Board view, or diff view |
 | `s` | Side by side, or before above after |
 | `a` | Only issues that need attention (again: all) |
 | `o` `Enter` | Open the issue in the browser |
@@ -137,6 +161,8 @@ Names also forgive small differences:
 | `q` `Esc` | Quit |
 
 The list is hidden when the terminal is narrower than 100 columns.
+
+On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `j` `k`, `Space` and `b` scroll.
 
 ### The window: from B to A
 
@@ -236,11 +262,11 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
   "schemaVersion": 1,
   "mode": "net",                       // "log" adds an "events" array
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
-  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "..." }],
+  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
   "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
   "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],
   "issues": [{
-    "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "assignee": "...",  // values at the end of the window
+    "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "statusId": "10001", "assignee": "...",  // values at the end of the window
     "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
     "changes": [{
       "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",       // kind: scalar | set | text
@@ -292,6 +318,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/cli.ts` | Options, commands, wiring |
 | `src/tui.ts` | The interactive viewer (`jiradiff ui`) |
 | `src/render/visual.ts` | Split and unified views: issues as files, fields as hunks |
+| `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |

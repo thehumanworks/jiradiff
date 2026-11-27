@@ -2,7 +2,7 @@
 // jiradiff: show what changed in Jira between two points in time.
 
 import { parseArgs } from "node:util";
-import { collect } from "./collect.ts";
+import { collect, collectBoardExtras, type BoardExtras } from "./collect.ts";
 import { credentialsFromEnv, loadConfig, type FileConfig, type ViewConfig } from "./config.ts";
 import type { DiffContext } from "./diff.ts";
 import {
@@ -37,6 +37,7 @@ import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
+import { renderBoards } from "./render/board.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
 import { buildReport, type Mode, type Report } from "./report.ts";
@@ -53,7 +54,8 @@ const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in ti
 Usage
   jiradiff [diff] [scope] [window] [fields] [output]
   jiradiff ui [scope] [window] [fields]   Interactive viewer: issue list and
-                                          side-by-side diff (press ? for keys)
+                                          side-by-side diff; v switches to the
+                                          board view (press ? for keys)
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -100,8 +102,12 @@ Output
                               split    before | after, side by side
                               unified  before above after
                               compact  one line per change
+                              board    the board's columns and cards, with
+                                       new, moved, changed and gone cards
                               auto     split or unified on a terminal (by
                                        width), compact in a pipe (default)
+      --all-cards           Board view: also show unchanged cards (dimmed),
+                            not only their count per column
       --color <when>        auto (default), always (for less -R), never
       --theme <t>           dark (default) or light terminal background
       --width <n>           Line width (default: the terminal width, else 120)
@@ -126,6 +132,7 @@ Examples
   jiradiff boards -p SQUAD
   jiradiff -b 42 --since monday --fields @workflow,@people,duedate
   jiradiff ui -b 42 --since monday
+  jiradiff -b 42 --display board
   jiradiff -b 42 --display split --color always | less -R
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
@@ -152,6 +159,7 @@ const OPTIONS = {
   "show-reverted": { type: "boolean" },
   format: { type: "string", short: "o" },
   display: { type: "string", short: "d" },
+  "all-cards": { type: "boolean" },
   color: { type: "string" },
   theme: { type: "string" },
   width: { type: "string" },
@@ -171,7 +179,7 @@ const OPTIONS = {
 type Args = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>["values"];
 
 type Format = "text" | "markdown" | "json";
-type Display = "auto" | "split" | "unified" | "compact";
+type Display = "auto" | "split" | "unified" | "compact" | "board";
 
 function parseDisplay(v: string | undefined): Display {
   const d = (v ?? "auto").toLowerCase();
@@ -179,7 +187,8 @@ function parseDisplay(v: string | undefined): Display {
   if (["split", "side-by-side", "sbs", "side"].includes(d)) return "split";
   if (["unified", "inline", "stacked"].includes(d)) return "unified";
   if (["compact", "list"].includes(d)) return "compact";
-  throw new UsageError(`Unknown --display "${v}". Use split, unified, compact or auto.`);
+  if (["board", "kanban"].includes(d)) return "board";
+  throw new UsageError(`Unknown --display "${v}". Use split, unified, compact, board or auto.`);
 }
 
 function parseColor(args: Args): ColorMode {
@@ -356,7 +365,14 @@ async function load(args: Args, config: FileConfig, log: (s: string) => void): P
   return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
 }
 
-async function loadReport(args: Args, config: FileConfig, log: (s: string) => void): Promise<{ report: Report; settings: Settings }> {
+interface LoadedReport {
+  report: Report;
+  settings: Settings;
+  /** Fetches what the board view needs: counts per column, or every card with --all-cards. */
+  boardExtras: () => Promise<BoardExtras>;
+}
+
+async function loadReport(args: Args, config: FileConfig, log: (s: string) => void): Promise<LoadedReport> {
   const l = await load(args, config, log);
   const report = buildReport({
     site: l.client.baseUrl,
@@ -367,7 +383,16 @@ async function loadReport(args: Args, config: FileConfig, log: (s: string) => vo
     fields: { include: l.settings.include, exclude: l.settings.exclude },
     now: l.now,
   });
-  return { report, settings: l.settings };
+  const boardExtras = async (): Promise<BoardExtras> => {
+    const extras = await collectBoardExtras(l.client, l.scopes, {
+      allCards: Boolean(args["all-cards"]),
+      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000),
+      untilIsNow: l.ctx.untilIsNow,
+    });
+    report.warnings.push(...extras.warnings);
+    return extras;
+  };
+  return { report, settings: l.settings, boardExtras };
 }
 
 async function runDiff(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
@@ -376,7 +401,7 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   const colorMode = parseColor(args);
   const theme = themeArg(args, config);
   const width = args.width === undefined ? undefined : Math.max(40, positiveInt(args.width, "--width", 120));
-  const { report, settings } = await loadReport(args, config, log);
+  const { report, settings, boardExtras } = await loadReport(args, config, log);
   const brief = Boolean(args.brief);
   if (format === "json") return out(renderJson(report));
   if (format === "markdown") return out(renderMarkdown(report, { brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4) }));
@@ -385,8 +410,11 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   const w = width ?? (process.stdout.columns || 120);
   const display = settings.display === "auto" ? (isTTY ? (w >= 110 ? "split" : "unified") : "compact") : settings.display;
   const painter = new Painter(detectDepth(colorMode, isTTY), theme);
-  if (display === "compact") {
+  if (display === "compact" || (display === "board" && report.mode === "log")) {
     out(renderText(report, { color: painter.on, brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4), width: w }));
+  } else if (display === "board") {
+    const extras = brief ? undefined : await boardExtras();
+    out(renderBoards(report, painter, { width: w, brief, extras }));
   } else {
     const maxRows = positiveInt(args["text-lines"], "--text-lines", 30);
     out(renderVisual(report, painter, { width: w, split: display === "split", brief, context: 2, maxRows: Math.max(1, maxRows) }));
@@ -402,10 +430,17 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   const colorMode = parseColor(args);
   const theme = themeArg(args, config);
   log("Reading changes from Jira…");
-  const { report, settings } = await loadReport(args, config, log);
+  const { report, settings, boardExtras } = await loadReport(args, config, log);
+  const extras = await boardExtras();
   const split = settings.display === "split" ? true : settings.display === "unified" ? false : null;
   const maxRows = positiveInt(args["text-lines"], "--text-lines", 400);
-  await runViewer(report, new Painter(detectDepth(colorMode, true), theme), { split, context: 3, maxRows: Math.max(1, maxRows) });
+  await runViewer(report, new Painter(detectDepth(colorMode, true), theme), {
+    split,
+    context: 3,
+    maxRows: Math.max(1, maxRows),
+    mode: settings.display === "board" ? "board" : "diff",
+    extras,
+  });
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 

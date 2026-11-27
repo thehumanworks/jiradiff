@@ -147,6 +147,8 @@ export async function resolveScopes(client: JiraClient, req: ScopeRequest): Prom
       boardId: id,
       filterId: config.filterId,
       columns: config.columns,
+      subQuery: config.subQuery,
+      boardType: config.type,
     });
   }
 
