@@ -2,37 +2,21 @@
 // jiradiff: show what changed in Jira between two points in time.
 
 import { parseArgs } from "node:util";
-import { collect, collectBoardExtras, type BoardExtras } from "./collect.ts";
-import { credentialsFromEnv, loadConfig, type FileConfig, type ViewConfig } from "./config.ts";
-import type { DiffContext } from "./diff.ts";
-import {
-  DEFAULT_EXCLUDE,
-  FIELD_GROUPS,
-  FieldCatalog,
-  PSEUDO_FIELDS,
-  GROUP_NAMES,
-  makeSelector,
-  parseList,
-  resolveField,
-  selectableFields,
-  unknownFieldTokens,
-  type FieldGroup,
-} from "./fields.ts";
-import { didYouMean, suggest } from "./suggest.ts";
+import { VERSION } from "./version.ts";
+import { credentialsFromEnv, loadConfig, type FileConfig } from "./config.ts";
+import { DEFAULT_EXCLUDE, FIELD_GROUPS } from "./fields.ts";
 import { JiraClient, JiraError } from "./jira.ts";
+import { fieldCatalogListing, renderListing, viewsListing } from "./discover.ts";
 import {
-  boardsListing,
-  fieldCatalogListing,
-  filtersListing,
-  projectsListing,
-  renderListing,
-  rulesListing,
-  statusesListing,
-  usersListing,
-  versionsListing,
-  viewsListing,
-  type Listing,
-} from "./discover.ts";
+  LOOKUP_COMMANDS,
+  UsageError,
+  hasScopeArgs,
+  loadReport,
+  parseDisplay,
+  positiveInt,
+  runChangedFields,
+  runLookup,
+} from "./service.ts";
 import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
@@ -41,14 +25,11 @@ import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
-import { buildReport, type Mode, type Report } from "./report.ts";
-import { resolveScopes, scopeTitle } from "./scope.ts";
-import { assertTimeZone, formatDateTime, parseTime } from "./time.ts";
-import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
+import { McpServer, runMcpStdio } from "./mcp.ts";
+import { newToken, serve } from "./server.ts";
 
-export const VERSION = "0.1.0";
+export { VERSION };
 
-const LOOKUP_COMMANDS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
 
 const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in time.
 
@@ -57,6 +38,9 @@ Usage
   jiradiff ui [scope] [window] [fields]   Interactive viewer: issue list and
                                           side-by-side diff; v switches to the
                                           board view (press ? for keys)
+  jiradiff serve [server options]         Web app for phones and desktops, JSON
+                                          API, and MCP over HTTP (see below)
+  jiradiff mcp                            MCP server on stdio, for AI agents
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -125,6 +109,16 @@ Output
   -v, --verbose             Log API requests to stderr
   -h, --help, --version
 
+Server (jiradiff serve)
+      --host <addr>         Address to listen on (default 127.0.0.1; use
+                            0.0.0.0 to reach it from a phone on your network)
+      --port <n>            Port (default 8787)
+      --token <t>           Access token (default: JIRADIFF_TOKEN, else a new
+                            random one each start). Printed in the start link
+      --cache <seconds>     Reuse a report for the same question (default 60)
+      --tls-cert <file>     Serve HTTPS with this certificate (PEM) ...
+      --tls-key <file>      ... and this private key
+
 Credentials (environment): ATLASSIAN_BASE_URL, ATLASSIAN_API_USERNAME,
 ATLASSIAN_API_TOKEN (or TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
   doppler run --project tools --config atlassian -- jiradiff --board 42
@@ -142,7 +136,6 @@ Examples
   jiradiff -b 42 --format json --ignore-bots > diff.json
 `;
 
-class UsageError extends Error {}
 
 const OPTIONS = {
   board: { type: "string", short: "b", multiple: true },
@@ -174,6 +167,12 @@ const OPTIONS = {
   "no-color": { type: "boolean" },
   config: { type: "string" },
   verbose: { type: "boolean", short: "v" },
+  host: { type: "string" },
+  port: { type: "string" },
+  token: { type: "string" },
+  cache: { type: "string" },
+  "tls-cert": { type: "string" },
+  "tls-key": { type: "string" },
   details: { type: "boolean" },
   all: { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -183,17 +182,7 @@ const OPTIONS = {
 type Args = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPositionals: true }>>["values"];
 
 type Format = "text" | "markdown" | "json" | "html";
-type Display = "auto" | "split" | "unified" | "compact" | "board";
 
-function parseDisplay(v: string | undefined): Display {
-  const d = (v ?? "auto").toLowerCase();
-  if (d === "auto") return "auto";
-  if (["split", "side-by-side", "sbs", "side"].includes(d)) return "split";
-  if (["unified", "inline", "stacked"].includes(d)) return "unified";
-  if (["compact", "list"].includes(d)) return "compact";
-  if (["board", "kanban"].includes(d)) return "board";
-  throw new UsageError(`Unknown --display "${v}". Use split, unified, compact, board or auto.`);
-}
 
 function parseColor(args: Args): ColorMode {
   if (args["no-color"]) return "never";
@@ -217,188 +206,6 @@ function parseFormat(v: string | undefined): Format {
   throw new UsageError(`Unknown --format "${v}". Use text, markdown, json or html.`);
 }
 
-function positiveInt(v: string | undefined, name: string, dflt: number): number {
-  if (v === undefined) return dflt;
-  const n = Number(v);
-  if (!Number.isInteger(n) || n < 0) throw new UsageError(`${name} needs a whole number, got "${v}".`);
-  return n;
-}
-
-interface Settings {
-  view: ViewConfig;
-  scopeArgs: { boards: Array<string | number>; filters: Array<string | number>; projects: string[]; jqls: string[]; where?: string };
-  include: string[] | null;
-  exclude: string[];
-  defaultExclude: string[];
-  sinceSpec?: string;
-  untilSpec?: string;
-  tz?: string;
-  ignoreBots: boolean;
-  showReverted: boolean;
-  mode: Mode;
-  display: Display;
-}
-
-function settingsFrom(args: Args, config: FileConfig, needScope: boolean): Settings {
-  const cliScope = {
-    boards: parseList(args.board),
-    filters: parseList(args.filter),
-    projects: parseList(args.project),
-    jqls: args.jql ?? [],
-  };
-  const hasCliScope = cliScope.boards.length + cliScope.filters.length + cliScope.projects.length + cliScope.jqls.length > 0;
-  const viewName = args.view ?? (hasCliScope ? undefined : config.defaultView);
-  let view: ViewConfig = {};
-  if (viewName) {
-    const v = config.views?.[viewName];
-    if (!v) {
-      const names = Object.keys(config.views ?? {});
-      const close = suggest(viewName, names, (n) => [n]);
-      throw new UsageError(
-        `No view "${viewName}" in the config file.${close.length ? didYouMean(close) : names.length ? ` Views: ${names.join(", ")}.` : " The file has no views."} Run "jiradiff views" to list them.`,
-      );
-    }
-    view = v;
-  }
-  const scopeArgs = hasCliScope
-    ? { ...cliScope, where: args.where ?? view.where }
-    : {
-        boards: view.boards ?? [],
-        filters: view.filters ?? [],
-        projects: view.projects ?? [],
-        jqls: view.jql === undefined ? [] : Array.isArray(view.jql) ? view.jql : [view.jql],
-        where: args.where ?? view.where,
-      };
-  if (needScope && !scopeArgs.boards.length && !scopeArgs.filters.length && !scopeArgs.projects.length && !scopeArgs.jqls.length) {
-    throw new UsageError("Choose what to diff: --board, --filter, --project or --jql (or set defaultView in the config file). See jiradiff --help.");
-  }
-  const include = args.fields ? parseList(args.fields) : view.fields ?? null;
-  return {
-    view,
-    scopeArgs,
-    include: include && include.length ? include : null,
-    exclude: [...(config.exclude ?? []), ...(view.exclude ?? []), ...parseList(args.exclude)],
-    defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
-    sinceSpec: args.since ?? args.from ?? view.since,
-    untilSpec: args.until ?? args.to ?? view.until,
-    tz: args.tz ?? config.timezone,
-    ignoreBots: Boolean(args["ignore-bots"] ?? view.ignoreBots ?? config.ignoreBots ?? false),
-    showReverted: Boolean(args["show-reverted"]),
-    mode: args.log ? "log" : view.mode ?? "net",
-    display: parseDisplay(args.display ?? view.display ?? config.display),
-  };
-}
-
-function timeArg(spec: string, base: number, tz: string): number {
-  try {
-    return parseTime(spec, base, tz);
-  } catch (err) {
-    throw new UsageError((err as Error).message);
-  }
-}
-
-function resolveWindow(s: Settings, tz: string, now: number, warnings: string[]): { since: number; until: number } {
-  const until = timeArg(s.untilSpec ?? "now", now, tz);
-  // Durations and calendar words in --since count back from --until; "now" is always the current time.
-  const sinceSpec = s.sinceSpec?.trim().toLowerCase() === "now" ? undefined : s.sinceSpec;
-  let since = s.sinceSpec ? (sinceSpec ? timeArg(sinceSpec, until, tz) : now) : until - 24 * 3_600_000;
-  let end = until;
-  if (since > end) {
-    [since, end] = [end, since];
-    warnings.push("--since was later than --until; the two were swapped.");
-  }
-  if (end > now) end = now;
-  if (since === end) throw new UsageError("The window is empty: --since and --until are the same time.");
-  return { since, until: end };
-}
-
-interface Loaded {
-  client: JiraClient;
-  tz: string;
-  scopes: Scope[];
-  issues: IssueRecord[];
-  warnings: string[];
-  ctx: DiffContext;
-  now: number;
-  settings: Settings;
-}
-
-async function load(args: Args, config: FileConfig, log: (s: string) => void): Promise<Loaded> {
-  const settings = settingsFrom(args, config, true);
-  const client = new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
-  const now = Date.now();
-  const me = await client.myself();
-  const tz = assertTimeZone(settings.tz ?? me.timeZone ?? "UTC");
-  const warnings: string[] = [];
-  const { since, until } = resolveWindow(settings, tz, now, warnings);
-
-  const [fieldList, statusList, priorities, scopes] = await Promise.all([
-    client.fields(),
-    client.statuses(),
-    client.priorities(),
-    resolveScopes(client, settings.scopeArgs),
-  ]);
-  if (args.verbose) {
-    log(`Window ${formatDateTime(since, tz)} → ${formatDateTime(until, tz)} (${tz}); Jira profile zone ${me.timeZone}`);
-    for (const s of scopes) log(`Scope ${s.id}: ${s.jql}`);
-  }
-  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000) });
-  warnings.push(...collected.warnings);
-
-  const fieldsKnown = selectableFields(fieldList);
-  for (const [flag, tokens] of [["--fields", settings.include ?? []], ["--exclude", settings.exclude]] as const) {
-    for (const u of unknownFieldTokens([...tokens], fieldsKnown)) {
-      const what = u.token.startsWith("@") ? `is not a field group (groups: ${GROUP_NAMES.map((g) => `@${g}`).join(" ")}).` : "matches no field.";
-      warnings.push(`${flag} "${u.token}" ${what}${didYouMean(u.suggestions)} Search with: jiradiff fields ${u.token.replace(/^@|\*/g, "")}`);
-    }
-  }
-
-  const ctx: DiffContext = {
-    since,
-    until,
-    timezone: tz,
-    catalog: new FieldCatalog(fieldList),
-    selector: makeSelector({ include: settings.include, exclude: settings.exclude, defaultExclude: settings.defaultExclude }),
-    statuses: new Map<string, StatusInfo>(statusList.map((s) => [s.id, s])),
-    priorityOrder: priorities.map((p) => p.id),
-    scopes,
-    ignoreBots: settings.ignoreBots,
-    showReverted: settings.showReverted,
-    untilIsNow: until >= now,
-    me: me.accountId,
-  };
-  return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
-}
-
-interface LoadedReport {
-  report: Report;
-  settings: Settings;
-  /** Fetches what the board view needs: counts per column, or every card with --all-cards. */
-  boardExtras: () => Promise<BoardExtras>;
-}
-
-async function loadReport(args: Args, config: FileConfig, log: (s: string) => void): Promise<LoadedReport> {
-  const l = await load(args, config, log);
-  const report = buildReport({
-    site: l.client.baseUrl,
-    mode: l.settings.mode,
-    ctx: l.ctx,
-    issues: l.issues,
-    warnings: l.warnings,
-    fields: { include: l.settings.include, exclude: l.settings.exclude },
-    now: l.now,
-  });
-  const boardExtras = async (): Promise<BoardExtras> => {
-    const extras = await collectBoardExtras(l.client, l.scopes, {
-      allCards: Boolean(args["all-cards"]),
-      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000),
-      untilIsNow: l.ctx.untilIsNow,
-    });
-    report.warnings.push(...extras.warnings);
-    return extras;
-  };
-  return { report, settings: l.settings, boardExtras };
-}
 
 async function runDiff(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
   const format = parseFormat(args.format);
@@ -430,6 +237,32 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   }
 }
 
+async function runServe(args: Args, config: FileConfig, configPath: string | null, log: (s: string) => void): Promise<void> {
+  credentialsFromEnv(); // Fail now, not on the first request, when credentials are missing.
+  if (Boolean(args["tls-cert"]) !== Boolean(args["tls-key"])) throw new UsageError("HTTPS needs both --tls-cert and --tls-key.");
+  const given = args.token ?? process.env.JIRADIFF_TOKEN;
+  if (given !== undefined && given.length < 16) throw new UsageError("The access token needs at least 16 characters.");
+  const token = given ?? newToken();
+  const host = args.host ?? "127.0.0.1";
+  const running = await serve({
+    host,
+    port: positiveInt(args.port, "--port", 8787),
+    token,
+    config,
+    configPath,
+    cacheSeconds: positiveInt(args.cache, "--cache", 60),
+    tls: args["tls-cert"] ? { cert: args["tls-cert"], key: args["tls-key"]! } : undefined,
+    log: args.verbose ? log : (s) => (s.startsWith("serve:") ? log(s) : undefined),
+  });
+  const exposed = !["127.0.0.1", "localhost", "::1"].includes(host);
+  log(`jiradiff ${VERSION} serving Jira (read-only) at ${running.url}`);
+  log(`Open once in each browser (the token is then kept in a cookie):\n  ${running.url}/?token=${token}`);
+  if (exposed) log(`From a phone on the same network, use this computer's address instead of ${host}.`);
+  if (exposed && !args["tls-cert"]) log("Note: plain HTTP. Off a trusted network, put it behind HTTPS (--tls-cert/--tls-key, a reverse proxy or a VPN).");
+  log(`MCP over HTTP: POST ${running.url}/mcp with "Authorization: Bearer <token>"`);
+  if (given === undefined) log("The token changes at every start; set JIRADIFF_TOKEN (16+ characters) to keep links working.");
+}
+
 async function runUi(args: Args, config: FileConfig, log: (s: string) => void): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new UsageError("jiradiff ui needs an interactive terminal. To print the visual diff instead, use --display split (or unified).");
@@ -453,71 +286,6 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-async function runChangedFields(args: Args, config: FileConfig, nameFilter: string | undefined, log: (s: string) => void): Promise<Listing> {
-  const l = await load(args, config, log);
-  type Stat = { field: string; fieldId: string | null; group: FieldGroup; changes: number; issues: number; shown: boolean };
-  const stats = new Map<string, Stat & { issueIds: Set<string> }>();
-  for (const issue of l.issues) {
-    for (const h of issue.histories) {
-      if (h.at <= l.ctx.since || h.at > l.ctx.until) continue;
-      if (l.ctx.ignoreBots && h.author.isBot) continue;
-      for (const item of h.items) {
-        const ref = resolveField(item, l.ctx.catalog);
-        const s = stats.get(ref.key) ?? { field: ref.name, fieldId: ref.fieldId ?? null, group: ref.group, changes: 0, issues: 0, shown: l.ctx.selector(ref), issueIds: new Set<string>() };
-        s.changes++;
-        s.issueIds.add(issue.id);
-        stats.set(ref.key, s);
-      }
-    }
-  }
-  const comments = l.issues.flatMap((i) => i.comments.filter((c) => c.created > l.ctx.since && c.created <= l.ctx.until && !(l.ctx.ignoreBots && c.author.isBot)).map(() => i.id));
-  const rows: Stat[] = [...stats.values()].map(({ issueIds, ...s }) => ({ ...s, issues: issueIds.size }));
-  if (comments.length) rows.push({ field: "Comment", fieldId: null, group: "content", changes: comments.length, issues: new Set(comments).size, shown: l.ctx.selector(PSEUDO_FIELDS.comment) });
-  const list = rows
-    .filter((r) => !nameFilter || r.field.toLowerCase().includes(nameFilter.toLowerCase()) || (r.fieldId ?? "").toLowerCase().includes(nameFilter.toLowerCase()))
-    .sort((a, b) => b.changes - a.changes);
-  return {
-    title: `Fields changed ${formatDateTime(l.ctx.since, l.tz)} → ${formatDateTime(l.ctx.until, l.tz)} (${l.tz}) in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}`,
-    columns: ["Field", "Id", "Group", "Changes", "Issues", "Shown"],
-    rows: list.map((r) => [r.field, r.fieldId ?? "", `@${r.group}`, String(r.changes), String(r.issues), r.shown ? "yes" : "no"]),
-    widths: [44],
-    data: { window: { since: new Date(l.ctx.since).toISOString(), until: new Date(l.ctx.until).toISOString() }, fields: list },
-    empty: "No fields changed in this window.",
-    hint: 'Pick fields with --fields, hide them with --exclude. Names, ids and groups work, e.g. --exclude "Date-In*".\nAll Jira fields: jiradiff fields (without a board, filter, project or view).',
-  };
-}
-
-function hasScopeArgs(args: Args): boolean {
-  return Boolean(args.board?.length || args.filter?.length || args.project?.length || args.jql?.length || args.view);
-}
-
-/** Lookup commands. Returns null when `command` is not one of them. */
-async function runLookup(command: string, args: Args, rest: string[], log: (s: string) => void): Promise<Listing | null> {
-  const name = rest.join(" ").trim() || undefined;
-  const projects = parseList(args.project);
-  const client = (): JiraClient => new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined });
-  switch (command) {
-    case "boards":
-      if (projects.length > 1) throw new UsageError("boards takes one --project.");
-      return boardsListing(client(), { name, project: projects[0], details: Boolean(args.details) });
-    case "filters":
-      return filtersListing(client(), { name });
-    case "projects":
-      return projectsListing(client(), { name });
-    case "versions":
-      if (!projects.length) throw new UsageError("versions needs a project: jiradiff versions -p <key>. Run jiradiff projects to find keys.");
-      return versionsListing(client(), { projects, name, all: Boolean(args.all) });
-    case "statuses":
-      return statusesListing(client(), { projects, name });
-    case "users":
-      if (!name) throw new UsageError('users needs part of a name: jiradiff users <name>, e.g. jiradiff users "sam".');
-      return usersListing(client(), { query: name });
-    case "rules":
-      return rulesListing();
-    default:
-      return null;
-  }
-}
 
 export async function main(argv: string[]): Promise<number> {
   const out = (s: string): void => {
@@ -542,7 +310,7 @@ export async function main(argv: string[]): Promise<number> {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = command === "diff" || command === "ui" ? null : await runLookup(command, args, rest, log);
+    const lookup = ["diff", "ui", "serve", "mcp"].includes(command) ? null : await runLookup(command, args, rest, log);
     if (lookup) {
       out(renderListing(lookup, listFormat()));
       return 0;
@@ -550,6 +318,12 @@ export async function main(argv: string[]): Promise<number> {
     const { config, path } = loadConfig(args.config);
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "ui") await runUi(args, config, log);
+    else if (command === "serve") await runServe(args, config, path, log);
+    else if (command === "mcp") {
+      credentialsFromEnv();
+      if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);
+      await runMcpStdio(new McpServer({ config, configPath: path, log: args.verbose ? log : () => {} }));
+    }
     else if (command === "views") out(renderListing(viewsListing(config, path, args.config), listFormat()));
     else if (command === "fields") {
       const name = rest.join(" ").trim() || undefined;
@@ -558,7 +332,7 @@ export async function main(argv: string[]): Promise<number> {
         : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
       out(renderListing(listing, listFormat()));
     } else {
-      throw new UsageError(`Unknown command "${command}". Commands: diff, ui, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
+      throw new UsageError(`Unknown command "${command}". Commands: diff, ui, serve, mcp, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
     }
     return 0;
   } catch (err) {

@@ -1,0 +1,391 @@
+// `jiradiff serve`: a small web app for phones and desktops (the HTML report with a form to
+// choose board and window), a JSON API, and the MCP server over HTTP. Read-only: it only reads
+// Jira. Every request except /healthz needs the access token; the Jira credentials stay on the
+// server.
+//
+//   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
+//   GET  /api/diff            the same report as JSON (the --format json shape)
+//   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
+//   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
+//   GET  /healthz             "ok", no token needed
+
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer as createHttp, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createHttps } from "node:https";
+import type { BoardExtras } from "./collect.ts";
+import type { FileConfig } from "./config.ts";
+import { fieldCatalogListing, viewsListing } from "./discover.ts";
+import { DEFAULT_EXCLUDE } from "./fields.ts";
+import { JiraError } from "./jira.ts";
+import { McpServer } from "./mcp.ts";
+import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
+import { renderJson } from "./render/json.ts";
+import type { Report } from "./report.ts";
+import { UsageError, envClient, loadReport, runLookup, type ClientFactory, type DiffArgs } from "./service.ts";
+
+export interface Pickers {
+  boards: Array<{ id: number; name: string; projectKey?: string }>;
+  filters: Array<{ id: string; name: string }>;
+  projects: Array<{ key: string; name: string }>;
+}
+
+/** Where reports and lists come from. The default reads Jira; tests replace it. */
+export interface Backend {
+  report(args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }>;
+  lookup(command: string, args: DiffArgs, rest: string[]): Promise<unknown>;
+  pickers(): Promise<Pickers>;
+}
+
+export interface ServeOptions {
+  host: string;
+  port: number;
+  token: string;
+  config: FileConfig;
+  configPath: string | null;
+  makeClient?: ClientFactory;
+  log?: (s: string) => void;
+  /** Seconds a report is reused for the same question. Default 60. */
+  cacheSeconds?: number;
+  tls?: { cert: string; key: string };
+  backend?: Backend;
+}
+
+const COOKIE = "jiradiff_token";
+const LOOKUPS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
+const MAX_BODY = 1_000_000;
+
+/** A random access token, for when none is given. */
+export function newToken(): string {
+  return randomBytes(24).toString("base64url");
+}
+
+/** Query string to diff options. Lists may repeat or be comma-separated; JQL is never split. */
+export function argsFromQuery(q: URLSearchParams): DiffArgs {
+  const many = (k: string): string[] =>
+    q
+      .getAll(k)
+      .flatMap((v) => v.split(","))
+      .map((v) => v.trim())
+      .filter(Boolean);
+  const one = (k: string): string | undefined => q.get(k)?.trim() || undefined;
+  const on = (k: string): boolean | undefined => (["1", "true", "on", "yes"].includes((q.get(k) ?? "").toLowerCase()) ? true : undefined);
+  return {
+    board: many("board"),
+    filter: many("filter"),
+    project: many("project"),
+    jql: q.getAll("jql").map((v) => v.trim()).filter(Boolean),
+    where: one("where"),
+    view: one("view"),
+    since: one("since"),
+    until: one("until"),
+    tz: one("tz"),
+    fields: many("fields"),
+    exclude: many("exclude"),
+    "ignore-bots": on("ignoreBots"),
+    "all-cards": on("allCards"),
+    "show-reverted": on("showReverted"),
+    "all-fields": on("allFields"),
+    log: q.get("mode") === "log" ? true : undefined,
+    "max-issues": one("maxIssues"),
+  };
+}
+
+function hasScope(a: DiffArgs): boolean {
+  return Boolean(a.board?.length || a.filter?.length || a.project?.length || a.jql?.length || a.view);
+}
+
+function defaultBackend(o: ServeOptions, log: (s: string) => void): Backend {
+  const makeClient = o.makeClient ?? envClient({}, log);
+  let pickers: { at: number; value: Promise<Pickers> } | null = null;
+  return {
+    async report(args) {
+      const { report, boardExtras } = await loadReport(args, o.config, log, makeClient);
+      const extras = report.mode === "net" ? await boardExtras() : undefined;
+      return { report, extras };
+    },
+    async lookup(command, args, rest) {
+      if (command === "views") return viewsListing(o.config, o.configPath).data;
+      if (command === "fields") return (await fieldCatalogListing(makeClient(), { name: rest[0], defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE })).data;
+      return (await runLookup(command, args, rest, log, makeClient))!.data;
+    },
+    pickers() {
+      // Names for the form's suggestions; refreshed every 10 minutes.
+      if (!pickers || Date.now() - pickers.at > 600_000) {
+        const client = makeClient();
+        const settle = async <T>(p: Promise<T>, empty: T): Promise<T> => p.catch(() => empty);
+        pickers = {
+          at: Date.now(),
+          value: Promise.all([settle(client.findBoards(), []), settle(client.findFilters(undefined, 300), []), settle(client.findProjects(), [])]).then(([b, f, p]) => ({
+            boards: b.map((x) => ({ id: x.id, name: x.name, projectKey: x.projectKey })),
+            filters: f.map((x) => ({ id: x.id, name: x.name })),
+            projects: p.map((x) => ({ key: x.key, name: x.name })),
+          })),
+        };
+      }
+      return pickers.value;
+    },
+  };
+}
+
+/** The form at the top of every page: scope, window and options, as GET parameters (bookmarkable). */
+export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], open: boolean): string {
+  const val = (v: string | string[] | undefined): string => esc(Array.isArray(v) ? v.join(", ") : v ?? "", true);
+  const input = (label: string, name: string, value: string, attrs = ""): string => `<label>${label}<input name="${name}" value="${value}" autocomplete="off" autocapitalize="none" spellcheck="false"${attrs}></label>`;
+  const check = (label: string, name: string, on: boolean | undefined): string => `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""}>${label}</label>`;
+  const list = (id: string, options: Array<[string, string]>): string =>
+    options.length ? `<datalist id="${id}">${options.map(([v, l]) => `<option value="${esc(v, true)}">${esc(l, true)}</option>`).join("")}</datalist>` : "";
+  const parts = [
+    `<details class="controls"${open ? " open" : ""}><summary>Board and time window</summary>`,
+    `<form class="ctl" method="get" action="/">`,
+    input("Board", "board", val(a.board), ` list="dl-boards" placeholder="name or id"`),
+    input("Saved filter", "filter", val(a.filter), ` list="dl-filters" placeholder="name or id"`),
+    input("Project", "project", val(a.project), ` list="dl-projects" placeholder="key or name"`),
+    input("JQL", "jql", val(a.jql?.[0]), ` placeholder="any JQL"`),
+    input("From", "since", val(a.since), ` list="dl-since" placeholder="24h, monday, 2026-11-01"`),
+    input("To", "until", val(a.until), ` list="dl-until" placeholder="now"`),
+    input("Only fields", "fields", val(a.fields), ` placeholder="all, or e.g. @workflow, duedate"`),
+    views.length
+      ? `<label>Saved view<select name="view"><option value="">—</option>${views.map((v) => `<option${a.view === v ? " selected" : ""}>${esc(v, true)}</option>`).join("")}</select></label>`
+      : "",
+    check("Hide changes made by bots", "ignoreBots", a["ignore-bots"]),
+    check("Show unchanged cards on the board", "allCards", a["all-cards"]),
+    `<div class="actions"><button type="submit">Show changes</button><a href="/">Clear</a><span class="hint">Lists take several values, separated by commas.</span></div>`,
+    `</form>`,
+    list("dl-boards", (p?.boards ?? []).map((b) => [b.name, `board ${b.id}${b.projectKey ? ` · ${b.projectKey}` : ""}`])),
+    list("dl-filters", (p?.filters ?? []).map((f) => [f.name, `filter ${f.id}`])),
+    list("dl-projects", (p?.projects ?? []).map((x) => [x.key, x.name])),
+    list("dl-since", ["24h", "yesterday", "today", "monday", "7d", "14d", "30d"].map((v) => [v, v])),
+    list("dl-until", ["now", "today", "yesterday"].map((v) => [v, v])),
+    `</details>`,
+  ];
+  return parts.join("");
+}
+
+interface Cached {
+  at: number;
+  value: Promise<{ report: Report; extras?: BoardExtras }>;
+}
+
+/** A tiny limiter: at most `n` reports are computed at the same time, to spare Jira. */
+function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async (fn) => {
+    if (active >= n) await new Promise<void>((resolve) => queue.push(resolve));
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+}
+
+/** The request handler, without the network part (for tests). */
+export function createHandler(o: ServeOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
+  const log = o.log ?? ((s: string) => process.stderr.write(`${s}\n`));
+  const backend = o.backend ?? defaultBackend(o, log);
+  const mcp = new McpServer({ config: o.config, configPath: o.configPath, makeClient: o.makeClient, log });
+  const ttl = (o.cacheSeconds ?? 60) * 1000;
+  const cache = new Map<string, Cached>();
+  const limit = limiter(2);
+  const expected = Buffer.from(o.token);
+  const secure = Boolean(o.tls);
+  const views = Object.keys(o.config.views ?? {});
+
+  const tokenOk = (given: string | undefined | null): boolean => {
+    if (!given) return false;
+    const b = Buffer.from(given);
+    return b.length === expected.length && timingSafeEqual(b, expected);
+  };
+  const cookieToken = (req: IncomingMessage): string | undefined =>
+    (req.headers.cookie ?? "")
+      .split(";")
+      .map((c) => c.trim().split("="))
+      .find(([k]) => k === COOKIE)?.[1];
+  const bearer = (req: IncomingMessage): string | undefined => /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
+
+  const heads = new WeakSet<ServerResponse>();
+  const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}): void => {
+    res.writeHead(status, {
+      "Content-Type": type,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      ...(type.startsWith("text/html") ? { "Content-Security-Policy": CSP, "X-Frame-Options": "DENY" } : {}),
+      ...headers,
+    });
+    res.end(heads.has(res) ? undefined : body);
+  };
+  const html = (res: ServerResponse, status: number, body: string): void => send(res, status, "text/html; charset=utf-8", body);
+  const json = (res: ServerResponse, status: number, body: unknown): void => send(res, status, "application/json; charset=utf-8", typeof body === "string" ? body : JSON.stringify(body, null, 2));
+
+  const report = (args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }> => {
+    const key = JSON.stringify(args);
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < ttl) return hit.value;
+    const value = limit(() => backend.report(args));
+    cache.set(key, { at: Date.now(), value });
+    value.catch(() => cache.delete(key));
+    if (cache.size > 100) for (const [k, v] of cache) if (Date.now() - v.at >= ttl) cache.delete(k);
+    return value;
+  };
+  const pickers = async (): Promise<Pickers | null> => {
+    // Suggestions help but must not hold up the page.
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
+    return Promise.race([backend.pickers().catch(() => null), timeout]);
+  };
+  const failure = (err: unknown): { status: number; message: string } => {
+    if (err instanceof UsageError) return { status: 400, message: err.message };
+    if (err instanceof JiraError) return { status: 502, message: `Jira: ${err.message}` };
+    log(`serve: ${(err as Error).stack ?? String(err)}`);
+    return { status: 500, message: `Something went wrong: ${(err as Error).message ?? String(err)}` };
+  };
+
+  return async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const method = req.method ?? "GET";
+    if (method === "HEAD") heads.add(res);
+    try {
+      if (url.pathname === "/healthz") return send(res, 200, "text/plain; charset=utf-8", "ok\n");
+
+      if (url.pathname === "/mcp") {
+        // Agents send the token in the Authorization header; a browser cookie is not enough here.
+        if (!tokenOk(bearer(req))) return json(res, 401, { error: 'Send "Authorization: Bearer <token>".' });
+        // Browsers send Origin; a page on another site must not drive this server (DNS rebinding).
+        const origin = req.headers.origin;
+        if (origin && hostOf(origin) !== req.headers.host) return json(res, 403, { error: "Cross-origin requests are not allowed." });
+        if (method !== "POST") return send(res, 405, "application/json", JSON.stringify({ error: "Use POST." }), { Allow: "POST" });
+        const body = await readBody(req);
+        let msg: unknown;
+        try {
+          msg = JSON.parse(body);
+        } catch {
+          return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: not valid JSON." } });
+        }
+        const batch = Array.isArray(msg) ? msg : [msg];
+        const out = (await Promise.all(batch.map((m) => mcp.handle(m)))).filter((r) => r !== null);
+        if (!out.length) return send(res, 202, "text/plain", "");
+        return json(res, 200, Array.isArray(msg) ? out : out[0]);
+      }
+
+      if (method !== "GET" && method !== "HEAD") return send(res, 405, "text/plain; charset=utf-8", "Method not allowed\n", { Allow: "GET, HEAD" });
+
+      // Opening the printed link once stores the token in a cookie and removes it from the address.
+      const queryToken = url.searchParams.get("token");
+      if (queryToken !== null) {
+        if (!tokenOk(queryToken)) return html(res, 401, signInPage("That access token is not right."));
+        url.searchParams.delete("token");
+        const cookie = `${COOKIE}=${o.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}`;
+        return send(res, 303, "text/plain; charset=utf-8", "", { Location: url.pathname + (url.search || ""), "Set-Cookie": cookie });
+      }
+      const authed = tokenOk(cookieToken(req)) || tokenOk(bearer(req));
+      const api = url.pathname.startsWith("/api/");
+      if (!authed) return api ? json(res, 401, { error: "Needs the access token: ?token=..., the cookie, or Authorization: Bearer." }) : html(res, 401, signInPage());
+
+      if (url.pathname === "/api/diff") {
+        try {
+          return json(res, 200, renderJson((await report(argsFromQuery(url.searchParams))).report));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
+      if (api) {
+        const name = url.pathname.slice(5);
+        if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
+        try {
+          const q = url.searchParams;
+          const args: DiffArgs = { project: q.getAll("project"), details: q.get("details") === "1" || undefined, all: q.get("all") === "1" || undefined };
+          return json(res, 200, await backend.lookup(name, args, q.get("name") ? [q.get("name")!] : []));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
+
+      if (url.pathname !== "/") return html(res, 404, renderPage({ title: "Not found", body: `<p>Nothing here. <a href="/">Start page</a></p>` }));
+
+      const args = argsFromQuery(url.searchParams);
+      const p = await pickers();
+      if (!hasScope(args) && !o.config.defaultView) {
+        const viewLinks = views.length ? `<h2>Saved views</h2><ul>${views.map((v) => `<li><a href="/?view=${encodeURIComponent(v)}">${esc(v, true)}</a></li>`).join("")}</ul>` : "";
+        return html(res, 200, renderPage({ title: "Jira diff", lead: "Choose a board, saved filter or project, and a time window.", controls: controlsHtml(args, p, views, true), body: viewLinks }));
+      }
+      try {
+        const { report: r, extras } = await report(args);
+        const maxRows = Number(url.searchParams.get("textLines") ?? 60);
+        return html(res, 200, renderHtml(r, { context: 2, maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60, brief: false, extras, controls: controlsHtml(args, p, views, false) }));
+      } catch (err) {
+        const f = failure(err);
+        return html(res, f.status, renderPage({ title: "Jira diff", controls: controlsHtml(args, p, views, true), body: `<p class="error" role="alert">${esc(f.message, true)}</p>` }));
+      }
+    } catch (err) {
+      const f = failure(err);
+      if (!res.headersSent) send(res, f.status, "text/plain; charset=utf-8", `${f.message}\n`);
+    }
+  };
+}
+
+function hostOf(origin: string): string | null {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return null;
+  }
+}
+
+function signInPage(problem?: string): string {
+  return renderPage({
+    title: "Jira diff: sign in",
+    body: [
+      problem ? `<p class="error" role="alert">${esc(problem, true)}</p>` : "",
+      "<p>This page needs the access token. Open the link that <code>jiradiff serve</code> printed when it started (it ends in <code>?token=…</code>). ",
+      "The browser then keeps the token in a cookie for 30 days.</p>",
+    ].join(""),
+  });
+}
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > MAX_BODY) {
+        reject(new UsageError("Request body too large."));
+        req.destroy();
+      } else {
+        chunks.push(c);
+      }
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+export interface Running {
+  url: string;
+  server: Server;
+  close(): Promise<void>;
+}
+
+/** Start listening. Resolves once the server accepts connections. */
+export async function serve(o: ServeOptions): Promise<Running> {
+  const handler = createHandler(o);
+  const listener = (req: IncomingMessage, res: ServerResponse): void => {
+    void handler(req, res);
+  };
+  const server: Server = o.tls ? createHttps({ cert: readFileSync(o.tls.cert), key: readFileSync(o.tls.key) }, listener) : createHttp(listener);
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(o.port, o.host, () => resolve());
+  });
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : o.port;
+  const host = o.host.includes(":") ? `[${o.host}]` : o.host;
+  const url = `${o.tls ? "https" : "http"}://${host}:${port}`;
+  return { url, server, close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
+}

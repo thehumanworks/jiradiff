@@ -6,6 +6,7 @@
 // The tabs and the filter work without JavaScript; a small script adds card-to-issue jumps,
 // the back button, and the open sidebar on wide screens.
 
+import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
 import type { Report } from "../report.ts";
 import type { Seg } from "../textdiff.ts";
@@ -23,6 +24,8 @@ export interface HtmlOptions {
   /** Summary and "needs attention" only. */
   brief: boolean;
   extras?: BoardExtras;
+  /** HTML placed under the page header: the web server's form for choosing board and window. */
+  controls?: string;
 }
 
 /** Escape text for HTML, after removing control characters. */
@@ -206,7 +209,9 @@ export function renderHtml(r: Report, o: HtmlOptions): string {
   body.push(
     `<header class="top wrap"><h1>Jira diff</h1>`,
     `<p class="win"><time datetime="${new Date(r.window.since).toISOString()}">${esc(formatDateTime(r.window.since, tz), true)}</time> → <time datetime="${new Date(r.window.until).toISOString()}">${esc(formatDateTime(r.window.until, tz), true)}</time> <span class="muted">(${formatDuration(r.window.until - r.window.since)}, ${esc(tz, true)})</span></p>`,
-    `<p class="scopes">${esc(scopes, true)}</p></header>`,
+    `<p class="scopes">${esc(scopes, true)}</p>`,
+    o.controls ?? "",
+    `</header>`,
   );
   if (interactive) {
     body.push(
@@ -248,6 +253,10 @@ export function renderHtml(r: Report, o: HtmlOptions): string {
   body.push(`</main>`, `<footer class="wrap muted">Generated ${esc(formatDateTime(r.generatedAt, tz), true)} by jiradiff from ${ext(r.site, esc(r.site.replace(/^https?:\/\//, ""), true))}. Read-only: nothing here changes Jira.</footer>`);
   if (interactive) body.push(`<script>${SCRIPT}</script>`);
 
+  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body);
+}
+
+function htmlDocument(title: string, body: string[]): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -256,7 +265,8 @@ export function renderHtml(r: Report, o: HtmlOptions): string {
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
     `<meta name="color-scheme" content="light dark">`,
     `<meta name="generator" content="jiradiff">`,
-    `<title>Jira diff · ${esc(scopes, true)} · ${esc(formatDateTime(r.window.since, tz), true)}</title>`,
+    `<meta name="referrer" content="no-referrer">`,
+    `<title>${esc(title, true)}</title>`,
     `<style>${CSS}</style>`,
     "</head>",
     `<body>`,
@@ -267,7 +277,19 @@ export function renderHtml(r: Report, o: HtmlOptions): string {
   ].join("\n");
 }
 
-// Theme tokens on :root; dark values for dark-mode devices unless data-theme="light" is set.
+/** A page without a report: the web server's start page, error page or sign-in hint. Same look, no script. */
+export function renderPage(o: { title: string; lead?: string; controls?: string; body?: string }): string {
+  return htmlDocument(o.title, [
+    `<header class="top wrap"><h1>Jira diff</h1>`,
+    o.lead ? `<p class="win">${o.lead}</p>` : "",
+    o.controls ?? "",
+    `</header>`,
+    `<main class="wrap">${o.body ?? ""}</main>`,
+  ]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Style and script dark values for dark-mode devices unless data-theme="light" is set.
 const LIGHT_TOKENS = `--bg:#ffffff;--fg:#1f2328;--muted:#59636e;--line:#d1d9e0;--panel:#f6f8fa;--fill:#eef1f4;
 --del-bg:#ffebe9;--del-em:#ffb8b5;--del-fg:#cf222e;--add-bg:#dafbe1;--add-em:#a6eebb;--add-fg:#1a7f37;
 --chg:#9a6700;--chg-bg:#fff8c5;--attn:#bc4c00;--note-bg:#fff4e0;--note-line:#d4a72c;--accent:#0969da;--join:#0969da;--left:#8250df;`;
@@ -405,6 +427,18 @@ details.index{position:sticky;top:calc(var(--nav-h) + 12px);max-height:calc(100v
 .log time{font-family:ui-monospace,monospace;color:var(--muted);margin-right:6px}
 .log .who{color:var(--muted)}
 footer{font-size:13px;padding-top:24px;padding-bottom:32px}
+details.controls{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin:10px 0 4px}
+details.controls>summary{min-height:44px;display:flex;align-items:center;padding:0 12px;cursor:pointer;font-weight:600}
+.ctl{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr));gap:10px 12px;padding:4px 12px 12px}
+.ctl label{display:grid;gap:4px;font-size:13px;color:var(--muted);min-width:0}
+.ctl input:not([type=checkbox]),.ctl select{width:100%;min-height:44px;padding:8px 10px;font:inherit;font-size:16px;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.ctl label.check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;color:var(--fg);cursor:pointer}
+.ctl .check input{width:22px;height:22px;margin:0;accent-color:var(--accent)}
+.ctl .actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.ctl button{min-height:44px;padding:0 20px;font:inherit;font-size:16px;font-weight:600;color:#fff;background:var(--accent);border:0;border-radius:8px;cursor:pointer}
+.ctl .actions a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px}
+.ctl .hint{font-size:13px;color:var(--muted)}
+.error{border:1px solid var(--del-fg);background:var(--del-bg);border-radius:10px;padding:10px 12px;margin:12px 0}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media print{nav.tabs{display:none}#v-board:checked~main .changes,#v-changes:checked~main .board{display:block}}
 `.trim();
@@ -453,3 +487,16 @@ const SCRIPT = `(() => {
   sync();
   if (wide.addEventListener) wide.addEventListener("change", sync);
 })();`;
+
+const sha256 = (s: string): string => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
+
+/** Content-Security-Policy for pages served by `jiradiff serve`: only this file's own style and script run. */
+export const CSP = [
+  "default-src 'none'",
+  `style-src ${sha256(CSS)}`,
+  `script-src ${sha256(SCRIPT)}`,
+  "img-src 'self' data:",
+  "form-action 'self'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
