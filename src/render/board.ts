@@ -270,7 +270,7 @@ function footerLines(p: Painter, c: BoardColumnView, w: number, allCards: boolea
 }
 
 /** A move with both ends on the board: the ghost where the card was and the card where it is. */
-interface Lane {
+export interface Lane {
   key: string;
   /** Columns of the ghost (before) and of the card (after). */
   from: number;
@@ -280,7 +280,7 @@ interface Lane {
 }
 
 /** The board's moves, most attention first. */
-function lanesOf(b: BoardView): Lane[] {
+export function lanesOf(b: BoardView): Lane[] {
   const ends = new Map<string, { ghost?: [number, Card]; card?: [number, Card] }>();
   b.columns.forEach((col, k) => {
     for (const c of col.cards) {
@@ -298,6 +298,51 @@ function lanesOf(b: BoardView): Lane[] {
 
 const lo = (l: Lane): number => Math.min(l.from, l.to);
 const hi = (l: Lane): number => Math.max(l.from, l.to);
+
+/** A place on an aligned row: a card (one end of a move, or a card filling a free column), or a move's arrow passing through (no card). */
+export interface Slot {
+  card: Card | null;
+  lane: Lane | null;
+}
+
+/** Columns `start` to `end - 1` drawn with their moves aligned. */
+export interface AlignedBand {
+  /** Rows of moves, one slot per column (null: empty). */
+  rows: Array<Array<Slot | null>>;
+  /** Each column's other cards, one under the other below the rows. */
+  stacks: Card[][];
+}
+
+/**
+ * Each move whose two ends are in the band gets a row, shared with the moves that share no
+ * column with it: the red ghost and the green card on one row, the columns between them crossed
+ * by the arrow. A column a row's moves leave free takes its next card there; the cards left over
+ * stack under each column. A move with an end outside the band is two plain cards.
+ */
+export function alignBand(b: BoardView, lanes: Lane[], start: number, end: number): AlignedBand {
+  const here = lanes.filter((l) => lo(l) >= start && hi(l) < end);
+  const packed: Lane[][] = [];
+  for (const l of here) {
+    const row = packed.find((r) => r.every((x) => hi(x) < lo(l) || lo(x) > hi(l)));
+    if (row) row.push(l);
+    else packed.push([l]);
+  }
+  const inLane = new Set(here.flatMap((l) => [l.ghost, l.card]));
+  const stacks = b.columns.slice(start, end).map((c) => c.cards.filter((x) => !inLane.has(x)));
+  const rows = packed.map((row) => {
+    const slots: Array<Slot | null> = stacks.map(() => null);
+    for (const l of row) {
+      for (let k = lo(l); k <= hi(l); k++) slots[k - start] = { card: null, lane: l };
+      slots[l.from - start] = { card: l.ghost, lane: l };
+      slots[l.to - start] = { card: l.card, lane: l };
+    }
+    stacks.forEach((q, k) => {
+      if (!slots[k] && q.length) slots[k] = { card: q.shift()!, lane: null };
+    });
+    return slots;
+  });
+  return { rows, stacks };
+}
 
 /**
  * Columns side by side, as many as fit at a readable width; the rest continue below in further
@@ -338,32 +383,17 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
     const heads = cols.map((c) => headerLines(p, c, colW));
     for (let r = 0; r < heads[0]!.length; r++) emit((k) => heads[k]![r]!);
 
-    // Moves in this band, packed into rows: moves that share no column share a row.
-    const here = lanes.filter((l) => lo(l) >= start && hi(l) < end);
-    const rows: Lane[][] = [];
-    for (const l of here) {
-      const row = rows.find((r) => r.every((x) => hi(x) < lo(l) || lo(x) > hi(l)));
-      if (row) row.push(l);
-      else rows.push([l]);
-    }
-    const inLane = new Set(here.flatMap((l) => [l.ghost, l.card]));
-    const queues = cols.map((c) => c.cards.filter((x) => !inLane.has(x)));
-
-    for (const row of rows) {
+    const band = alignBand(b, lanes, start, end);
+    for (const slots of band.rows) {
       lines.push(" ".repeat(o.width));
       const top = lines.length;
-      const cells: Array<string[] | null> = cols.map(() => null);
-      const lane: Array<Lane | null> = cols.map(() => null);
-      const draw = (k: number, card: Card): void => {
-        cells[k] = cardLines(p, card, colW, isSelected(card));
-        at(k, card, top, cells[k]!.length);
-      };
-      for (const l of row) {
-        for (let k = lo(l); k <= hi(l); k++) lane[k - start] = l;
-        draw(l.from - start, l.ghost);
-        draw(l.to - start, l.card);
-      }
-      for (let k = 0; k < m; k++) if (!lane[k] && queues[k]!.length) draw(k, queues[k]!.shift()!);
+      const lane = slots.map((s) => s?.lane ?? null);
+      const cells = slots.map((s, k) => {
+        if (!s?.card) return null;
+        const cl = cardLines(p, s.card, colW, isSelected(s.card));
+        at(k, s.card, top, cl.length);
+        return cl;
+      });
       const h = Math.max(...cells.map((c) => c?.length ?? 0));
       // The arrow runs along the cards' first line, through any columns between them.
       const tone = (l: Lane): Role => (l.key === o.selected ? "attn" : "before");
@@ -384,7 +414,7 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
     }
 
     // The rest of each column, one card under the other.
-    const stacks = queues.map((q, k) => {
+    const stacks = band.stacks.map((q, k) => {
       const out: string[] = [];
       for (const card of q) {
         out.push(blankCol);

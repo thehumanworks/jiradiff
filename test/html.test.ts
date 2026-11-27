@@ -27,8 +27,18 @@ describe("html report", () => {
     expect(html).toContain('<a href="#card-0-ABC-101">On the board</a>');
     // The card carries the id; the ghost of the same issue only links.
     expect(html.match(/id="card-0-ABC-101"/g)).toHaveLength(1);
-    expect(html).toContain('<a class="card moved" id="card-0-ABC-101" href="#issue-ABC-101" data-move="ABC-101">');
-    expect(html).toContain('<a class="card gone" href="#issue-ABC-101" data-move="ABC-101">');
+    expect(html).toContain('<li class="cell k2 to fwd attn" data-move="ABC-101"><a class="card moved" id="card-0-ABC-101" href="#issue-ABC-101">');
+    expect(html).toContain('<li class="cell k1 from fwd attn" data-move="ABC-101"><a class="card gone" href="#issue-ABC-101">');
+    // As in the terminal: a move's ghost and card are on the same row, columns without a card
+    // there hold an empty place, and a row where nothing needs attention is marked for the filter.
+    expect(html).toContain('<div class="cols n4">');
+    const columns = html.split('<section class="col">').slice(1).map((c) => [...c.matchAll(/<li class="cell k\d ([^"]*)"(?: data-move="([^"]+)")?/g)].map((m) => `${m[1]}${m[2] ? ` ${m[2]}` : ""}`));
+    expect(columns).toEqual([
+      ["attn", "ph", "ph q"],
+      ["to bwd attn ABC-103", "from fwd attn ABC-101", "q"],
+      ["from bwd attn ABC-103", "to fwd attn ABC-101", "ph q"],
+      ["ph", "ph", "ph q"],
+    ]);
     // Both show the move, red (before) to green (after); the moved card keeps what else changed.
     const move = '<span class="mv"><span class="from">In Progress</span><span class="arr" aria-hidden="true">→</span><span class="vh"> to </span><span class="to">Review</span></span>';
     expect(html.match(new RegExp(move, "g"))).toHaveLength(2);

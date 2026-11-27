@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { argsFromQuery, controlsHtml, serve, type Backend, type Running } from "../src/server.ts";
+import { argsFromQuery, controlsHtml, queryFromArgs, serve, type Backend, type Running } from "../src/server.ts";
 import { UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleReport } from "./sample.ts";
 
@@ -134,6 +134,13 @@ describe("query and form", () => {
     expect(a).toMatchObject({ board: ["API2", "42", "Team"], jql: ["project = A, B"], "ignore-bots": true, log: true, since: "7d" });
     expect(a["all-cards"]).toBeUndefined();
     expect(a.until).toBeUndefined();
+  });
+
+  test("the link jiradiff serve prints asks for the scope and window it was started with", () => {
+    const args = { board: ["Team Board", "42"], jql: ["project = A, B"], since: "monday", "ignore-bots": true, log: true };
+    expect(queryFromArgs(args).toString()).toBe("board=Team+Board%2C42&jql=project+%3D+A%2C+B&since=monday&ignoreBots=1&mode=log");
+    expect(argsFromQuery(queryFromArgs(args))).toMatchObject(args);
+    expect(queryFromArgs({}).toString()).toBe("");
   });
 
   test("form values are escaped", () => {

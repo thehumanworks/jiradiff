@@ -4,7 +4,7 @@
 
 Jira shows the current state. A manager needs the *change*: which issues moved, slipped, got new owners, or were reopened since yesterday. `jiradiff` replays each issue's change history (the changelog) and reduces it to the net change per field between the two points. It then marks the changes that need attention.
 
-It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots. `jiradiff mcp` offers the same as tools to any MCP client, and `jiradiff serve` runs it as a small web app for phones and desktops.
+It is also a stable input for coding agents: `--format json` gives the transitions as data, so an agent does not need to keep its own Jira snapshots. `jiradiff mcp` offers the same as tools to any MCP client, and `jiradiff serve` shows it as a web view in the browser, on phones and desktops.
 
 In a terminal, each issue reads like a file in a code diff, and each changed field like a hunk. The left side is the value at the start of the window (before), and the right side the value at the end (after). Removed values are red, new values green, and the words that changed inside a value are highlighted. A "needs attention" note sits next to the change that raised it.
 
@@ -20,7 +20,7 @@ The board view draws the same change on the board itself: its columns and cards,
 
 On a phone, tablet or desktop browser, `--format html` writes the same two views as one self-contained page that fits any screen from 360 px wide (here at 360 px: the changes, and the board):
 
-![The HTML report on a 360 px phone: summary, needs-attention list and tabs on the left; the board stacked one column per row on the right](docs/mobile.png)
+![The HTML report on a 360 px phone: tabs, summary counts and needs-attention list on the left; the board stacked one column per row on the right](docs/mobile.png)
 
 In a pipe, or with `--display compact`, the output is one line per change:
 
@@ -87,7 +87,7 @@ jiradiff -b 42 -d split --color always | less -R           # side by side, in a 
 jiradiff -b 42 --log                                       # every change, in time order
 jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format html > today.html                  # one page for phone, tablet or desktop
-jiradiff serve                                             # web app, JSON API and MCP over HTTP
+jiradiff serve -b 42 --since monday                        # web view: open the link it prints
 jiradiff mcp                                               # MCP server on stdio, for AI agents
 jiradiff -b 42 --format json                               # for agents and scripts
 ```
@@ -181,14 +181,15 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
-- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both.
+- **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
+- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
   |---|---|
   | Under 720 px (phones) | Before above after. Board columns stacked, one per row. The issue list folds into a tap-to-open list. |
-  | 720–1099 px (tablets) | Before and after side by side. As many board columns side by side as fit (two at 768 px). |
+  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 812 px wide); otherwise as many columns side by side as fit (two at 768 px). |
   | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
 
 - Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
@@ -285,16 +286,21 @@ The rules only look at the fields you selected.
 - Top-level `exclude` applies to every run.
 - `display` (top level or in a view) and `theme` (top level) set defaults for `--display` and `--theme`.
 
-## Web app and API: `jiradiff serve`
+## Web view and API: `jiradiff serve`
 
-`jiradiff serve` runs the HTML report as a web app: a form to choose the board (or filter, project, JQL) and the time window, and the report below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
+`jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
 
-```sh
-doppler run --project tools --config atlassian -- jiradiff serve
-# jiradiff 0.3.0 serving Jira (read-only) at http://127.0.0.1:8787
-# Open once in each browser (the token is then kept in a cookie):
-#   http://127.0.0.1:8787/?token=<access token>
-```
+1. Start it. A scope and window (`-b 42 --since monday`) fill in the link it prints; without them, the page asks for them:
+
+   ```sh
+   doppler run --project tools --config atlassian -- jiradiff serve -b 42 --since monday
+   # jiradiff 0.3.0: web view of Jira (read-only) at http://127.0.0.1:8787. Ctrl-C stops it.
+   # Open this link in your browser (once per browser; it then keeps the token in a cookie):
+   #   http://127.0.0.1:8787/?board=42&since=monday&token=<access token>
+   ```
+
+2. Open the printed link. Change the board and the window in the form at the top of the page.
+3. `Ctrl-C` stops it. Typing `jiradiff web` (or `browser`, `server`) points you to `jiradiff serve`.
 
 - **Access token.** Every request needs it, except `/healthz`. Open the printed link once per browser; the server stores the token in an HttpOnly cookie for 30 days and removes it from the address. Scripts and agents send `Authorization: Bearer <token>`. Without `--token` or `JIRADIFF_TOKEN`, a new random token is made at every start; set `JIRADIFF_TOKEN` (16+ characters) to keep links and bookmarks working.
 - **From a phone.** The default address, 127.0.0.1, is reachable from this computer only. To reach it from a phone on the same network or VPN, run `jiradiff serve --host 0.0.0.0` and open `http://<this computer's address>:8787/?token=…` on the phone. Off a trusted network, use HTTPS: `--tls-cert cert.pem --tls-key key.pem`, a reverse proxy, or a VPN such as Tailscale.
@@ -427,7 +433,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 |---|---|
 | `src/cli.ts` | Options, commands, wiring |
 | `src/service.ts` | Shared by the CLI, the server and MCP: options to a report, and the lookups |
-| `src/server.ts` | `jiradiff serve`: web app, JSON API, MCP over HTTP, access token |
+| `src/server.ts` | `jiradiff serve`: web view, JSON API, MCP over HTTP, access token |
 | `src/mcp.ts` | MCP tools and the JSON-RPC handler; the stdio transport |
 | `src/errors.ts`, `src/version.ts` | The usage error type; the version |
 | `src/tui.ts` | The interactive viewer (`jiradiff ui`) |

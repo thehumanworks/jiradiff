@@ -26,7 +26,8 @@ import { renderBoards } from "./render/board.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
-import { newToken, serve } from "./server.ts";
+import { newToken, queryFromArgs, serve } from "./server.ts";
+import { didYouMean, suggest } from "./suggest.ts";
 
 export { VERSION };
 
@@ -35,11 +36,13 @@ const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in ti
 
 Usage
   jiradiff [diff] [scope] [window] [fields] [output]
-  jiradiff ui [scope] [window] [fields]   Interactive viewer: issue list and
-                                          side-by-side diff; v switches to the
-                                          board view (press ? for keys)
-  jiradiff serve [server options]         Web app for phones and desktops, JSON
-                                          API, and MCP over HTTP (see below)
+  jiradiff ui [scope] [window] [fields]   Interactive viewer in the terminal:
+                                          issue list and side-by-side diff; v
+                                          shows the board (? lists the keys)
+  jiradiff serve [scope] [window]         Web view in your browser: the diff
+                                          and the board, on phones and
+                                          desktops. Prints the link to open
+                                          (see "Web view" below)
   jiradiff mcp                            MCP server on stdio, for AI agents
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
@@ -109,7 +112,16 @@ Output
   -v, --verbose             Log API requests to stderr
   -h, --help, --version
 
-Server (jiradiff serve)
+Web view (jiradiff serve)
+  1. Start it, with your Jira credentials (see Credentials):
+       doppler run --project tools --config atlassian -- jiradiff serve -b 42
+  2. Open the link it prints: http://127.0.0.1:8787/?board=42&token=...
+     A scope and window given to serve fill in the link; without them, the
+     page asks for a board (or filter, project, JQL) and a time window.
+  3. Change the board and the window in the form at the top of the page.
+  It runs until Ctrl-C. The browser keeps the token for 30 days, but a new
+  token is made at every start unless JIRADIFF_TOKEN is set. The same server
+  has a JSON API (/api/diff) and MCP over HTTP (/mcp).
       --host <addr>         Address to listen on (default 127.0.0.1; use
                             0.0.0.0 to reach it from a phone on your network)
       --port <n>            Port (default 8787)
@@ -131,6 +143,7 @@ Examples
   jiradiff ui -b 42 --since monday
   jiradiff -b 42 --display board
   jiradiff -b 42 --format html > today.html
+  jiradiff serve -b 42 --since monday
   jiradiff -b 42 --display split --color always | less -R
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
@@ -255,8 +268,10 @@ async function runServe(args: Args, config: FileConfig, configPath: string | nul
     log: args.verbose ? log : (s) => (s.startsWith("serve:") ? log(s) : undefined),
   });
   const exposed = !["127.0.0.1", "localhost", "::1"].includes(host);
-  log(`jiradiff ${VERSION} serving Jira (read-only) at ${running.url}`);
-  log(`Open once in each browser (the token is then kept in a cookie):\n  ${running.url}/?token=${token}`);
+  const query = queryFromArgs(args).toString();
+  log(`jiradiff ${VERSION}: web view of Jira (read-only) at ${running.url}. Ctrl-C stops it.`);
+  log(`Open this link in your browser (once per browser; it then keeps the token in a cookie):\n  ${running.url}/?${query ? `${query}&` : ""}token=${token}`);
+  if (!query) log("The page asks for a board (or filter, project, JQL) and a time window. To open one directly, start with them: jiradiff serve -b <board> --since monday");
   if (exposed) log(`From a phone on the same network, use this computer's address instead of ${host}.`);
   if (exposed && !args["tls-cert"]) log("Note: plain HTTP. Off a trusted network, put it behind HTTPS (--tls-cert/--tls-key, a reverse proxy or a VPN).");
   log(`MCP over HTTP: POST ${running.url}/mcp with "Authorization: Bearer <token>"`);
@@ -286,6 +301,17 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
+
+const COMMANDS = ["diff", "ui", "serve", "mcp", ...LOOKUP_COMMANDS];
+/** Words people try for the web view and for the terminal viewer. */
+const COMMAND_WORDS: Record<string, string> = { web: "serve", webview: "serve", browser: "serve", server: "serve", html: "serve", http: "serve", app: "serve", www: "serve", site: "serve", tui: "ui", viewer: "ui", interactive: "ui", terminal: "ui" };
+
+function commandHint(command: string): string {
+  const word = COMMAND_WORDS[command.toLowerCase().replace(/[^a-z]/g, "")];
+  if (word === "serve") return " For the web view in your browser, run: jiradiff serve (see Web view in jiradiff --help).";
+  if (word === "ui") return " For the interactive viewer in the terminal, run: jiradiff ui.";
+  return didYouMean(suggest(command, COMMANDS, (c) => [c], 3));
+}
 
 export async function main(argv: string[]): Promise<number> {
   const out = (s: string): void => {
@@ -332,7 +358,7 @@ export async function main(argv: string[]): Promise<number> {
         : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
       out(renderListing(listing, listFormat()));
     } else {
-      throw new UsageError(`Unknown command "${command}". Commands: diff, ui, serve, mcp, ${LOOKUP_COMMANDS.join(", ")}. See jiradiff --help.`);
+      throw new UsageError(`Unknown command "${command}".${commandHint(command)} Commands: ${COMMANDS.join(", ")}. See jiradiff --help.`);
     }
     return 0;
   } catch (err) {

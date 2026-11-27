@@ -133,6 +133,9 @@ describe("cli usage errors", () => {
       expect(await main(["users"])).toBe(2);
       expect(await main(["nonsense"])).toBe(2);
       expect(String(err.mock.calls.at(-2)![0])).toContain("Unknown command");
+      // The words people try for the web view point to it.
+      expect(await main(["web"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain("For the web view in your browser, run: jiradiff serve");
     } finally {
       err.mockRestore();
     }

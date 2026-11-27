@@ -1,4 +1,4 @@
-// `jiradiff serve`: a small web app for phones and desktops (the HTML report with a form to
+// `jiradiff serve`: the web view for phones and desktops (the HTML report with a form to
 // choose board and window), a JSON API, and the MCP server over HTTP. Read-only: it only reads
 // Jira. Every request except /healthz needs the access token; the Jira credentials stay on the
 // server.
@@ -89,6 +89,38 @@ export function argsFromQuery(q: URLSearchParams): DiffArgs {
     log: q.get("mode") === "log" ? true : undefined,
     "max-issues": one("maxIssues"),
   };
+}
+
+/** The query that `argsFromQuery` reads back as the same options: for the link `jiradiff serve` prints. */
+export function queryFromArgs(a: DiffArgs): URLSearchParams {
+  const q = new URLSearchParams();
+  const list = (k: string, v: string[] | undefined): void => {
+    if (v?.length) q.set(k, v.join(","));
+  };
+  const one = (k: string, v: string | undefined): void => {
+    if (v) q.set(k, v);
+  };
+  const on = (k: string, v: boolean | undefined): void => {
+    if (v) q.set(k, "1");
+  };
+  list("board", a.board);
+  list("filter", a.filter);
+  list("project", a.project);
+  for (const j of a.jql ?? []) q.append("jql", j);
+  one("where", a.where);
+  one("view", a.view);
+  one("since", a.since ?? a.from);
+  one("until", a.until ?? a.to);
+  one("tz", a.tz);
+  list("fields", a.fields);
+  list("exclude", a.exclude);
+  on("ignoreBots", a["ignore-bots"]);
+  on("allCards", a["all-cards"]);
+  on("showReverted", a["show-reverted"]);
+  on("allFields", a["all-fields"]);
+  if (a.log) q.set("mode", "log");
+  one("maxIssues", a["max-issues"]);
+  return q;
 }
 
 function hasScope(a: DiffArgs): boolean {
