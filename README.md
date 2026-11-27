@@ -291,7 +291,7 @@ The rules only look at the fields you selected.
 
 ```sh
 doppler run --project tools --config atlassian -- jiradiff serve
-# jiradiff 0.2.0 serving Jira (read-only) at http://127.0.0.1:8787
+# jiradiff 0.3.0 serving Jira (read-only) at http://127.0.0.1:8787
 # Open once in each browser (the token is then kept in a cookie):
 #   http://127.0.0.1:8787/?token=<access token>
 ```

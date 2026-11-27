@@ -1,6 +1,6 @@
 {
   "name": "jiradiff",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Show what changed in Jira between two points in time, across boards, projects and JQL scopes.",
   "type": "module",
   "license": "UNLICENSED",
