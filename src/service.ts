@@ -152,14 +152,21 @@ export const DEFAULT_STALLED_DAYS = 5;
  */
 export const HISTORY_IN_DIFF = false;
 
-/** `--history`: a duration such as 12w or 84d, or 0 for off. */
+const HISTORY_MIN_MS = 3_600_000;
+const HISTORY_MAX_MS = 10 * 365 * 86_400_000;
+
+/** `--history`: a duration such as 12w or 84d, from 1 hour to 10 years, or 0 for off. */
 export function historyMs(v: string | undefined): number {
   if (v === undefined) return DEFAULT_HISTORY_MS;
+  let ms: number;
   try {
-    return parseDuration(v);
+    ms = parseDuration(v);
   } catch (err) {
     throw new UsageError(`--history: ${(err as Error).message}`);
   }
+  if (ms !== 0 && !(Number.isFinite(ms) && ms >= HISTORY_MIN_MS && ms <= HISTORY_MAX_MS))
+    throw new UsageError(`--history needs a duration from 1h to 10 years (520w), or 0 for off; got "${v}".`);
+  return ms;
 }
 
 /**
@@ -356,6 +363,7 @@ export async function load(
         historyMax: settings.historyMax,
         cache: opts.historyCache,
         untilIsNow,
+        accountId: me.accountId,
       },
       collected.issues,
     );

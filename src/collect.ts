@@ -3,7 +3,7 @@
 import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
 import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
 import { andJql, jqlValue, quoteJql } from "./scope.ts";
-import { formatJqlDate } from "./time.ts";
+import { formatDuration, formatJqlDate } from "./time.ts";
 import type { ChangeHistory, IssueComment, IssueRecord, Scope, StatusCategory } from "./types.ts";
 
 export const SEARCH_FIELDS = [...new Set(["summary", "created", "comment", ...STATE_SEARCH_FIELDS])];
@@ -140,7 +140,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
 // The history read: the cards behind the flow baselines (the usual time per column and so on).
 
 /** What the history read asks for: no comments, since the baselines need changelogs only, but the due date. */
-export const HISTORY_FIELDS = [...new Set(["summary", "created", "duedate", ...STATE_SEARCH_FIELDS])];
+export const HISTORY_FIELDS = [...new Set(["summary", "created", "updated", "duedate", ...STATE_SEARCH_FIELDS])];
 export const DEFAULT_HISTORY_MS = 12 * 7 * 86_400_000;
 export const DEFAULT_HISTORY_MAX = 3000;
 
@@ -148,8 +148,8 @@ export const DEFAULT_HISTORY_MAX = 3000;
  * The history read's JQL: cards in the scope whose status changed after `until − historyMs`, the
  * cards in progress now and the open cards with a due date. It uses `scope.jql`, not the board's
  * JQL, since a kanban board's sub-filter hides old done cards. Newest update first, so a cap keeps
- * the newest changes. `updatedSince` narrows it to the cards updated since then (serve's refresh);
- * one minute of margin, since JQL dates have minute precision.
+ * the newest changes. `updatedSince` narrows it to the cards updated since then (serve's refresh),
+ * with ten minutes of margin: JQL dates have minute precision, and Jira's search index can lag.
  */
 export function historyJql(
   scope: Scope,
@@ -163,7 +163,7 @@ export function historyJql(
   const updated =
     updatedSince === undefined
       ? undefined
-      : `updated >= ${quoteJql(formatJqlDate(updatedSince - 60_000, jiraTimeZone))}`;
+      : `updated >= ${quoteJql(formatJqlDate(updatedSince - 10 * 60_000, jiraTimeZone))}`;
   return `${andJql(scope.jql, which, updated)} ORDER BY updated DESC`;
 }
 
@@ -178,7 +178,7 @@ export interface ScopeHistory {
    * the window read. Shared with serve's cache: read them, never change them.
    */
   issues: IssueRecord[];
-  /** The cap (--history-max) cut the read: only the cards updated most recently are in. */
+  /** The cap (--history-max) cut the read: only the cards updated most recently are in. Newest update first. */
   truncated: boolean;
   /** Cards Jira returned for this read; 0 when the history came from serve's cache unchanged. */
   issuesRead: number;
@@ -198,12 +198,16 @@ export interface HistoryOptions {
   /** serve's memory cache. Used only when the window ends now. */
   cache?: HistoryCache;
   untilIsNow?: boolean;
+  /** The API user, for the cache key: two users may see different cards. */
+  accountId?: string;
 }
 
 interface HistoryEntry {
   /** When the read that made this entry started. The next refresh reads the cards updated since. */
   readAt: number;
   issues: Map<string, IssueRecord>;
+  /** Jira's `updated` per card id: the order of the read, and of the cap after a refresh. */
+  updated: Map<string, number>;
   truncated: boolean;
 }
 
@@ -264,8 +268,6 @@ export class HistoryCache {
   }
 }
 
-const lastActivity = (i: IssueRecord): number => i.histories.reduce((m, h) => Math.max(m, h.at), i.created);
-
 /**
  * The history read, per scope (see `historyJql`). Cards in `known` (the window read's, which have
  * full changelogs) are not read again; a card in two scopes is read once. Changelogs come through
@@ -280,8 +282,16 @@ export async function collectHistory(
 ): Promise<{ histories: ScopeHistory[]; warnings: string[] }> {
   const warnings: string[] = [];
   const histories: ScopeHistory[] = [];
-  const reuse = new Map(known.map((i) => [i.id, i]));
-  const days = Math.round(opts.historyMs / 86_400_000);
+  const window = new Map(known.map((i) => [i.id, i]));
+  // Changelogs already read in this run: the window's, then each scope's. A card is read once.
+  const logsRead = new Map(known.map((i) => [i.id, i.histories]));
+  /** The history copy of a card: only this scope's id, whichever read it came from. */
+  const forScope = (base: IssueRecord, scopeId: string, dueDate: string | null | undefined): IssueRecord => ({
+    ...base,
+    inScopeIds: [scopeId],
+    leftScopeCandidateIds: [],
+    dueDate: dueDate ?? null,
+  });
 
   for (const scope of scopes) {
     const startRequests = client.requests;
@@ -294,7 +304,7 @@ export async function collectHistory(
       );
       issuesRead += res.issues.length;
       const raws = res.issues.filter((raw) => parseJiraDate(raw.fields.created) <= opts.until);
-      const need = raws.filter((raw) => !reuse.has(raw.id)).map((raw) => raw.id);
+      const need = raws.filter((raw) => !logsRead.has(raw.id)).map((raw) => raw.id);
       const before = client.requests;
       const logs = need.length ? await client.changelogs(need) : new Map<string, ChangeHistory[]>();
       if (need.length && client.changelogFallback) {
@@ -302,37 +312,45 @@ export async function collectHistory(
           `${scope.label}: Jira did not allow the bulk changelog read, so the history read asked for each card's changelog separately: ${client.requests - before} requests for ${need.length} cards. Use a shorter --history or a lower --history-max to make it faster, or --history 0 to skip it.`,
         );
       }
+      for (const [id, h] of logs) logsRead.set(id, h);
       const issues = new Map(prev?.issues ?? []);
+      const updated = new Map(prev?.updated ?? []);
       for (const raw of raws) {
         const dueDate = typeof raw.fields.duedate === "string" ? raw.fields.duedate : null;
-        const k = reuse.get(raw.id);
-        const rec: IssueRecord = k
-          ? { ...k, dueDate, inScopeIds: [...new Set([...k.inScopeIds, scope.id])] }
-          : {
-              ...toRecord(client, raw, logs.get(raw.id) ?? [], []),
-              inScopeIds: [scope.id],
-              leftScopeCandidateIds: [],
-              dueDate,
-            };
-        reuse.set(raw.id, rec);
-        issues.set(raw.id, rec);
+        const w = window.get(raw.id);
+        const base = w ?? {
+          ...toRecord(client, raw, logsRead.get(raw.id) ?? [], []),
+          inScopeIds: [],
+          leftScopeCandidateIds: [],
+        };
+        issues.set(raw.id, forScope(base, scope.id, dueDate));
+        updated.set(raw.id, raw.fields.updated ? parseJiraDate(raw.fields.updated) : 0);
       }
-      let truncated = res.truncated || Boolean(prev?.truncated);
-      if (issues.size > opts.historyMax) {
-        // A refresh added cards: keep the ones with the newest changes.
-        const keep = [...issues.values()].sort((a, b) => lastActivity(b) - lastActivity(a)).slice(0, opts.historyMax);
-        issues.clear();
-        for (const i of keep) issues.set(i.id, i);
-        truncated = true;
-      }
-      return { readAt: at, issues, truncated };
+      // Newest update first, as Jira sorted the read; after a refresh the cap cuts by the same measure.
+      const order = [...issues.keys()].sort((a, b) => (updated.get(b) ?? 0) - (updated.get(a) ?? 0));
+      const truncated = res.truncated || Boolean(prev?.truncated) || order.length > opts.historyMax;
+      const keep = order.slice(0, opts.historyMax);
+      return {
+        readAt: at,
+        issues: new Map(keep.map((id) => [id, issues.get(id)!])),
+        updated: new Map(keep.map((id) => [id, updated.get(id) ?? 0])),
+        truncated,
+      };
     };
 
     try {
       let entry: HistoryEntry;
       let cached: ScopeHistory["cached"];
       if (opts.cache && opts.untilIsNow) {
-        const key = JSON.stringify([scope.id, scope.jql, opts.historyMs, opts.historyMax, opts.jiraTimeZone]);
+        const key = JSON.stringify([
+          client.baseUrl,
+          opts.accountId ?? "",
+          scope.id,
+          scope.jql,
+          opts.historyMs,
+          opts.historyMax,
+          opts.jiraTimeZone,
+        ]);
         const used = await opts.cache.use(key, read);
         entry = used.entry;
         cached = used.state === "read" ? undefined : used.state;
@@ -341,14 +359,14 @@ export async function collectHistory(
       }
       if (entry.truncated) {
         warnings.push(
-          `${scope.label}: more than ${opts.historyMax} cards changed status in the last ${days} days or are open; the history uses the ${opts.historyMax} updated most recently. Use --history-max to raise the limit, or a shorter --history.`,
+          `${scope.label}: more than ${opts.historyMax} cards changed status in the last ${formatDuration(opts.historyMs)} or are open; the history uses the ${opts.historyMax} updated most recently. Use --history-max to raise the limit, or a shorter --history.`,
         );
       }
       // The window read's cards are newer than a cached copy: use them in its place.
       const issues = [...entry.issues.values()].map((i) => {
-        const w = reuse.get(i.id);
-        return w && w !== i && w.histories.length >= i.histories.length
-          ? { ...w, dueDate: i.dueDate, inScopeIds: [...new Set([...w.inScopeIds, scope.id])] }
+        const w = window.get(i.id);
+        return w && w.histories !== i.histories && w.histories.length >= i.histories.length
+          ? forScope(w, scope.id, i.dueDate)
           : i;
       });
       histories.push({

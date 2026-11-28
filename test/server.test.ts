@@ -109,6 +109,10 @@ describe("access", () => {
       });
       expect(bad.status).toBe(400);
       expect((await bad.json()).error).toContain("at least 1");
+      const huge = await fetch(`${own.url}/api/diff?board=42&history=99999999w`, {
+        headers: { Authorization: `Bearer ${odd}` },
+      });
+      expect(huge.status).toBe(400);
       const lastVisit = await fetch(`${own.url}/api/diff?board=42&since=last-visit`, {
         headers: { Authorization: `Bearer ${odd}` },
       });

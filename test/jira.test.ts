@@ -213,6 +213,7 @@ describe("history read", () => {
       summary: "s",
       status: { id: "4", name: "Done", statusCategory: { key: "done" } },
       created: "2026-01-01T00:00:00.000+0000",
+      updated: `2026-11-2${id.slice(-1)}T00:00:00.000+0000`,
       ...extra,
     },
   });
@@ -245,7 +246,12 @@ describe("history read", () => {
   test("reads scope.jql (not the board's sub-filter) without comments, reuses the window's cards, and caps with a warning", async () => {
     const { client, calls } = jira(() => ["6", "7", "8"]);
     const kanban = { ...BOARD, subQuery: "fixVersion is EMPTY" };
-    const window = issue({ id: "6", key: "ABC-6", histories: [hist(T0 - 2 * H, [statusItem("1", "2")])] });
+    const window = issue({
+      id: "6",
+      key: "ABC-6",
+      inScopeIds: ["board:9"],
+      histories: [hist(T0 - 2 * H, [statusItem("1", "2")])],
+    });
     const res = await collectHistory(client, [kanban], opts, [window]);
     const search = calls.find((c) => c.path === "/rest/api/3/search/jql")!.body;
     expect(search.jql).toBe(
@@ -259,6 +265,7 @@ describe("history read", () => {
     const h = res.histories[0]!;
     expect(h).toMatchObject({ scopeId: BOARD.id, since: T0 - opts.historyMs, until: T0, truncated: false });
     expect(h.issues.find((i) => i.id === "6")!.histories).toBe(window.histories);
+    expect(h.issues.every((i) => i.inScopeIds.join() === BOARD.id)).toBe(true); // fetched and reused alike
     expect(h.issues.find((i) => i.id === "7")).toMatchObject({ dueDate: "2026-12-01", comments: [] });
     expect([h.issuesRead, h.requests]).toEqual([3, 2]); // one search page, one changelog page
     expect(res.warnings).toEqual([]);
@@ -294,9 +301,9 @@ describe("history read", () => {
     now += 2 * H; // 7 h after the read: refresh
     ids = ["3"];
     const refreshed = await run();
-    expect(searches()[1]).toContain('AND (updated >= "2026/11/25 11:59")');
+    expect(searches()[1]).toContain('AND (updated >= "2026/11/25 11:50")');
     expect(refreshed.histories[0]!.cached).toBe("refreshed");
-    expect(refreshed.histories[0]!.issues.map((i) => i.id).sort()).toEqual(["1", "2", "3"]);
+    expect(refreshed.histories[0]!.issues.map((i) => i.id)).toEqual(["3", "2", "1"]); // newest update first
 
     // A clock that went back makes the entry stale: a full read.
     now -= 3 * H;
@@ -332,6 +339,7 @@ describe("history read", () => {
     expect(history()).toBe(1);
     expect(on.history![0]!.until - on.history![0]!.since).toBe(14 * 24 * H);
     await expect(run({ history: "soon" }, true)).rejects.toThrow("--history");
+    for (const bad of ["99999999w", "30m"]) await expect(run({ history: bad }, true)).rejects.toThrow("1h to 10 years");
   });
 });
 
