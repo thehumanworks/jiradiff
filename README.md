@@ -157,7 +157,7 @@ Names also forgive small differences:
 
 #### The interactive viewer
 
-`jiradiff ui [scope] [window] [fields]` takes the same options as a diff, except `--log` and `--format`. Long text fields show up to 400 lines here (`--text-lines`). It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
+`jiradiff ui [scope] [window] [fields]` takes the same options as a diff, except `--log` (refused) and `--format`, `--brief` and `--width` (ignored). Long text fields show up to 400 lines here (`--text-lines`). It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
 
 | Keys | Action |
 |---|---|
@@ -184,14 +184,14 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
 - **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
-- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
+- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. On any screen, a board is drawn this way with two columns from 400 px wide, three columns from 598 px wide, four columns from 828 px wide, and five columns from 1026 px wide. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows: one column per row, two side by side from 524 px, three from 808 px. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
   |---|---|
-  | Under 720 px (phones) | Before above after. Board columns stacked, one per row (two side by side from 524 px). The issue list folds into a tap-to-open list. |
-  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 828 px wide); otherwise as many columns side by side as fit (two at 768 px). |
+  | Under 720 px (phones) | Before above after. The issue list folds into a tap-to-open list. |
+  | 720–1099 px (tablets) | Before and after side by side. |
   | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
 
 - Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
@@ -222,7 +222,7 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 | `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
 | `--view <name>` | A saved view from the config file (see below). |
 
-Repeat an option or separate values with commas. `--jql` is never split at commas: repeat it for several scopes. `--where` takes one clause. The output has one section per scope. An issue that matches more than one scope shows in the first one only.
+Repeat an option or separate values with commas. `--jql` is never split at commas: repeat it for several scopes. `--where` takes one value (a repeated `--where` replaces the earlier one). The output has one section per scope. An issue that matches more than one scope shows in the first one only.
 
 **Issues that joined or left a scope.** A scope's JQL is evaluated now by Jira. For example, a board filter `fixVersion = "Release 4.2"` stops matching an issue when someone moves the issue to another version. `jiradiff` therefore also searches the scope's projects for changed issues that do *not* match now. It then decides membership at the start and at the end of the window:
 
@@ -245,7 +245,7 @@ All fields that Jira keeps in its change history are available. Select them with
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
-With a scope and window, `jiradiff fields` lists every field that changed there, with its id, group, change and issue counts, and whether the current selection shows it. Without a scope, it lists every Jira field and marks those hidden by default. Use it to build your `--fields` and `--exclude` lists.
+With a scope, `jiradiff fields` lists every field that changed there in the window (by default the last 24 hours), with its id, group, change and issue counts, and whether the current selection shows it. Without a scope, it lists every Jira field and marks those hidden by default. Use it to build your `--fields` and `--exclude` lists.
 
 **Net change, not a log.** For each field, the output shows the value at the start and at the end of the window. When a value changed more than once, the path shows each step (`To Do → In Progress → Review`). A field that changed and then went back to its start value is hidden (`--show-reverted` shows it). Multi-value fields (links, versions, components, attachments, labels, sprints) show `+ added` and `− removed`. Long text fields (description, text areas) show the changed lines. `--log` lists every single change in time order instead.
 
@@ -287,7 +287,7 @@ The rules only look at the fields you selected.
 
 - `jiradiff` with no scope uses `defaultView`.
 - `jiradiff --view weekly` uses that view.
-- Options on the command line override the view. A scope on the command line replaces the view's scope; `exclude` lists add up (top level, view and `--exclude`).
+- Options on the command line override the view. A scope on the command line replaces the view's boards, filters, projects and JQL, but the view's `where` is kept unless `--where` is given. `exclude` lists add up (top level, view and `--exclude`).
 - Top-level `exclude` applies to every run.
 
 | Key | Where | Same as |
@@ -319,8 +319,7 @@ The rules only look at the fields you selected.
 - **Access token.** Every request needs it, except `/healthz`. Open the printed link once per browser; the server stores the token in an HttpOnly cookie for 30 days and removes it from the address. Scripts and agents send `Authorization: Bearer <token>`. Without `--token` or `JIRADIFF_TOKEN`, a new random token is made at every start; set `JIRADIFF_TOKEN` (16+ characters) to keep links and bookmarks working.
 - **From a phone.** The default address, 127.0.0.1, is reachable from this computer only. To reach it from a phone on the same network or VPN, run `jiradiff serve --host 0.0.0.0` and open `http://<this computer's address>:8787/?token=…` on the phone. Off a trusted network, use HTTPS: `--tls-cert cert.pem --tls-key key.pem`, a reverse proxy, or a VPN such as Tailscale.
 - **Links to share.** The form sends GET parameters, so a report's address can be bookmarked or shared with someone who has the token: `/?board=API2&since=monday&ignoreBots=1`.
-- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`; `0` turns it off), and at most two reports are computed at a time. The names the form suggests (boards, filters, projects) are read again every 10 minutes.
-- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `X-Frame-Options: DENY`, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie), only POST, bodies up to 1 MB, and refuses requests from other web origins.
+- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`; `0` turns it off), and at most two reports are computed at a time.- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `X-Frame-Options: DENY`, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie), only POST, bodies up to 1 MB, and refuses requests from other web origins.
 
 | Address | Returns |
 |---|---|
@@ -330,7 +329,7 @@ The rules only look at the fields you selected.
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only, default 60). The switches also take `true`, `on` or `yes`. `allCards` changes only the HTML page.
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
 ## MCP server for AI agents: `jiradiff mcp`
 
