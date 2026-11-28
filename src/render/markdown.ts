@@ -1,10 +1,10 @@
 // Markdown output, for notes, chat messages and agents that read Markdown.
 
 import type { IssueDiff } from "../diff.ts";
-import type { Report } from "../report.ts";
+import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
-import { summaryLine } from "./text.ts";
+import { scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
   brief: boolean;
@@ -24,6 +24,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).map((x) => esc(String(x)));
   const out = [`### [${d.key}](${d.url}) ${esc(d.summary)}`, `_${facts.join(" · ")}_${tags.length ? ` — ${tags.join(", ")}` : ""}`, ""];
   const tz = r.window.timezone;
+  const stalled = d.attention.find((a) => a.code === "stalled");
+  if (stalled) out.push(`- **Stalled:** ${esc(stalled.message)}`);
   for (const c of d.changes) {
     const col = describeColumn(c);
     out.push(`- **${esc(c.field)}:** ${esc(describeChange(c, 80))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`);
@@ -41,7 +43,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   return out;
 }
 
-export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
+export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
+  const r = trimStalled(report);
   const tz = r.window.timezone;
   const out = [
     `# Jira diff: ${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)}`,
@@ -58,6 +61,7 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
     for (const a of r.attention) {
       out.push(`- **[${a.issueKey}](${a.url})** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`);
     }
+    for (const l of stalledMoreLines(r)) out.push(`- _${esc(l)}_`);
     out.push("");
   }
   if (opts.brief) return out.join("\n").trimEnd() + "\n";
@@ -84,12 +88,7 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
 
   for (const s of r.summary.byScope) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
-    const extra = [
-      s.newIssues ? `${s.newIssues} new` : "",
-      s.movedToDone ? `${s.movedToDone} done` : "",
-      s.joinedScope ? `${s.joinedScope} joined` : "",
-      s.leftScope ? `${s.leftScope} left` : "",
-    ].filter(Boolean);
+    const extra = scopeExtras(s);
     out.push(`## ${esc(s.title)} — ${s.issues} changed${extra.length ? `, ${extra.join(", ")}` : ""}`, "");
     if (!own.length) out.push("_No changes in this window._", "");
     for (const d of own) out.push(...issueSection(d, r, opts));

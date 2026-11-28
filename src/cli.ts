@@ -109,7 +109,10 @@ Output
       --text-lines <n>      Lines shown per long text field (default 4 compact
                             and markdown, 30 split / unified, 60 html, 400 ui)
       --max-issues <n>      Issue limit per scope (default 2000)
-      --no-color            No ANSI colours (also NO_COLOR=1)
+      --stalled-days <n>    Needs attention: in-progress issues with no change or
+                            comment for n days (default 5; 0 turns it off;
+                            only when the window ends now)
+      --no-color           No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
                             ~/.config/jiradiff/config.json)
   -v, --verbose             Log API requests to stderr
@@ -181,6 +184,7 @@ const OPTIONS = {
   brief: { type: "boolean" },
   "text-lines": { type: "string" },
   "max-issues": { type: "string" },
+  "stalled-days": { type: "string" },
   "no-color": { type: "boolean" },
   config: { type: "string" },
   verbose: { type: "boolean", short: "v" },

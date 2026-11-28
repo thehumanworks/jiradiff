@@ -1,8 +1,29 @@
 // A varied, made-up report for renderer tests and for previews of the visual views.
 
+import type { DiffContext } from "../src/diff.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import type { IssueRecord } from "../src/types.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
+
+/**
+ * A stalled card (with `{ stalledDays: 5 }`): In Progress since 12 days before the window's start,
+ * last comment 9 days before it, nothing in the window. At the end of the window (T0 + 24 h):
+ * "No activity for 10d · 13d in column In Progress".
+ */
+export function stalledIssue(over: Partial<IssueRecord> = {}): IssueRecord {
+  return issue({
+    id: "106",
+    key: "ABC-106",
+    summary: "Migrate the audit log to the new storage cluster",
+    url: "https://example.atlassian.net/browse/ABC-106",
+    assignee: "Dan Moss",
+    created: T0 - 20 * 24 * H,
+    histories: [hist(T0 - 12 * 24 * H, [statusItem("1", "2")], human("Dan Moss"))],
+    comments: [{ id: "c6", author: human("Dan Moss"), created: T0 - 9 * 24 * H, updated: T0 - 9 * 24 * H, body: "Waiting for the new cluster." }],
+    stalledScopeIds: ["board:1"],
+    ...over,
+  });
+}
 
 const DESCRIPTION_BEFORE = [
   "Customers with more than 50 items in the cart see a timeout on the checkout page.",
@@ -27,9 +48,9 @@ const DESCRIPTION_AFTER = [
   "Root cause: the tax service is called once per item.",
 ].join("\n");
 
-/** `extra` adds issues, for previews that need more kinds of change. */
-export function sampleReport(extra: IssueRecord[] = []): Report {
-  const ctx = context();
+/** `extra` adds issues, for previews that need more kinds of change; `over` changes the context (e.g. `{ stalledDays: 5 }`). */
+export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContext> = {}): Report {
+  const ctx = context(over);
   const ann = human("Ann Lee");
   const bob = human("Bob Ray");
   return buildReport({

@@ -88,6 +88,7 @@ export function argsFromQuery(q: URLSearchParams): DiffArgs {
     "all-fields": on("allFields"),
     log: q.get("mode") === "log" ? true : undefined,
     "max-issues": one("maxIssues"),
+    "stalled-days": one("stalledDays"),
   };
 }
 
@@ -120,6 +121,7 @@ export function queryFromArgs(a: DiffArgs): URLSearchParams {
   on("allFields", a["all-fields"]);
   if (a.log) q.set("mode", "log");
   one("maxIssues", a["max-issues"]);
+  one("stalledDays", a["stalled-days"]);
   return q;
 }
 

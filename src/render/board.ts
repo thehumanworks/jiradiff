@@ -6,7 +6,7 @@
 // with --all-cards.
 
 import type { BoardExtras } from "../collect.ts";
-import type { Report } from "../report.ts";
+import { trimStalled, type Report } from "../report.ts";
 import type { StatusCategory } from "../types.ts";
 import { clip, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
 import { formatElapsed } from "../time.ts";
@@ -135,7 +135,10 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       d.comments.length ? plural(d.comments.length, "comment") : null,
     ]);
     const base = { key: d.key, summary: sanitize(d.summary, true), url: d.url, attention: d.attention.length, issue: i, back: false, move: null, detail: "" };
-    if (d.leftScopeIds.includes(scopeId)) {
+    if (d.unchanged) {
+      // Stalled: unchanged, so drawn like an unchanged card, with its attention mark and how long it has been quiet.
+      place(end, { ...base, kind: "same", note: join([d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"]) });
+    } else if (d.leftScopeIds.includes(scopeId)) {
       place(start, { ...base, kind: "gone", note: join(["left the board", d.status ? `now ${d.status}` : null]) });
     } else if (d.isNew) {
       place(end, { ...base, kind: "added", note: join(["new", d.assignee]) });
@@ -365,7 +368,7 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
   if (!n) return { lines: [compose(p, [["  No cards changed on this board.", "muted"]], o.width)], cards };
   // The selected issue is highlighted on its card; on its ghost only when it has no other card here.
   const placed = new Set(b.columns.flatMap((c) => c.cards.filter((x) => x.kind !== "gone").map((x) => x.key)));
-  const isSelected = (card: Card): boolean => card.key === o.selected && card.kind !== "same" && (card.kind !== "gone" || !placed.has(card.key));
+  const isSelected = (card: Card): boolean => card.key === o.selected && (card.kind !== "same" || card.issue !== null) && (card.kind !== "gone" || !placed.has(card.key));
   const perBand = Math.max(1, Math.min(n, Math.floor((o.width + GAP) / (MIN_COLUMN + GAP))));
   const colW = Math.max(8, Math.min(MAX_COLUMN, Math.floor((o.width - (perBand - 1) * GAP) / perBand)));
   const blankCol = " ".repeat(colW);
@@ -471,7 +474,8 @@ export interface BoardRenderOptions {
 }
 
 /** The report as boards, for printing. */
-export function renderBoards(r: Report, p: Painter, o: BoardRenderOptions): string {
+export function renderBoards(report: Report, p: Painter, o: BoardRenderOptions): string {
+  const r = trimStalled(report);
   const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;
   const out = [top];

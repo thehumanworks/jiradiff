@@ -8,12 +8,13 @@
 
 import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
-import type { Report } from "../report.ts";
+import { trimStalled, type Report } from "../report.ts";
 import type { Seg } from "../textdiff.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { sanitize } from "./ansi.ts";
 import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
 import { plural, timeSuffix } from "./common.ts";
+import { scopeExtras, stalledMoreLines } from "./text.ts";
 import { issueView, type Cell, type Hunk, type IssueView, type Letter, type Row } from "./visual.ts";
 
 export interface HtmlOptions {
@@ -43,7 +44,7 @@ const issueId = (key: string): string => `issue-${slug(key)}`;
 const cardId = (scope: number, key: string): string => `card-${scope}-${slug(key)}`;
 const ext = (url: string, inner: string, cls = ""): string => `<a${cls ? ` class="${cls}"` : ""} href="${href(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
 
-const LETTER_TITLE: Record<Letter, string> = { N: "New issue", M: "Changed", J: "Joined the scope", L: "Left the scope" };
+const LETTER_TITLE: Record<Letter, string> = { N: "New issue", M: "Changed", J: "Joined the scope", L: "Left the scope", S: "Stalled: no change in the window" };
 
 function segs(list: Seg[]): string {
   return list.map((s) => (s.em ? `<mark>${esc(s.text)}</mark>` : esc(s.text))).join("");
@@ -194,8 +195,7 @@ const ALIGNED_CSS = [
 function scopeHeading(r: Report, scopeId: string): string {
   const s = r.summary.byScope.find((x) => x.scopeId === scopeId);
   if (!s) return "";
-  const extra = [s.newIssues ? `${s.newIssues} new` : null, s.movedToDone ? `${s.movedToDone} done` : null, s.joinedScope ? `${s.joinedScope} joined` : null, s.leftScope ? `${s.leftScope} left` : null];
-  return `${esc(s.title, true)} <span class="muted">· ${[plural(s.issues, "issue"), ...extra].filter(Boolean).join(" · ")}</span>`;
+  return `${esc(s.title, true)} <span class="muted">· ${[plural(s.issues, "issue"), ...scopeExtras(s)].join(" · ")}</span>`;
 }
 
 function summary(r: Report): string {
@@ -209,6 +209,7 @@ function summary(r: Report): string {
     [s.joinedScope, "joined"],
     [s.leftScope, "left"],
     [s.comments, s.comments === 1 ? "comment" : "comments"],
+    [s.stalled, "stalled"],
     [s.attention, s.attention === 1 ? "needs attention" : "need attention", true],
   ];
   const tiles = stats.filter(([n, , always]) => n || always).map(([n, label]) => `<li${label.endsWith("attention") && n ? ` class="hot"` : ""}><b>${n}</b><span>${label}</span></li>`);
@@ -220,6 +221,7 @@ function summary(r: Report): string {
       out.push(`<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`);
     }
     out.push("</ol>");
+    for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
   out.push("</section>");
   return out.join("");
@@ -243,7 +245,8 @@ function logList(r: Report): string {
 }
 
 /** The whole report as one HTML document. */
-export function renderHtml(r: Report, o: HtmlOptions): string {
+export function renderHtml(report: Report, o: HtmlOptions): string {
+  const r = trimStalled(report);
   const tz = r.window.timezone;
   const scopes = r.scopes.map((s) => s.title).join(", ");
   const views = r.issues.map((d) => issueView(d, r, o));
@@ -459,7 +462,7 @@ details.index{position:sticky;top:calc(var(--nav-h) + 16px);max-height:calc(100v
 .ih .key:hover{color:var(--fg)}
 .letter{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:4px;font:600 11px/1 var(--mono)}
 .letter.N{background:var(--add-bg);color:var(--add-fg)}.letter.M{background:var(--chg-bg);color:var(--chg)}
-.letter.J{color:var(--join);box-shadow:inset 0 0 0 1px var(--join)}.letter.L{color:var(--left);box-shadow:inset 0 0 0 1px var(--left)}
+.letter.J{color:var(--join);box-shadow:inset 0 0 0 1px var(--join)}.letter.L{color:var(--left);box-shadow:inset 0 0 0 1px var(--left)}.letter.S{color:var(--attn);box-shadow:inset 0 0 0 1px var(--attn)}
 .badge{display:inline-block;background:var(--note-bg);color:var(--attn);font:600 11px/18px var(--mono);border-radius:4px;padding:0 6px;white-space:nowrap}
 .inotes{padding:0 16px 12px;background:var(--panel)}
 .hunk{padding:12px 16px 14px;border-top:1px solid var(--line)}

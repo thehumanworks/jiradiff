@@ -19,6 +19,8 @@ export interface ViewConfig {
   mode?: "net" | "log";
   /** split, unified, compact, board or auto (see --display). */
   display?: string;
+  /** Days without activity for the stalled rule (see --stalled-days); 0 turns it off. */
+  stalledDays?: number;
 }
 
 export interface FileConfig {
@@ -31,6 +33,8 @@ export interface FileConfig {
   display?: string;
   /** dark or light terminal background. */
   theme?: string;
+  /** Default for --stalled-days. */
+  stalledDays?: number;
   /** View used when no --board, --project, --jql or --view is given. */
   defaultView?: string;
   views?: Record<string, ViewConfig>;

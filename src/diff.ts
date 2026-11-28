@@ -1,7 +1,7 @@
 // The diff engine: replay each issue's changelog inside the window and reduce it to
 // the net change per field (state at the start vs state at the end of the window).
 
-import { attentionFor, type Attention } from "./attention.ts";
+import { attentionFor, type Attention, type StalledInfo } from "./attention.ts";
 import {
   FieldCatalog,
   PSEUDO_FIELDS,
@@ -101,6 +101,10 @@ export interface IssueDiff {
   comments: CommentChange[];
   attention: Attention[];
   lastChangeAt: number;
+  /** Only on stalled issues (the `stalled` attention rule): the last activity and the time in the current status and column. */
+  stalled?: StalledInfo;
+  /** Only on issues listed because they are stalled: nothing changed in the window, `changes` and `comments` are empty. */
+  unchanged?: true;
 }
 
 export interface LogEvent {
@@ -137,6 +141,8 @@ export interface DiffContext {
   untilIsNow: boolean;
   /** Account id of the API user, for currentUser() in scope JQL. */
   me?: string;
+  /** Days without activity for the stalled rule; 0 or absent when the rule is not checked. */
+  stalledDays?: number;
 }
 
 interface TimedItem {

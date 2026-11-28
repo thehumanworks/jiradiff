@@ -84,6 +84,8 @@ describe("MCP tools", () => {
       fields: ["@workflow"],
     });
     expect(() => diffArgsFrom({ max_issues: 0 })).toThrow("max_issues");
+    expect(diffArgsFrom({ stalled_days: 0 })["stalled-days"]).toBe("0");
+    expect(() => diffArgsFrom({ stalled_days: 1.5 })).toThrow("stalled_days");
   });
 });
 

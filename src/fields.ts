@@ -38,6 +38,8 @@ export const PSEUDO_FIELDS = {
   comment: { key: "comment", name: "Comment", group: "content" as FieldGroup },
   /** An issue joined or left a scope (board, filter, ...) during the window. */
   scope: { key: "scope", name: "Scope", group: "workflow" as FieldGroup },
+  /** The "stalled" attention rule: in-progress issues with no activity for --stalled-days. */
+  stalled: { key: "stalled", name: "Stalled", group: "workflow" as FieldGroup },
 };
 
 export function norm(s: string | undefined | null): string {

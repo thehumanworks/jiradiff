@@ -16,6 +16,7 @@ import {
   selectableFields,
   unknownFieldTokens,
   type FieldGroup,
+  type FieldSelector,
 } from "./fields.ts";
 import { didYouMean, suggest } from "./suggest.ts";
 import { JiraClient } from "./jira.ts";
@@ -46,6 +47,7 @@ export interface DiffArgs {
   log?: boolean;
   display?: string;
   "max-issues"?: string;
+  "stalled-days"?: string;
   "all-cards"?: boolean;
   details?: boolean;
   all?: boolean;
@@ -75,6 +77,8 @@ export function parseDisplay(v: string | undefined): Display {
   throw new UsageError(`Unknown --display "${v}". Use split, unified, compact, board or auto.`);
 }
 
+const optString = (v: unknown): string | undefined => (v === undefined || v === null ? undefined : String(v));
+
 export function positiveInt(v: string | undefined, name: string, dflt: number, min = 0): number {
   if (v === undefined) return dflt;
   const n = Number(v);
@@ -95,6 +99,24 @@ export interface Settings {
   showReverted: boolean;
   mode: Mode;
   display: Display;
+  /** The stalled rule's days without activity; 0 turns it off. */
+  stalledDays: number;
+}
+
+export const DEFAULT_STALLED_DAYS = 5;
+
+/**
+ * The days the stalled rule checks, or 0 when it is not checked: turned off (0), not selected by
+ * the fields (the pseudo-field `stalled`), or a window that ends in the past, since Jira's
+ * `updated` tells the last activity now, not at --until (a warning says so).
+ */
+export function stalledDaysToCheck(days: number, selector: FieldSelector, untilIsNow: boolean, warnings: string[]): number {
+  if (!days || !selector(PSEUDO_FIELDS.stalled)) return 0;
+  if (!untilIsNow) {
+    warnings.push(`Stalled work (no activity for ${days} days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`);
+    return 0;
+  }
+  return days;
 }
 
 export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: boolean): Settings {
@@ -144,6 +166,7 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
     showReverted: Boolean(args["show-reverted"]),
     mode: args.log ? "log" : view.mode ?? "net",
     display: parseDisplay(args.display ?? view.display ?? config.display),
+    stalledDays: positiveInt(args["stalled-days"] ?? optString(view.stalledDays ?? config.stalledDays), "--stalled-days", DEFAULT_STALLED_DAYS),
   };
 }
 
@@ -201,7 +224,10 @@ export async function load(args: DiffArgs, config: FileConfig, log: (s: string) 
     log(`Window ${formatDateTime(since, tz)} → ${formatDateTime(until, tz)} (${tz}); Jira profile zone ${me.timeZone}`);
     for (const s of scopes) log(`Scope ${s.id}: ${s.jql}`);
   }
-  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1) });
+  const selector = makeSelector({ include: settings.include, exclude: settings.exclude, defaultExclude: settings.defaultExclude });
+  const untilIsNow = until >= now;
+  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings);
+  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1), stalledDays });
   warnings.push(...collected.warnings);
 
   const fieldsKnown = selectableFields(fieldList);
@@ -217,14 +243,15 @@ export async function load(args: DiffArgs, config: FileConfig, log: (s: string) 
     until,
     timezone: tz,
     catalog: new FieldCatalog(fieldList),
-    selector: makeSelector({ include: settings.include, exclude: settings.exclude, defaultExclude: settings.defaultExclude }),
+    selector,
     statuses: new Map<string, StatusInfo>(statusList.map((s) => [s.id, s])),
     priorityOrder: priorities.map((p) => p.id),
     scopes,
     ignoreBots: settings.ignoreBots,
     showReverted: settings.showReverted,
-    untilIsNow: until >= now,
+    untilIsNow,
     me: me.accountId,
+    stalledDays,
   };
   return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
 }

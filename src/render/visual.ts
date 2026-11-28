@@ -5,12 +5,12 @@
 // that raised them.
 
 import type { CommentChange, FieldChange, IssueDiff } from "../diff.ts";
-import type { Report } from "../report.ts";
+import { trimStalled, type Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
 import { formatDateTime, formatElapsed } from "../time.ts";
 import { clip, fit, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
 import { columnTimes, compressPath, plural, timedPath, when } from "./common.ts";
-import { renderText } from "./text.ts";
+import { renderText, scopeExtras } from "./text.ts";
 
 export type Tone = "ctx" | "del" | "add" | "empty";
 
@@ -31,8 +31,8 @@ export interface Hunk {
   notes: string[];
 }
 
-/** N new issue, M modified, J joined a scope, L left a scope. */
-export type Letter = "N" | "M" | "J" | "L";
+/** N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity, nothing changed). */
+export type Letter = "N" | "M" | "J" | "L" | "S";
 
 export interface IssueView {
   diff: IssueDiff;
@@ -193,7 +193,7 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
     const h = a.field ? fieldHunks.find((x) => x.title === a.field) : undefined;
     (h ? h.notes : notes).push(sanitize(a.message, true));
   }
-  const letter: Letter = d.isNew ? "N" : d.leftScopeIds.length ? "L" : d.joinedScopeIds.length ? "J" : "M";
+  const letter: Letter = d.unchanged ? "S" : d.isNew ? "N" : d.leftScopeIds.length ? "L" : d.joinedScopeIds.length ? "J" : "M";
   return { diff: d, letter, notes, hunks };
 }
 
@@ -334,13 +334,13 @@ function hunkLines(p: Painter, h: Hunk, o: LayoutOptions): string[] {
   return out;
 }
 
-export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL" };
+export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL", S: "attn" };
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */
 export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[] {
   const d = v.diff;
   const attn = d.attention.length ? `! ${d.attention.length}  ` : "";
-  const count = plural(v.hunks.length, "change");
+  const count = d.unchanged ? "no change" : plural(v.hunks.length, "change");
   const right = `${attn}${count} `;
   const leftParts: Part[] = [[` ${v.letter} `, LETTER_ROLE[v.letter], "head"], [d.key, "headKey"], ["  ", "head"]];
   const leftW = strWidth(` ${v.letter} ${d.key}  `);
@@ -371,8 +371,7 @@ export function columnHeader(p: Painter, r: Report, o: LayoutOptions): string {
 export function scopeRule(p: Painter, r: Report, scopeId: string, width: number): string {
   const s = r.summary.byScope.find((x) => x.scopeId === scopeId);
   if (!s) return "";
-  const extra = [s.newIssues ? `${s.newIssues} new` : null, s.movedToDone ? `${s.movedToDone} done` : null, s.joinedScope ? `${s.joinedScope} joined` : null, s.leftScope ? `${s.leftScope} left` : null];
-  const label = `━━ ${[sanitize(s.title, true), plural(s.issues, "issue"), ...extra].filter(Boolean).join(" · ")} `;
+  const label = `━━ ${[sanitize(s.title, true), plural(s.issues, "issue"), ...scopeExtras(s)].join(" · ")} `;
   return compose(p, [[label, "scope"], ["━".repeat(Math.max(0, width - strWidth(label))), "scope"]], width);
 }
 
@@ -381,7 +380,8 @@ export interface VisualOptions extends ViewOptions, LayoutOptions {
 }
 
 /** The whole report as a visual diff, for printing (the interactive viewer is in ../tui.ts). */
-export function renderVisual(r: Report, p: Painter, o: VisualOptions): string {
+export function renderVisual(report: Report, p: Painter, o: VisualOptions): string {
+  const r = trimStalled(report);
   if (r.mode === "log") return renderText(r, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
   const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;

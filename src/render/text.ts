@@ -1,7 +1,7 @@
 // Terminal output, optionally coloured.
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
-import type { Report } from "../report.ts";
+import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
 
@@ -39,8 +39,28 @@ export function summaryLine(r: Report): string {
   if (s.joinedScope) parts.push(`${s.joinedScope} joined`);
   if (s.leftScope) parts.push(`${s.leftScope} left`);
   if (s.comments) parts.push(plural(s.comments, "comment"));
+  if (s.stalled) parts.push(`${s.stalled} stalled`);
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
+}
+
+/** "and 12 more stalled" lines for the stalled issues a display copy left out (see trimStalled). */
+export function stalledMoreLines(r: Report): string[] {
+  return Object.entries(r.stalledHidden ?? {}).map(([id, n]) => {
+    const title = r.scopes.length > 1 ? ` in ${r.scopes.find((s) => s.id === id)?.title ?? id}` : "";
+    return `and ${n} more stalled${title} (the ${STALLED_SHOWN} longest are listed; JSON has all)`;
+  });
+}
+
+/** Scope header counts: new, done, joined, left, stalled. */
+export function scopeExtras(s: ScopeSummary): string[] {
+  return [
+    s.newIssues ? `${s.newIssues} new` : "",
+    s.movedToDone ? `${s.movedToDone} done` : "",
+    s.joinedScope ? `${s.joinedScope} joined` : "",
+    s.leftScope ? `${s.leftScope} left` : "",
+    s.stalled ? `${s.stalled} stalled` : "",
+  ].filter(Boolean);
 }
 
 function header(r: Report, p: ReturnType<typeof palette>): string[] {
@@ -86,6 +106,8 @@ function issueBlock(d: IssueDiff, r: Report, opts: TextOptions, p: ReturnType<ty
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).join(" · ");
   const lines = [`  ${p.bold(d.key)}  ${truncate(d.summary, opts.width - d.key.length - 20)}${tags.length ? `  ${tags.join(" ")}` : ""}`];
   lines.push(`    ${p.dim(`${facts} · ${d.url}`)}`);
+  const stalled = d.attention.find((a) => a.code === "stalled");
+  if (stalled) lines.push(`    ${p.cyan("Stalled".padEnd(nameWidth))} ${stalled.message}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
     const label = (c.edited ? "Comment edited" : "Comment").padEnd(nameWidth);
@@ -94,7 +116,8 @@ function issueBlock(d: IssueDiff, r: Report, opts: TextOptions, p: ReturnType<ty
   return lines;
 }
 
-export function renderText(r: Report, opts: TextOptions): string {
+export function renderText(report: Report, opts: TextOptions): string {
+  const r = trimStalled(report);
   const p = palette(opts.color);
   const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];
 
@@ -106,6 +129,7 @@ export function renderText(r: Report, opts: TextOptions): string {
     for (const a of r.attention) {
       out.push(`  ${p.bold(a.issueKey.padEnd(keyWidth))}  ${a.message}  ${p.dim(`${truncate(a.summary, 50)} · ${a.assignee ?? "Unassigned"}`)}`);
     }
+    for (const l of stalledMoreLines(r)) out.push(`  ${p.dim(l)}`);
   }
 
   if (opts.brief) return out.join("\n");
@@ -134,14 +158,7 @@ export function renderText(r: Report, opts: TextOptions): string {
   const nameWidth = Math.min(28, Math.max(14, ...r.issues.flatMap((d) => d.changes.map((c) => c.field.length))));
   for (const s of r.summary.byScope) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
-    const extra = [
-      s.newIssues ? `${s.newIssues} new` : null,
-      s.movedToDone ? `${s.movedToDone} done` : null,
-      s.joinedScope ? `${s.joinedScope} joined` : null,
-      s.leftScope ? `${s.leftScope} left` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const extra = scopeExtras(s).join(" · ");
     out.push("", p.bold(`━━ ${s.title} · ${plural(s.issues, "issue")}${extra ? ` · ${extra}` : ""}`));
     if (!own.length) out.push(p.dim("  No changes in this window."));
     for (const d of own) out.push(...issueBlock(d, r, opts, p, nameWidth), "");

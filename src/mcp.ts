@@ -75,7 +75,7 @@ export const TOOLS: Tool[] = [
     description:
       "What changed in Jira between two times for boards, saved filters, projects or JQL: per issue, the net change of each field " +
       "(status and board column, assignee, due dates, description, ...), issues that are new, joined or left the scope, comments, " +
-      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, ...). Read-only. Default window: the last 24 hours. " +
+      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, ...). Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
       "Use brief=true on large scopes to get only the summary and the attention list.",
     inputSchema: {
@@ -89,6 +89,11 @@ export const TOOLS: Tool[] = [
         brief: bool("Only the summary and the 'needs attention' list."),
         all_cards: bool("format=board: also list unchanged cards, not only their count per column."),
         max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description: "Needs attention 'stalled': in-progress issues with no change or comment for this many days (default 5, 0 turns it off). Checked only when the window ends now.",
+        },
       },
       additionalProperties: false,
     },
@@ -173,6 +178,8 @@ const flag = (v: unknown): boolean | undefined => (v === undefined || v === null
 export function diffArgsFrom(a: Json): DiffArgs {
   const max = a.max_issues;
   if (max !== undefined && (!Number.isInteger(Number(max)) || Number(max) < 1)) throw new UsageError("max_issues needs a whole number of at least 1.");
+  const stalled = a.stalled_days;
+  if (stalled !== undefined && (!Number.isInteger(Number(stalled)) || Number(stalled) < 0)) throw new UsageError("stalled_days needs a whole number of at least 0.");
   return {
     board: list(a.boards),
     filter: list(a.filters),
@@ -191,6 +198,7 @@ export function diffArgsFrom(a: Json): DiffArgs {
     log: a.mode === "log" ? true : undefined,
     "all-cards": flag(a.all_cards),
     "max-issues": max === undefined ? undefined : String(max),
+    "stalled-days": stalled === undefined ? undefined : String(stalled),
   };
 }
 
@@ -310,7 +318,7 @@ export class McpServer {
         const json = renderJson(report);
         if (!brief) return json;
         const full = JSON.parse(json) as Json;
-        return JSON.stringify({ schemaVersion: full.schemaVersion, mode: full.mode, site: full.site, window: full.window, scopes: full.scopes, summary: full.summary, attention: full.attention, warnings: full.warnings }, null, 2);
+        return JSON.stringify({ schemaVersion: full.schemaVersion, mode: full.mode, site: full.site, window: full.window, scopes: full.scopes, summary: full.summary, stalledDays: full.stalledDays, attention: full.attention, warnings: full.warnings }, null, 2);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

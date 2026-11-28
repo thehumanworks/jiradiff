@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { release as osRelease } from "node:os";
-import type { Report } from "./report.ts";
+import { trimStalled, type Report } from "./report.ts";
 import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
@@ -157,12 +157,12 @@ export class Viewer {
   readonly o: ViewerOptions;
 
   constructor(report: Report, p: Painter, o: ViewerOptions) {
-    this.report = report;
+    this.report = trimStalled(report);
     this.p = p;
     this.o = o;
     this.split = o.split;
     this.mode = o.mode ?? "diff";
-    this.all = report.issues.map((d) => issueView(d, report, o));
+    this.all = this.report.issues.map((d) => issueView(d, this.report, o));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -608,7 +608,7 @@ export class Viewer {
       "",
       ...HELP.map(([k, d]) => compose(this.p, [[`  ${k}`.padEnd(keyW), "hunk"], [d, null]], width)),
       "",
-      compose(this.p, [["  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · !n needs attention", "muted"]], width),
+      compose(this.p, [["  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · !n needs attention", "muted"]], width),
       compose(this.p, [["  Left side: value at the start of the window (before). Right side: value at the end (after).", "muted"]], width),
     ];
     return Array.from({ length: rows }, (_, k) => lines[k] ?? " ".repeat(width));

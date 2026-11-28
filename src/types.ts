@@ -67,6 +67,8 @@ export interface IssueRecord {
   inScopeIds: string[];
   /** Scopes whose JQL does not match now, but which the issue may have left during the window. */
   leftScopeCandidateIds: string[];
+  /** Scopes whose stalled-work read found the issue (in progress, no recent update). */
+  stalledScopeIds?: string[];
 }
 
 export interface BoardColumn {

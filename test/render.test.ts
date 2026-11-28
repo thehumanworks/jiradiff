@@ -2,8 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
 import { renderText } from "../src/render/text.ts";
+import { Painter } from "../src/render/ansi.ts";
+import { renderBoards } from "../src/render/board.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
+import { Viewer } from "../src/tui.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -92,5 +98,48 @@ describe("renderers", () => {
       },
     ]);
     expect(j.attention[1]).toMatchObject({ issueKey: "ABC-1", code: "due_date_slipped" });
+  });
+
+  test("stalled work shows in every output, and text outputs cap it per scope", () => {
+    const msg = "No activity for 10d · 13d in column In Progress";
+    const r = sampleReport([stalledIssue()], { stalledDays: 5 });
+    const text = renderText(r, { color: false, brief: false, textLines: 4, width: 120 });
+    expect(text).toContain("4 issues changed · 1 new · 1 done · 1 left · 1 comment · 1 stalled · 4 need attention");
+    expect(text).toMatch(new RegExp(`ABC-106  ${msg}  Migrate the audit log`));
+    expect(text).toMatch(new RegExp(`Stalled\\s+${msg}`));
+    expect(renderMarkdown(r, { brief: false, textLines: 4 })).toContain(`- **Stalled:** ${msg}`);
+    const plain = new Painter("none");
+    const split = renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 });
+    expect(split).toMatch(/ S ABC-106 .* ! 1 {2}no change/);
+    expect(split).toContain(msg);
+    // On the board without --all-cards: the unchanged card, marked, with its quiet time.
+    const board = renderBoards(r, plain, { width: 120, brief: false, extras: { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] } });
+    expect(board).toMatch(/ABC-106 +!1/);
+    expect(board).toContain("no activity 10d");
+    const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400, mode: "board" });
+    expect(viewer.frame(120, 60).join("\n")).toContain("no activity 10d");
+    viewer.handle({ name: "G" }); // The stalled card can be selected, like a changed one: 5 cards, not 4.
+    expect(viewer.frame(120, 60).at(-1)).toContain("5/5");
+    const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
+    expect(html).toContain(`<article class="issue attn" id="issue-ABC-106"><header class="ih"><span class="letter S"`);
+    expect(html).toMatch(/<a class="card same" id="card-0-ABC-106" href="#issue-ABC-106">/);
+    const j = JSON.parse(renderJson(r));
+    expect(j.stalledDays).toBe(5);
+    expect(j.summary).toMatchObject({ issues: 4, stalled: 1 });
+    expect(j.attention.at(-1)).toMatchObject({ issueKey: "ABC-106", code: "stalled", message: msg });
+    expect(j.issues.find((d: { key: string }) => d.key === "ABC-106")).toMatchObject({
+      changes: [],
+      unchanged: true,
+      stalled: { lastActivityAt: "2026-11-16T12:00:00+00:00", seconds: 864000, status: "In Progress", statusEnteredAt: "2026-11-13T12:00:00+00:00", column: "In Progress", columnSeconds: 1123200 },
+    });
+
+    // 22 stalled cards: text lists the 20 longest and says how many more; JSON has all.
+    const many = Array.from({ length: 22 }, (_, k) => stalledIssue({ id: `${200 + k}`, key: `ABC-${200 + k}`, created: T0 - 40 * 24 * H, comments: [], histories: [hist(T0 - (10 + k) * 24 * H, [statusItem("1", "2")])] }));
+    const big = sampleReport(many, { stalledDays: 5 });
+    const out = renderText(big, { color: false, brief: true, textLines: 4, width: 120 });
+    expect(out).toContain("ABC-221  No activity for 32d");
+    expect(out).not.toContain("ABC-200 ");
+    expect(out).toContain("and 2 more stalled (the 20 longest are listed; JSON has all)");
+    expect(JSON.parse(renderJson(big)).attention.filter((a: { code: string }) => a.code === "stalled")).toHaveLength(22);
   });
 });

@@ -93,6 +93,25 @@ describe("collect", () => {
     expect(byKey["ABC-1"]!.comments[0]!.author.isBot).toBe(true);
     const outQuery = calls.find((c) => c.body?.jql?.includes("NOT ("))!.body.jql;
     expect(outQuery).toBe('(project in ("ABC")) AND (updated >= "2026/11/25 11:59") AND (NOT (project = ABC AND status != Closed))');
+    expect(calls.some((c) => c.body?.jql?.includes("statusCategory"))).toBe(false); // The stalled rule is off: no extra read.
+  });
+
+  test("the stalled rule adds one capped read per scope, oldest update first, on the board's sub-filter", async () => {
+    const raw = (id: string) => ({ id, key: `ABC-${id}`, fields: { summary: "s", status: { id: "2", name: "In Progress", statusCategory: { key: "indeterminate" } }, created: "2026-01-01T00:00:00.000+0000", comment: { comments: [], total: 0 } } });
+    const { client, calls } = fakeJira((_m, p, body) => {
+      if (p === "/rest/api/3/search/jql" && body.jql.includes("statusCategory")) return { json: { issues: [raw("7"), raw("8")], nextPageToken: "more", isLast: false } };
+      if (p === "/rest/api/3/search/jql") return { json: { issues: [raw("7")], isLast: true } };
+      if (p === "/rest/api/3/changelog/bulkfetch") return { json: { issueChangeLogs: [] } };
+      return { status: 404 };
+    });
+    const kanban = { ...BOARD, subQuery: "fixVersion is EMPTY" };
+    const res = await collect(client, [kanban], { since: T0, until: T0 + 86_400_000, jiraTimeZone: "UTC", maxIssues: 2, stalledDays: 5 });
+    const jql = calls.filter((c) => c.body?.jql?.includes("statusCategory")).map((c) => c.body.jql);
+    expect(jql).toEqual(['((project = ABC AND status != Closed) AND ((fixVersion is EMPTY))) AND (statusCategory = "In Progress") AND (updated <= "2026/11/21 12:01") ORDER BY updated ASC']);
+    expect(res.issues.map((i) => [i.key, i.inScopeIds, i.stalledScopeIds]).sort()).toEqual([["ABC-7", [BOARD.id], [BOARD.id]], ["ABC-8", [BOARD.id], [BOARD.id]]]);
+    expect(res.warnings.join(" ")).toContain("only the 2 with the oldest update were checked for stalled work");
+    // One changelog read for the changed and the stalled issues together.
+    expect(calls.filter((c) => c.path.startsWith("/rest/api/3/changelog/bulkfetch"))).toHaveLength(1);
   });
 });
 
