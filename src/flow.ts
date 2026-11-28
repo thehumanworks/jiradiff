@@ -1,6 +1,7 @@
 // Flow: how long cards stay in each board column, and what is usual for that column.
 // Pure: built on the full changelog (statusSteps), with no I/O. Window comparison, slow cards,
-// forecasts and the stalled message all build on these stays and baselines.
+// forecasts and the stalled message all build on these stays and baselines. A card is judged by
+// its total time in a column over all its visits, against the totals of cards done in the history.
 
 import { formatElapsed } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
@@ -9,8 +10,10 @@ import type { BoardColumn, IssueRecord, Scope, StatusCategory, StatusInfo } from
 const DAY_MS = 86_400_000;
 /** Default history length for a baseline: 12 weeks. */
 export const HISTORY_MS = 84 * DAY_MS;
-/** A column needs this many completed stays before a stay in it is judged slow or fast. */
-export const MIN_STAYS = 10;
+/** A column needs this many done cards in its baseline before a card in it is judged slow or fast. */
+export const MIN_CARDS = 10;
+/** A card is never slow in a column with less than this total time there (4 hours): columns that automation passes through. */
+export const MIN_SLOW_SECONDS = 4 * 3600;
 
 /** One unbroken stay of a card in one column. */
 export interface Stay {
@@ -31,10 +34,32 @@ export interface Stay {
   backTo?: boolean;
 }
 
-/** The spread of completed stays in one column. Percentiles use linear interpolation (see `percentile`). */
+/**
+ * One card's time in one column, over all its visits (see `columnTimes`). Cards are judged by
+ * this total, so a card that bounces between columns does not restart its clock on each visit.
+ */
+export interface ColumnTime {
+  column: string;
+  /** Whole seconds in the column, summed over the visits whose times are known. */
+  seconds: number;
+  /** Visits to the column that the stays show, including any whose time a gap hides. */
+  visits: number;
+  /** As far as the stays show, every visit's time is known, so `seconds` is the whole time. */
+  complete: boolean;
+  /** The card is in the column at `until`. */
+  open: boolean;
+  /** When the current (or the last) visit began. */
+  enteredAt: number;
+  /** When the last visit ended; null while open. */
+  leftAt: number | null;
+  /** The last visit ended with a move forward, so the time is final unless the card comes back. */
+  final: boolean;
+}
+
+/** The spread of cards' total times in one column. Percentiles use linear interpolation (see `percentile`). */
 export interface ColumnStats {
   column: string;
-  /** Completed stays counted. */
+  /** Cards counted: one sample per done card that visited the column. */
   n: number;
   medianSeconds: number;
   p15Seconds: number;
@@ -46,15 +71,21 @@ export interface ColumnStats {
   maxSeconds: number;
 }
 
-/** One stay in a column of a card that later reached done: for the look-alike forecast. */
+/**
+ * One card in one column, for the look-alike forecast. The clock starts when the card first
+ * entered the column and stops at the first done status after that, or at `until` when there is
+ * none: then `toDoneSeconds` is null and `openSeconds` is the time observed so far.
+ */
 export interface ToDone {
-  /** Whole seconds the stay lasted (to leaving the column, or to done when done came first). */
+  /** Whole seconds in the column (over all visits) from the first entry until that stop. */
   staySeconds: number;
-  /** Whole seconds from entering the column to the first done status after it. */
-  toDoneSeconds: number;
+  /** Whole seconds from the first entry to the first done after it; null when not done by `until`. */
+  toDoneSeconds: number | null;
+  /** Only when not done: whole seconds from the first entry to `until`. */
+  openSeconds?: number;
 }
 
-/** What is usual in a scope's in-progress columns, from the completed stays of a history. */
+/** What is usual in a scope's in-progress columns, from the cards done in a history. */
 export interface Baseline {
   scopeId: string;
   since: number;
@@ -63,11 +94,11 @@ export interface Baseline {
   issues: number;
   /** The history read stopped at its cap, so older cards are missing. */
   truncated: boolean;
-  /** The completed stays a column needs before its stays are judged. */
-  minStays: number;
-  /** In-progress columns with at least one completed stay, in board order. */
+  /** The done cards a column needs before cards in it are judged. */
+  minCards: number;
+  /** In-progress columns with at least one sample, in board order. */
   columns: ColumnStats[];
-  /** Per in-progress column: each stay of a card that reached done in the history, with the time from entering to done. */
+  /** Per in-progress column, one entry per card: done in the history, or not done by `until`. */
   toDone: Map<string, ToDone[]>;
 }
 
@@ -75,7 +106,7 @@ export type VerdictKind = "slow" | "fast" | "usual" | "unknown";
 
 export interface Verdict {
   kind: VerdictKind;
-  /** The stay's time as a multiple of the column's median, or null when there is no median above zero. */
+  /** The card's time in the column as a multiple of the column's median, or null when the median is 0. */
   ratio: number | null;
   stats: ColumnStats | null;
 }
@@ -236,28 +267,74 @@ export function inProgressColumns(columns: BoardColumn[], statuses: Map<string, 
   );
 }
 
+/**
+ * A card's time per column, from its stays (as staysFor gives them, oldest first), in the order
+ * of first visit. `final` says the card's last visit ended with a move forward into the next
+ * stay; a move back, or a move to a status on no column, leaves the time open to more visits.
+ */
+export function columnTimes(stays: Stay[]): ColumnTime[] {
+  const byColumn = new Map<string, ColumnTime & { known: number }>();
+  stays.forEach((s, i) => {
+    const t = byColumn.get(s.column) ?? {
+      column: s.column,
+      seconds: 0,
+      visits: 0,
+      complete: true,
+      open: false,
+      enteredAt: s.enteredAt,
+      leftAt: null,
+      final: false,
+      known: 0,
+    };
+    const next = stays[i + 1];
+    t.seconds += s.seconds;
+    t.known++;
+    t.visits = Math.max(t.visits, s.visit);
+    t.open = s.leftAt === null;
+    t.enteredAt = s.enteredAt;
+    t.leftAt = s.leftAt;
+    t.final = s.leftAt !== null && next !== undefined && next.enteredAt === s.leftAt && !next.backTo;
+    byColumn.set(s.column, t);
+  });
+  return [...byColumn.values()].map(({ known, ...t }) => ({ ...t, complete: known === t.visits }));
+}
+
 export interface BaselineOptions {
   /** Status categories, to tell in-progress columns and done statuses. */
   statuses: Map<string, StatusInfo>;
-  /** Start of the history: stays that ended after it count. Default: `until` minus 12 weeks. */
+  /** Start of the history: cards done after it count. Default: `until` minus 12 weeks. */
   since?: number;
-  /** Completed stays a column needs before its stays are judged. Default 10. */
-  minStays?: number;
+  /** Done cards a column needs before cards in it are judged. Default 10. */
+  minCards?: number;
   /** The history read stopped at its cap. */
   truncated?: boolean;
 }
 
 /**
- * What is usual in each in-progress column of a scope: the spread of stays that ended in
- * (since, until], over the issues of the scope (by `inScopeIds`). Each visit is a stay of its
- * own. A column without a board is a status. Also, per column, the time from entering it to the
- * first done status after, for stays of cards that reached done in the history.
+ * What is usual in each in-progress column of a scope, over the issues of the scope (by
+ * `inScopeIds`). A column without a board is a status.
+ *
+ * Samples: one per card and column, the card's total time in the column over all its visits, for
+ * cards that reached a done status in (since, until]. Their totals are final. A card that was
+ * reopened counts with its totals up to its first done in (since, until]. Nothing is guessed:
+ * after a gap in the changelog a card gives no totals, and a column whose first visit has an
+ * unknown start (an unusable creation time) gets no sample from it. Cards not done by `until` are
+ * no samples: their times are still growing.
+ *
+ * `toDone`: per column, one entry per card that visited it (with every visit's time known), from
+ * its first entry to the first done after it. Cards done by `since` are left out; cards not done
+ * by `until` are kept, with a null `toDoneSeconds`, so a forecast can count them.
  */
 export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: BaselineOptions): Baseline {
   const since = o.since ?? until - HISTORY_MS;
   const isDone = (id: string | null): boolean => !!id && o.statuses.get(id)?.category === "done";
-  const ended = new Map<string, number[]>();
+  const samples = new Map<string, number[]>();
   const toDone = new Map<string, ToDone[]>();
+  const add = <T>(m: Map<string, T[]>, key: string, value: T): void => {
+    const list = m.get(key);
+    if (list) list.push(value);
+    else m.set(key, [value]);
+  };
   const order: string[] = scope.columns?.map((c) => c.name) ?? [];
   let count = 0;
   for (const issue of issues) {
@@ -266,57 +343,88 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     const cols = flowColumns(issue, scope.columns, o.statuses);
     const progress = inProgressColumns(cols, o.statuses);
     for (const c of cols) if (progress.has(c.name) && !order.includes(c.name)) order.push(c.name);
-    const doneAts = statusSteps(issue.histories, issue.created)
-      .filter((s) => s.at <= until && isDone(s.toId) && !isDone(s.fromId))
-      .map((s) => s.at);
-    for (const stay of staysFor(issue, scope.columns, until, o.statuses)) {
-      if (!progress.has(stay.column)) continue;
-      if (stay.leftAt !== null && stay.leftAt > since) {
-        ended.set(stay.column, [...(ended.get(stay.column) ?? []), stay.seconds]);
-      }
-      const done = doneAts.find((t) => t >= stay.enteredAt);
-      if (done !== undefined && done > since) {
-        const end = stay.leftAt === null ? done : Math.min(stay.leftAt, done);
-        const list = toDone.get(stay.column) ?? [];
-        list.push({
-          staySeconds: Math.floor((end - stay.enteredAt) / 1000),
-          toDoneSeconds: Math.floor((done - stay.enteredAt) / 1000),
-        });
-        toDone.set(stay.column, list);
+    const steps = statusSteps(issue.histories, issue.created).filter((s) => s.at <= until);
+    const doneAts = steps.filter((s) => isDone(s.toId) && !isDone(s.fromId)).map((s) => s.at);
+    // A gap in the changelog can hide whole visits: no totals from then on.
+    const gapAt = steps.find((s, i) => i > 0 && s.seconds === null)?.at ?? Number.POSITIVE_INFINITY;
+    const timesAt = new Map<number, ColumnTime[]>();
+    const timesUntil = (t: number): ColumnTime[] => {
+      if (t >= gapAt) return [];
+      const cached = timesAt.get(t);
+      if (cached) return cached;
+      const times = columnTimes(staysFor(issue, scope.columns, t, o.statuses));
+      timesAt.set(t, times);
+      return times;
+    };
+
+    const doneInWindow = doneAts.find((t) => t > since);
+    if (doneInWindow !== undefined) {
+      for (const t of timesUntil(doneInWindow)) {
+        if (progress.has(t.column) && t.complete) add(samples, t.column, t.seconds);
       }
     }
+
+    const stays = staysFor(issue, scope.columns, until, o.statuses);
+    for (const column of progress) {
+      const first = stays.find((s) => s.column === column);
+      if (!first) continue;
+      const done = doneAts.find((t) => t >= first.enteredAt);
+      if (done !== undefined && done <= since) continue;
+      const time = timesUntil(done ?? until).find((t) => t.column === column);
+      if (!time?.complete) continue;
+      add(
+        toDone,
+        column,
+        done === undefined
+          ? {
+              staySeconds: time.seconds,
+              toDoneSeconds: null,
+              openSeconds: Math.floor((until - first.enteredAt) / 1000),
+            }
+          : { staySeconds: time.seconds, toDoneSeconds: Math.floor((done - first.enteredAt) / 1000) },
+      );
+    }
   }
-  const columns = order.flatMap((name) => columnStats(name, ended.get(name) ?? []) ?? []);
+  const columns = order.flatMap((name) => columnStats(name, samples.get(name) ?? []) ?? []);
   return {
     scopeId: scope.id,
     since,
     until,
     issues: count,
     truncated: o.truncated ?? false,
-    minStays: o.minStays ?? MIN_STAYS,
+    minCards: o.minCards ?? MIN_CARDS,
     columns,
     toDone,
   };
 }
 
 /**
- * Is a stay slow, fast or usual for its column? Callers choose which stays to judge: open ones,
- * or ones that ended in the window.
- * - slow: above the column's 85th percentile and at least twice its median;
- * - fast: an ended stay below the 15th percentile ("passed quickly");
- * - unknown: the column is not in progress, or has fewer completed stays than `minStays`.
+ * Is a card's time in a column slow, fast or usual, against the column's done cards? Callers
+ * choose which cards to judge: slow is meant for a card in the column now (`open`), or one that
+ * left it in the caller's window (`leftAt`); see `judgedInWindow`.
+ * - unknown: the column is not in progress, or has fewer than `minCards` samples;
+ * - slow: above the 85th percentile, at least twice the median, and at least MIN_SLOW_SECONDS;
+ * - fast: a final time below the 15th percentile ("passed quickly");
+ * - usual: otherwise.
  */
-export function judgeStay(stay: Stay, b: Baseline): Verdict {
-  const stats = b.columns.find((c) => c.column === stay.column) ?? null;
+export function judgeColumnTime(time: ColumnTime, b: Baseline): Verdict {
+  const stats = b.columns.find((c) => c.column === time.column) ?? null;
   if (!stats) return { kind: "unknown", ratio: null, stats: null };
-  const ratio = stats.medianSeconds > 0 ? stay.seconds / stats.medianSeconds : null;
-  if (stats.n < b.minStays) return { kind: "unknown", ratio, stats };
-  if (stay.seconds > stats.p85Seconds && stay.seconds >= 2 * stats.medianSeconds) return { kind: "slow", ratio, stats };
-  if (stay.leftAt !== null && stay.seconds < stats.p15Seconds) return { kind: "fast", ratio, stats };
+  const ratio = stats.medianSeconds > 0 ? time.seconds / stats.medianSeconds : null;
+  if (stats.n < b.minCards) return { kind: "unknown", ratio, stats };
+  if (time.seconds > stats.p85Seconds && time.seconds >= 2 * stats.medianSeconds && time.seconds >= MIN_SLOW_SECONDS) {
+    return { kind: "slow", ratio, stats };
+  }
+  if (time.final && time.seconds < stats.p15Seconds) return { kind: "fast", ratio, stats };
   return { kind: "usual", ratio, stats };
 }
 
-/** The middle half of a column's stays, e.g. "usual 1d 2h to 2d 4h". */
+/** The cards whose time in a column a window judges: in the column now, or left it after `since`. */
+export function judgedInWindow(time: ColumnTime, since: number): boolean {
+  return time.open || (time.leftAt !== null && time.leftAt > since);
+}
+
+/** The middle half of a column's times, e.g. "usual 1d 2h to 2d 4h". */
 export function usualPhrase(s: ColumnStats): string {
   const [lo, hi] = [formatElapsed(s.p25Seconds), formatElapsed(s.p75Seconds)];
   return lo === hi ? `usual ${lo}` : `usual ${lo} to ${hi}`;

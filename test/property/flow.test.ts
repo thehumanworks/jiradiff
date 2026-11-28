@@ -3,7 +3,14 @@
 import { expect, test } from "bun:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { columnStats, judgeStay, type Stay, staysFor } from "../../src/flow.ts";
+import {
+  type ColumnTime,
+  columnStats,
+  judgeColumnTime,
+  MIN_SLOW_SECONDS,
+  type Stay,
+  staysFor,
+} from "../../src/flow.ts";
 import { statusSteps } from "../../src/timeinstatus.ts";
 import type { ChangeHistory } from "../../src/types.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "../helpers.ts";
@@ -12,7 +19,7 @@ import { settings } from "./settings.ts";
 const STATUS_IDS = ["1", "2", "3", "4", "5", "6"]; // "2" and "5" share a column; "6" is on none
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
 
-test("stays: never overlap, match statusSteps, cover the time without gaps, and a later until only adds", () =>
+test("stays: never overlap, match statusSteps, the open stay is never guessed, and a later until only adds", () =>
   hegel.test((tc) => {
     const n = tc.draw(gs.integers({ minValue: 0, maxValue: 10 }));
     const created = tc.draw(
@@ -54,6 +61,17 @@ test("stays: never overlap, match statusSteps, cover the time without gaps, and 
     expect(
       stays.filter((s) => s.leftAt !== null).map((s): unknown[] => [s.column, s.enteredAt, s.leftAt, s.seconds]),
     ).toEqual(leaves.map((s) => [s.column, s.columnEnteredAt, s.at, s.columnSeconds]));
+    // The open stay, with or without gaps: in the column at until, from the last change of column
+    // (or creation), and only when no change since then has an unknown start (a gap).
+    const colOf = (id: string | null) => cols.find((c) => c.statusIds.includes(id ?? ""))?.name ?? null;
+    const steps = statusSteps(histories, created, cols);
+    const j = steps.findLastIndex((s) => colOf(s.fromId) !== colOf(s.toId));
+    const entry = j >= 0 ? steps[j]!.at : created > 0 ? created : null;
+    const nowColumn = colOf(n ? cur : first);
+    const known = entry !== null && entry <= until && steps.slice(j + 1).every((s) => s.seconds !== null);
+    expect(stays.filter((s) => s.leftAt === null).map((s) => [s.column, s.enteredAt])).toEqual(
+      nowColumn !== null && known ? [[nowColumn, entry]] : [],
+    );
     // Without gaps, a usable creation time and statuses off the board, the stays cover creation to until.
     const offBoard = board && [first, ...histories.map((h) => h.items[0]!.to)].includes("6");
     if (!gaps && created === T0 && !offBoard) {
@@ -67,7 +85,7 @@ test("stays: never overlap, match statusSteps, cover the time without gaps, and 
     expect(ended(staysFor(card, columns, cut, statuses))).toEqual(ended(stays));
   }, settings(1000)));
 
-test("column stats: percentiles are ordered and within the range; a longer stay is never less slow", () =>
+test("column stats: percentiles are ordered and within the range; a longer time is never less slow", () =>
   hegel.test((tc) => {
     const seconds = tc.draw(
       gs.arrays(gs.integers({ minValue: 0, maxValue: 90 * 86_400 }), { minSize: 1, maxSize: 40 }),
@@ -86,23 +104,24 @@ test("column stats: percentiles are ordered and within the range; a longer stay 
       until: T0,
       issues: 0,
       truncated: false,
-      minStays: 10,
+      minCards: 10,
       columns: [s],
       toDone: new Map(),
     };
-    const stay = (sec: number): Stay => ({
-      issueId: "1",
-      key: "A-1",
-      type: null,
+    const time = (sec: number): ColumnTime => ({
       column: "Review",
+      seconds: sec,
+      visits: 1,
+      complete: true,
+      open: true,
       enteredAt: T0 - sec * 1000,
       leftAt: null,
-      seconds: sec,
-      visit: 1,
+      final: false,
     });
     const a = tc.draw(gs.integers({ minValue: 0, maxValue: 200 * 86_400 }));
     const longer = a + tc.draw(gs.integers({ minValue: 0, maxValue: 30 * 86_400 }));
-    const kinds = [judgeStay(stay(a), b).kind, judgeStay(stay(longer), b).kind];
+    const kinds = [judgeColumnTime(time(a), b).kind, judgeColumnTime(time(longer), b).kind];
     if (s.n < 10) expect(kinds).toEqual(["unknown", "unknown"]);
     else if (kinds[0] === "slow") expect(kinds[1]).toBe("slow");
+    if (kinds[0] === "slow") expect(a).toBeGreaterThanOrEqual(Math.max(MIN_SLOW_SECONDS, s.p85Seconds + 1));
   }, settings(500)));

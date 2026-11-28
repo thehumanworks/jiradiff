@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { baseline, columnStats, judgeStay, percentile, type Stay, staysFor, usualPhrase } from "../src/flow.ts";
+import {
+  baseline,
+  type ColumnTime,
+  columnStats,
+  columnTimes,
+  judgeColumnTime,
+  judgedInWindow,
+  percentile,
+  type Stay,
+  staysFor,
+  usualPhrase,
+} from "../src/flow.ts";
 import type { IssueRecord, Scope } from "../src/types.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "./helpers.ts";
 
@@ -65,6 +76,12 @@ describe("staysFor", () => {
         .map(brief)
         .at(-1),
     ).toEqual(["In Progress", 2, "open", 2, true]);
+    // Per column, the total over the visits; In Progress was left forward (final), Review is open.
+    expect(columnTimes(stays).map((t) => [t.column, t.seconds / 3600, t.visits, t.open, t.final])).toEqual([
+      ["To Do", 2, 1, false, true],
+      ["In Progress", 10, 2, false, true],
+      ["Review", 8, 2, true, false],
+    ]);
   });
 
   test("a gap in the changelog drops the stays whose start it hides, and nothing is guessed", () => {
@@ -77,6 +94,12 @@ describe("staysFor", () => {
       ["To Do", 2, "ended", 1, false],
       ["Done", 4, "open", 1, false],
     ]);
+    // A gap hides when the card came back to In Progress: no open stay there.
+    const back = card("A-5", [
+      [2, "1", "3"],
+      [6, "2", "5"],
+    ]);
+    expect(staysFor(back, BOARD.columns, created + 10 * H).map(brief)).toEqual([["To Do", 2, "ended", 1, false]]);
     // An unknown creation time: no first stay.
     expect(staysFor({ ...c, created: 0 }, BOARD.columns, created + 10 * H).map((s) => s.column)).toEqual(["Done"]);
     // A creation time later than the changes (imported issues): the stays after the first change still count.
@@ -101,7 +124,7 @@ describe("staysFor", () => {
 
 describe("baseline and verdicts", () => {
   const until = created + 1000 * H;
-  // Cards that each spend `h` hours in Review, then go to Done.
+  // Cards that each spend 1 hour in In Progress and `h` hours in Review, then go to Done.
   const reviewed = (n: number, h: (i: number) => number): IssueRecord[] =>
     Array.from({ length: n }, (_, i) =>
       card(`R-${i}`, [
@@ -110,65 +133,122 @@ describe("baseline and verdicts", () => {
         [2 + h(i), "3", "4"],
       ]),
     );
-  const open = (hours: number): Stay => ({
-    issueId: "x",
-    key: "X-1",
-    type: "Story",
-    column: "Review",
-    enteredAt: until - hours * H,
+  const time = (column: string, seconds: number, over: Partial<ColumnTime> = {}): ColumnTime => ({
+    column,
+    seconds,
+    visits: 1,
+    complete: true,
+    open: true,
+    enteredAt: until - seconds * 1000,
     leftAt: null,
-    seconds: hours * 3600,
-    visit: 1,
+    final: false,
+    ...over,
   });
+  const at = (b: ReturnType<typeof baseline>, column: string) => b.columns.find((c) => c.column === column)!;
 
-  test("only in-progress columns, each visit counted; time to done per column", () => {
-    const b = baseline(
-      reviewed(3, () => 10),
-      BOARD,
-      until,
-      { statuses },
-    );
-    expect(b.columns.map((c) => [c.column, c.n])).toEqual([
-      ["In Progress", 3],
-      ["Review", 3],
+  test("one sample per done card and column, its total over all visits; open cards only in toDone", () => {
+    // Review 10h, back to In Progress for 1h, Review 10h again, then done: one Review sample of 20h.
+    const bounced = card("B-1", [
+      [1, "1", "2"],
+      [2, "2", "3"],
+      [12, "3", "2"],
+      [13, "2", "3"],
+      [23, "3", "4"],
     ]);
-    expect(b.toDone.get("In Progress")).toEqual(Array(3).fill({ staySeconds: 3600, toDoneSeconds: 11 * 3600 }));
+    const stillInReview = card("O-1", [
+      [1, "1", "2"],
+      [2, "2", "3"],
+    ]);
+    const done = [...reviewed(3, () => 10), bounced];
+    const b = baseline([...done, stillInReview], BOARD, until, { statuses });
+    expect(b.columns.map((c) => [c.column, c.n, c.maxSeconds / 3600])).toEqual([
+      ["In Progress", 4, 2],
+      ["Review", 4, 20],
+    ]);
+    expect(baseline(done, BOARD, until, { statuses }).columns).toEqual(b.columns);
+    expect(b.toDone.get("In Progress")).toEqual([
+      ...Array(3).fill({ staySeconds: 3600, toDoneSeconds: 11 * 3600 }),
+      { staySeconds: 2 * 3600, toDoneSeconds: 22 * 3600 },
+      { staySeconds: 3600, toDoneSeconds: null, openSeconds: 999 * 3600 },
+    ]);
     expect(b.toDone.has("To Do")).toBe(false);
-    // Cards of other scopes, and stays that ended before `since`, do not count.
-    const other = reviewed(2, () => 10).map((c) => ({ ...c, inScopeIds: ["board:2"] }));
+    // Cards of other scopes do not count; a card done exactly at `since` is out, one a millisecond later is in.
+    const other = done.map((c) => ({ ...c, inScopeIds: ["board:2"] }));
     expect(baseline(other, BOARD, until, { statuses }).columns).toEqual([]);
-    expect(
-      baseline(
-        reviewed(3, () => 10),
-        BOARD,
-        until,
-        { statuses, since: created + 50 * H },
-      ).columns,
-    ).toEqual([]);
+    const three = reviewed(3, () => 10); // done at 12h
+    expect(baseline(three, BOARD, until, { statuses, since: created + 12 * H }).columns).toEqual([]);
+    expect(at(baseline(three, BOARD, until, { statuses, since: created + 12 * H - 1 }), "Review").n).toBe(3);
   });
 
-  test("slow needs 10 completed stays, above p85 and at least twice the median; fast only for ended stays", () => {
-    const nine = baseline(
-      reviewed(9, (i) => 10 + i),
+  test("a reopened card: toDone runs to the first done after entering; the sample to the first done in the window", () => {
+    // In Progress 1h, done at 2h, reopened at 3h, In Progress 5h more, done at 8h.
+    const reopened = card("D-1", [
+      [1, "1", "2"],
+      [2, "2", "4"],
+      [3, "4", "2"],
+      [8, "2", "4"],
+    ]);
+    const b = baseline([reopened], BOARD, until, { statuses });
+    expect(b.toDone.get("In Progress")).toEqual([{ staySeconds: 3600, toDoneSeconds: 3600 }]);
+    expect(at(b, "In Progress").maxSeconds).toBe(3600);
+    const late = baseline([reopened], BOARD, until, { statuses, since: created + 2.5 * H });
+    expect(at(late, "In Progress").maxSeconds).toBe(6 * 3600);
+    expect(late.toDone.get("In Progress")).toBeUndefined();
+  });
+
+  test("slow: 10 cards, above p85 (not equal), at least twice the median and 4h; fast: final and below p15", () => {
+    // Review: seven cards 10h, three 40h. Median and p15 10h, p85 40h.
+    const b = baseline(
+      reviewed(10, (i) => (i < 7 ? 10 : 40)),
       BOARD,
       until,
       { statuses },
     );
-    expect(judgeStay(open(100), nine).kind).toBe("unknown");
-    const b = baseline(
-      reviewed(10, (i) => 10 + i),
+    expect([at(b, "Review").medianSeconds, at(b, "Review").p15Seconds, at(b, "Review").p85Seconds]).toEqual([
+      10 * 3600,
+      10 * 3600,
+      40 * 3600,
+    ]);
+    expect(judgeColumnTime(time("Review", 40 * 3600), b).kind).toBe("usual");
+    const slow = judgeColumnTime(time("Review", 40 * 3600 + 1), b);
+    expect([slow.kind, slow.ratio]).toEqual(["slow", (40 * 3600 + 1) / (10 * 3600)]);
+    const nine = baseline(
+      reviewed(9, (i) => (i < 7 ? 10 : 40)),
       BOARD,
       until,
       { statuses },
-    ); // 10h..19h, median 14.5h, p85 17.65h
-    const review = b.columns.find((c) => c.column === "Review")!;
-    expect([review.medianSeconds, review.p85Seconds]).toEqual([52_200, 63_540]);
-    expect(judgeStay(open(28), b).kind).toBe("usual"); // above p85, but under twice the median
-    const slow = judgeStay(open(29), b);
-    expect([slow.kind, slow.ratio]).toEqual(["slow", 2]);
-    expect(judgeStay(open(1), b).kind).toBe("usual"); // still open: not "passed quickly"
-    expect(judgeStay({ ...open(1), leftAt: until }, b).kind).toBe("fast");
-    expect(judgeStay({ ...open(50), column: "To Do" }, b)).toEqual({ kind: "unknown", ratio: null, stats: null });
+    );
+    expect(judgeColumnTime(time("Review", 100 * 3600), nine).kind).toBe("unknown");
+    // Fast needs a final time below p15: not while open, not after a move back, not at p15 itself.
+    const left = { open: false, leftAt: until, final: true };
+    expect(judgeColumnTime(time("Review", 10 * 3600 - 1, left), b).kind).toBe("fast");
+    expect(judgeColumnTime(time("Review", 10 * 3600, left), b).kind).toBe("usual");
+    expect(judgeColumnTime(time("Review", 3600), b).kind).toBe("usual");
+    expect(judgeColumnTime(time("Review", 3600, { ...left, final: false }), b).kind).toBe("usual");
+    expect(judgeColumnTime(time("To Do", 900 * 3600), b)).toEqual({ kind: "unknown", ratio: null, stats: null });
+
+    // Two Review visits of 25h each: each alone is usual, the 50h total is slow.
+    const bouncing = card("B-2", [
+      [1, "1", "2"],
+      [2, "2", "3"],
+      [27, "3", "2"],
+      [28, "2", "3"],
+    ]);
+    const review = columnTimes(staysFor(bouncing, BOARD.columns, created + 53 * H)).find((t) => t.column === "Review")!;
+    expect([review.seconds / 3600, review.visits, review.open]).toEqual([50, 2, true]);
+    expect(judgeColumnTime(review, b).kind).toBe("slow");
+    expect([judgedInWindow(review, until), judgedInWindow(time("Review", 1, left), until - 1)]).toEqual([true, true]);
+    expect(judgedInWindow(time("Review", 1, left), until)).toBe(false);
+
+    // A column automation passes in no time (median 0): slow only from 4h on, with no ratio.
+    const instant = baseline(
+      reviewed(10, () => 0),
+      BOARD,
+      until,
+      { statuses },
+    );
+    expect(judgeColumnTime(time("Review", 4 * 3600 - 1), instant).kind).toBe("usual");
+    expect(judgeColumnTime(time("Review", 4 * 3600), instant)).toMatchObject({ kind: "slow", ratio: null });
   });
 
   test("a scope without a board judges per status", () => {
@@ -176,6 +256,6 @@ describe("baseline and verdicts", () => {
     const cards = reviewed(10, (i) => 10 + i).map((c) => ({ ...c, inScopeIds: ["jql:1"] }));
     const b = baseline(cards, jql, until, { statuses });
     expect(b.columns.map((c) => c.column)).toEqual(["In Progress", "Review"]);
-    expect(judgeStay(open(29), b).kind).toBe("slow");
+    expect(judgeColumnTime(time("Review", 29 * 3600), b).kind).toBe("slow");
   });
 });
