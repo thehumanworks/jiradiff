@@ -248,6 +248,12 @@ describe("time in status and column", () => {
     // The second change leaves Review, but the first one entered In Progress: something is missing.
     const gap = diffIssue(issue({ histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("3", "4")])] }), context());
     expect(steps(gap)).toEqual([["Review", null, null]]);
+    // A creation time after the first change: that stay is unknown, and so is the column it began.
+    const late = diffIssue(issue({ created: inWindow(2), histories: [hist(inWindow(1), [statusItem("2", "5")]), hist(inWindow(3), [statusItem("5", "3")])] }), context());
+    expect(steps(late)).toEqual([
+      ["In Progress", null, undefined],
+      ["Blocked", S(2), null],
+    ]);
   });
 });
 

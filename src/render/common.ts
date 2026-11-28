@@ -86,7 +86,8 @@ export function describeColumn(c: FieldChange): string | null {
   if (!c.column) return null;
   if (c.column.from === c.column.to) return null;
   const left = (c.steps ?? []).find((s) => s.column === c.column!.from && typeof s.columnSeconds === "number" && s.columnEnteredAt !== s.enteredAt);
-  return `column ${dash(c.column.from ?? "off board")}${timeSuffix(left?.columnSeconds)} → ${dash(c.column.to ?? "off board")}`;
+  const time = typeof left?.columnSeconds === "number" ? ` after ${formatElapsed(left.columnSeconds)}` : "";
+  return `column ${dash(c.column.from ?? "off board")} → ${dash(c.column.to ?? "off board")}${time}`;
 }
 
 /** Changed lines of a text field, at most `max` lines. */

@@ -13,7 +13,7 @@ export interface StatusStep {
   toId: string | null;
   /** When the issue entered `from`: the previous status change, or the issue's creation. Null when unknown. */
   enteredAt: number | null;
-  /** Whole seconds spent in `from`. Null when unknown. */
+  /** Elapsed whole seconds spent in `from`, rounded down. Null when unknown. */
   seconds: number | null;
   /** With board columns: the column of `from`, null when `from` is on no column. */
   column?: string | null;
@@ -38,7 +38,7 @@ export function statusSteps(histories: ChangeHistory[], created: number | null, 
   const sorted = [...histories].sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id));
   const columnOf = (id: string | null): string | null => (id ? columns?.find((c) => c.statusIds.includes(id))?.name ?? null : null);
   const known = (t: number | null | undefined): t is number => typeof t === "number" && Number.isFinite(t) && t > 0;
-  const span = (from: number | null, to: number): number | null => (from !== null && to >= from ? Math.round((to - from) / 1000) : null);
+  const span = (from: number | null, to: number): number | null => (from !== null && to >= from ? Math.floor((to - from) / 1000) : null);
 
   const out: StatusStep[] = [];
   let enteredAt: number | null = known(created) ? created : null;
@@ -51,6 +51,8 @@ export function statusSteps(histories: ChangeHistory[], created: number | null, 
       const toId = blank(item.to);
       if (prevToId !== undefined && prevToId !== fromId) enteredAt = columnEnteredAt = null; // A gap in the changelog.
       const seconds = span(enteredAt, h.at);
+      // A change before the entry time (a creation time later than the history): the column's start is unknown too.
+      if (seconds === null) columnEnteredAt = null;
       const step: StatusStep = {
         at: h.at,
         from: blank(item.fromText),

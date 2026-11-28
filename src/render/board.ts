@@ -146,9 +146,9 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       const move = { from: colName(start), to: colName(end) };
       // Time in the column it left. Step columns follow the issue's primary scope, so other boards show none.
       const seconds = !st?.steps?.length ? null : byStatus ? st.steps[0]!.seconds : scopeId === d.primaryScopeId ? st.steps.find((s) => s.columnSeconds !== undefined)?.columnSeconds ?? null : null;
-      // "6d 4h in Review" says where the card came from, and comes first so a narrow card keeps it.
+      // "6d 4h in column Review" says where the card came from, and comes first so a narrow card keeps it.
       const time = seconds === null || start === null ? undefined : formatElapsed(seconds);
-      place(end, { ...base, kind: "moved", back, move, detail, time, note: join([time ? `${time} in ${nameOf(start)}` : `from ${nameOf(start)}`, detail]) });
+      place(end, { ...base, kind: "moved", back, move, detail, time, note: join([time ? `${time} in ${byStatus ? "status" : "column"} ${nameOf(start)}` : `from ${nameOf(start)}`, detail]) });
       place(start, { ...base, kind: "gone", back, move, attention: 0, note: `moved to ${nameOf(end)}` });
     } else {
       place(end, { ...base, kind: "changed", note: join([st ? `${st.from} → ${st.to}` : null, detail]) || "changed" });

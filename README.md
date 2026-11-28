@@ -131,7 +131,7 @@ Names also forgive small differences:
 
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
-- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown.
+- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down.
 - The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope.
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
@@ -152,7 +152,7 @@ Names also forgive small differences:
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
-- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in Review` (in the HTML report, `after 6d 4h` below the move).
+- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in column Review` (in the HTML report, `after 6d 4h` below the move). A card that left its start column more than once shows the time of the first stay. Column times follow the board of the issue's primary scope (the section it is listed in); on other boards the card shows no time.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
 - Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
@@ -404,8 +404,8 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
       "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false,
       "steps": [{                                                                            // status only: one per status change in the window
         "at": "...", "from": "Review", "fromId": "10002", "to": "Done", "toId": "10001",    // when it left "from" for "to"
-        "enteredAt": "...", "seconds": 518400,                                               // when it entered "from"; whole seconds in it (null when unknown)
-        "column": "Review", "columnEnteredAt": "...", "columnSeconds": 518400                // board scopes; the last two only when the step leaves the column
+        "enteredAt": "...", "seconds": 518400,                                               // when it entered "from"; elapsed whole seconds in it, rounded down (null when unknown)
+        "column": "Review", "columnEnteredAt": "...", "columnSeconds": 518400                // board scopes, columns of the issue's primary scope; the last two only when the step leaves the column
       }]
     }],
     "comments": [{ "id": "...", "author": "...", "authorIsBot": false, "created": "...", "updated": "...", "edited": false, "body": "plain text" }],
