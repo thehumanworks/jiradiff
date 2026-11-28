@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { argsFromQuery, controlsHtml, queryFromArgs, scopeKey, serve, startLink, type Backend, type Running } from "../src/server.ts";
 import { UsageError, type DiffArgs } from "../src/service.ts";
+import { formatDateTime } from "../src/time.ts";
 import { sampleReport } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
@@ -147,13 +148,18 @@ describe("since=last-visit", () => {
         return { report: r };
       },
     };
-    own = await serve({ host: "127.0.0.1", port: 0, token: TOKEN, config: {}, configPath: null, backend: windowed, cacheSeconds: 0, log: () => {} });
+    const config = { views: { past: { boards: [42], since: "last-visit", until: "yesterday" } } };
+    own = await serve({ host: "127.0.0.1", port: 0, token: TOKEN, config, configPath: null, backend: windowed, cacheSeconds: 0, log: () => {} });
   });
   afterAll(async () => {
     await own.close();
   });
-  const page = (path: string, jar = ""): Promise<Response> => fetch(`${own.url}${path}`, { headers: { Cookie: `jiradiff_token=${TOKEN}${jar ? `; ${jar}` : ""}` }, redirect: "manual" });
-  const entry = (board: string, from: number, to: number): string => `${scopeKey({ board: [board], filter: [], project: [], jql: [] })}:${from.toString(36)}:${to.toString(36)}`;
+  const page = (path: string, jar = "", init: { method?: string; headers?: Record<string, string> } = {}): Promise<Response> =>
+    fetch(`${own.url}${path}`, { ...init, headers: { Cookie: `jiradiff_token=${TOKEN}${jar ? `; ${jar}` : ""}`, ...init.headers }, redirect: "manual" });
+  const entry = (board: string, from: number, to: number, prev?: number): string =>
+    `${scopeKey({ board: [board], filter: [], project: [], jql: [] })}:${from.toString(36)}:${to.toString(36)}${prev === undefined ? "" : `:${prev.toString(36)}`}`;
+  const prevLink = (from: number, to: number): string =>
+    `Previous: <a href="/?board=42&amp;since=${encodeURIComponent(new Date(from).toISOString())}&amp;until=${encodeURIComponent(new Date(to).toISOString())}">${formatDateTime(from, "UTC", false)} → ${formatDateTime(to, "UTC", false)}</a>`;
   const stored = (r: Response): string[] => /^jiradiff_seen=([^;]*)/.exec(r.headers.get("set-cookie") ?? "")?.[1]?.split(".") ?? [];
 
   test("the form's button asks for since=last-visit", async () => {
@@ -166,7 +172,8 @@ describe("since=last-visit", () => {
     const first = await page("/?board=42&since=last-visit");
     expect(seen.at(-1)).toBe("24h");
     const html = await first.text();
-    expect(html).toContain("No earlier visit to this scope in this browser, so this shows the last 24 hours.");
+    expect(html).toContain("No recent visit remembered for this scope in this browser, so this shows the last 24 hours.");
+    expect(html).not.toContain("Previous:");
     expect(html).toContain('<input name="since" value="last-visit"');
     expect(first.headers.get("set-cookie")).toMatch(/^jiradiff_seen=[\w-]{11}:[0-9a-z]+:[0-9a-z]+; HttpOnly; SameSite=Lax; Path=\/; Max-Age=2592000$/);
     const [key, from] = stored(first)[0]!.split(":");
@@ -175,7 +182,39 @@ describe("since=last-visit", () => {
     const reload = await page("/?board=42&since=last-visit", first.headers.get("set-cookie")!.split(";")[0]!);
     expect(seen.at(-1)).toBe(new Date(parseInt(from!, 36)).toISOString());
     expect(reload.headers.get("set-cookie")).toBeNull();
-    expect(await reload.text()).toContain("Since your last visit in this browser.");
+    const again = await reload.text();
+    expect(again).toContain(`Since your last visit (${formatDateTime(parseInt(from!, 36), "UTC", false)}).</p>`);
+    expect(again).not.toContain("Previous:"); // nothing before the first visit
+
+    // A HEAD request or a prefetch serves the page but is not a visit: the stored time stays.
+    const old = `jiradiff_seen=${entry("42", Date.now() - 26 * 3_600_000, Date.now() - 2 * 3_600_000)}`;
+    const head = await page("/?board=42&since=last-visit", old, { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("set-cookie")).toBeNull();
+    for (const purpose of [{ "Sec-Purpose": "prefetch;prerender" }, { Purpose: "prefetch" }] as Array<Record<string, string>>) {
+      const pre = await page("/?board=42&since=last-visit", old, { headers: purpose });
+      expect(pre.status).toBe(200);
+      expect(pre.headers.get("set-cookie")).toBeNull();
+    }
+  });
+
+  test("after the marker moved, the page links to the window before; so does a reload of it", async () => {
+    const now = Date.now();
+    const [a, b] = [now - 26 * 3_600_000, now - 2 * 3_600_000];
+    const r = await page("/?board=42&since=last-visit", `jiradiff_seen=${entry("42", a, b)}`);
+    expect(await r.text()).toContain(`Since your last visit (${formatDateTime(b, "UTC", false)}). ${prevLink(a, b)}</p>`);
+    const [, from, , prev] = stored(r)[0]!.split(":");
+    expect([from, prev]).toEqual([b.toString(36), a.toString(36)]);
+
+    // A reload within the grace time shows the same window and the same link.
+    const reload = await page("/?board=42&since=last-visit", `jiradiff_seen=${entry("42", b, now - 60_000, a)}`);
+    expect(seen.at(-1)).toBe(new Date(b).toISOString());
+    expect(reload.headers.get("set-cookie")).toBeNull();
+    expect(await reload.text()).toContain(prevLink(a, b));
+
+    // A stored window longer than 30 days is cut to 30 days.
+    const long = await page("/?board=42&since=last-visit", `jiradiff_seen=${entry("42", b - 90 * 86_400_000, b)}`);
+    expect(await long.text()).toContain(prevLink(b - 30 * 86_400_000, b));
   });
 
   test("a later visit starts where the last one ended and moves it to now; other scopes are kept apart", async () => {
@@ -192,7 +231,7 @@ describe("since=last-visit", () => {
     // Board 7 has its own last visit; board 8 has none yet.
     await page("/?board=7&since=last-visit", `jiradiff_seen=${other}`);
     expect(seen.at(-1)).toBe(new Date(now - 30 * 3_600_000).toISOString());
-    expect(await (await page("/?board=8&since=last-visit", `jiradiff_seen=${other}`)).text()).toContain("No earlier visit");
+    expect(await (await page("/?board=8&since=last-visit", `jiradiff_seen=${other}`)).text()).toContain("No recent visit");
   });
 
   test("at most 20 scopes are kept, newest first; other windows leave the stored time alone", async () => {
@@ -209,9 +248,10 @@ describe("since=last-visit", () => {
     for (const bad of ["%%%", "x".repeat(5000), `${entry("42", now - 1000, now - 10 * 3_600_000)}`, entry("42", now, now + 3_600_000), "a:b:c.."]) {
       const r = await page("/?board=42&since=last-visit", `jiradiff_seen=${bad}`);
       expect(r.status).toBe(200);
-      expect(await r.text()).toContain("No earlier visit");
+      expect(await r.text()).toContain("No recent visit");
     }
     expect((await page("/?board=42&since=last-visit&until=yesterday")).status).toBe(400);
+    expect((await page("/?view=past")).status).toBe(400); // a saved view with since last-visit and an until
   });
 });
 

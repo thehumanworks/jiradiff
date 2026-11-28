@@ -23,6 +23,7 @@ import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import type { Report } from "./report.ts";
 import { UsageError, envClient, isLastVisit, loadReport, runLookup, settingsFrom, type ClientFactory, type DiffArgs } from "./service.ts";
+import { formatDateTime } from "./time.ts";
 
 export interface Pickers {
   boards: Array<{ id: number; name: string; projectKey?: string }>;
@@ -129,19 +130,27 @@ export function startLink(base: string, a: DiffArgs, token: string): string {
   return `${base}/?${query ? `${query}&` : ""}token=${encodeURIComponent(token)}`;
 }
 
-// `since=last-visit`: the web view remembers, per browser and per scope, the end of the last report
-// viewed that way, in an HttpOnly cookie. The value holds no Jira data: per scope a hash of the
-// scope and two times, "<key>:<from>:<to>" in base 36 milliseconds, newest first, joined by ".".
+// `since=last-visit`: the web view remembers, per browser and per scope, the window of the last
+// report viewed that way, in an HttpOnly cookie. The value holds no Jira data: per scope a hash of
+// the scope and up to three times in base 36 milliseconds, "<key>:<from>:<to>[:<prev>]", newest
+// first, joined by ".". from → to is the last window shown; prev → from is the one before it,
+// which the page links to.
 const SEEN = "jiradiff_seen";
 const SEEN_MAX = 20; // remembered scopes; the one used longest ago is dropped
 const SEEN_DAYS = 30;
-/** A reload this soon after a visit shows that visit's window again instead of the minutes since. */
-export const LAST_VISIT_GRACE = 5 * 60_000;
+const DAY_MS = 86_400_000;
+/**
+ * A visit this soon after the last one counts as a reload and shows that visit's window again:
+ * long enough to read a report over coffee and come back to it. A reload does not move the
+ * stored time, so reloading cannot stretch it.
+ */
+export const LAST_VISIT_GRACE = 30 * 60_000;
 
 interface Seen {
   key: string;
   from: number;
   to: number;
+  prev?: number;
 }
 
 /** The scope a last visit belongs to: board, filter, project, JQL, where clause and view. */
@@ -157,14 +166,17 @@ export function readSeen(cookieHeader: string | undefined, now: number): Seen[] 
     .map((c) => c.trim())
     .find((c) => c.startsWith(`${SEEN}=`))
     ?.slice(SEEN.length + 1);
-  if (!raw || raw.length > 1000) return [];
+  if (!raw || raw.length > 1200) return [];
   const out: Seen[] = [];
   for (const part of raw.split(".")) {
-    const m = /^([\w-]{11}):([0-9a-z]{1,10}):([0-9a-z]{1,10})$/.exec(part);
+    const m = /^([\w-]{11}):([0-9a-z]{1,10}):([0-9a-z]{1,10})(?::([0-9a-z]{1,10}))?$/.exec(part);
     if (!m) continue;
-    const from = parseInt(m[2]!, 36);
     const to = parseInt(m[3]!, 36);
-    if (from < to && to <= now && now - to < SEEN_DAYS * 86_400_000 && !out.some((s) => s.key === m[1])) out.push({ key: m[1]!, from, to });
+    const from = Math.max(parseInt(m[2]!, 36), to - SEEN_DAYS * DAY_MS);
+    const prev = m[4] === undefined ? undefined : Math.max(parseInt(m[4], 36), from - SEEN_DAYS * DAY_MS);
+    if (from < to && to <= now && now - to < SEEN_DAYS * DAY_MS && !out.some((s) => s.key === m[1])) {
+      out.push({ key: m[1]!, from, to, ...(prev !== undefined && prev < from ? { prev } : {}) });
+    }
   }
   return out.slice(0, SEEN_MAX);
 }
@@ -172,7 +184,7 @@ export function readSeen(cookieHeader: string | undefined, now: number): Seen[] 
 function seenCookie(list: Seen[], secure: boolean): string {
   const value = list
     .slice(0, SEEN_MAX)
-    .map((s) => `${s.key}:${s.from.toString(36)}:${s.to.toString(36)}`)
+    .map((s) => `${s.key}:${s.from.toString(36)}:${s.to.toString(36)}${s.prev === undefined ? "" : `:${s.prev.toString(36)}`}`)
     .join(".");
   return `${SEEN}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SEEN_DAYS * 86_400}${secure ? "; Secure" : ""}`;
 }
@@ -418,26 +430,44 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         // since=last-visit (in the query or the view): the window starts where this browser's last
         // such report of this scope ended. A reload within the grace time shows the same window again.
         let sinceSpec: string | undefined;
+        let untilSpec: string | undefined;
         try {
-          sinceSpec = settingsFrom(args, o.config, false).sinceSpec;
+          ({ sinceSpec, untilSpec } = settingsFrom(args, o.config, false));
         } catch {
           sinceSpec = args.since; // An unknown view: the report below says so.
         }
+        const lastVisit = isLastVisit(sinceSpec);
         const now = Date.now();
         const key = scopeKey(args);
-        const seen = isLastVisit(sinceSpec) ? readSeen(req.headers.cookie, now) : [];
+        const seen = lastVisit ? readSeen(req.headers.cookie, now) : [];
         const last = seen.find((s) => s.key === key);
         const reload = last !== undefined && now - last.to < LAST_VISIT_GRACE;
-        if (isLastVisit(sinceSpec) && !["", "now"].includes((args.until ?? args.to ?? "").toLowerCase())) {
+        if (lastVisit && !["", "now"].includes((untilSpec ?? "").trim().toLowerCase())) {
           throw new UsageError('since "last-visit" counts to now: leave "To" empty.');
         }
-        const reportArgs = isLastVisit(sinceSpec) ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h" } : args;
+        const reportArgs = lastVisit ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h", until: undefined, to: undefined } : args;
         const { report: r, extras } = await report(reportArgs);
         const headers: Record<string, string> = {};
         let note = "";
-        if (isLastVisit(sinceSpec)) {
-          note = last ? `<p class="win">Since your last visit in this browser.</p>` : `<p class="win">No earlier visit to this scope in this browser, so this shows the last 24 hours.</p>`;
-          if (!reload) headers["Set-Cookie"] = seenCookie([{ key, from: r.window.since, to: r.window.until }, ...seen.filter((s) => s.key !== key)], secure);
+        if (lastVisit) {
+          const tz = r.window.timezone;
+          // The window before the one shown, so a visit after the grace time does not lose it.
+          const before = !last ? null : reload ? (last.prev === undefined ? null : [last.prev, last.from]) : [last.from, last.to];
+          let link = "";
+          if (before) {
+            const q = new URLSearchParams(url.searchParams);
+            q.set("since", new Date(before[0]!).toISOString());
+            q.set("until", new Date(before[1]!).toISOString());
+            link = ` Previous: <a href="/?${esc(q.toString(), true)}">${esc(`${formatDateTime(before[0]!, tz, false)} → ${formatDateTime(before[1]!, tz, false)}`, true)}</a>`;
+          }
+          note = last
+            ? `<p class="win">Since your last visit (${esc(formatDateTime(r.window.since, tz, false), true)}).${link}</p>`
+            : `<p class="win">No recent visit remembered for this scope in this browser, so this shows the last 24 hours.</p>`;
+          // A HEAD request or a prefetch is not a visit: the user has not seen the report.
+          const prefetch = /prefetch|prerender/i.test(`${req.headers["sec-purpose"] ?? ""} ${req.headers.purpose ?? ""}`);
+          if (!reload && method === "GET" && !prefetch) {
+            headers["Set-Cookie"] = seenCookie([{ key, from: r.window.since, to: r.window.until, prev: last?.from }, ...seen.filter((s) => s.key !== key)], secure);
+          }
         }
         const maxRows = Number(url.searchParams.get("textLines") ?? 60);
         const page = renderHtml(r, { context: 2, maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60, brief: false, extras, controls: note + controlsHtml(args, p, views, false) });
