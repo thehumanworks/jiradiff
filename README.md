@@ -189,7 +189,7 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
   | Width | Layout |
   |---|---|
   | Under 720 px (phones) | Before above after. Board columns stacked, one per row. The issue list folds into a tap-to-open list. |
-  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 812 px wide); otherwise as many columns side by side as fit (two at 768 px). |
+  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 828 px wide); otherwise as many columns side by side as fit (two at 768 px). |
   | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
 
 - Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
