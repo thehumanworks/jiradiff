@@ -9,7 +9,7 @@
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer as createHttp, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttps } from "node:https";
@@ -22,7 +22,7 @@ import { McpServer } from "./mcp.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import type { Report } from "./report.ts";
-import { UsageError, envClient, loadReport, runLookup, type ClientFactory, type DiffArgs } from "./service.ts";
+import { UsageError, envClient, isLastVisit, loadReport, runLookup, settingsFrom, type ClientFactory, type DiffArgs } from "./service.ts";
 
 export interface Pickers {
   boards: Array<{ id: number; name: string; projectKey?: string }>;
@@ -129,6 +129,54 @@ export function startLink(base: string, a: DiffArgs, token: string): string {
   return `${base}/?${query ? `${query}&` : ""}token=${encodeURIComponent(token)}`;
 }
 
+// `since=last-visit`: the web view remembers, per browser and per scope, the end of the last report
+// viewed that way, in an HttpOnly cookie. The value holds no Jira data: per scope a hash of the
+// scope and two times, "<key>:<from>:<to>" in base 36 milliseconds, newest first, joined by ".".
+const SEEN = "jiradiff_seen";
+const SEEN_MAX = 20; // remembered scopes; the one used longest ago is dropped
+const SEEN_DAYS = 30;
+/** A reload this soon after a visit shows that visit's window again instead of the minutes since. */
+export const LAST_VISIT_GRACE = 5 * 60_000;
+
+interface Seen {
+  key: string;
+  from: number;
+  to: number;
+}
+
+/** The scope a last visit belongs to: board, filter, project, JQL, where clause and view. */
+export function scopeKey(a: DiffArgs): string {
+  const id = JSON.stringify([a.board ?? [], a.filter ?? [], a.project ?? [], a.jql ?? [], a.where ?? "", a.view ?? ""]);
+  return createHash("sha256").update(id).digest("base64url").slice(0, 11);
+}
+
+/** The remembered visits; anything malformed, too large, in the future or too old is left out. */
+export function readSeen(cookieHeader: string | undefined, now: number): Seen[] {
+  const raw = (cookieHeader ?? "")
+    .split(";")
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${SEEN}=`))
+    ?.slice(SEEN.length + 1);
+  if (!raw || raw.length > 1000) return [];
+  const out: Seen[] = [];
+  for (const part of raw.split(".")) {
+    const m = /^([\w-]{11}):([0-9a-z]{1,10}):([0-9a-z]{1,10})$/.exec(part);
+    if (!m) continue;
+    const from = parseInt(m[2]!, 36);
+    const to = parseInt(m[3]!, 36);
+    if (from < to && to <= now && now - to < SEEN_DAYS * 86_400_000 && !out.some((s) => s.key === m[1])) out.push({ key: m[1]!, from, to });
+  }
+  return out.slice(0, SEEN_MAX);
+}
+
+function seenCookie(list: Seen[], secure: boolean): string {
+  const value = list
+    .slice(0, SEEN_MAX)
+    .map((s) => `${s.key}:${s.from.toString(36)}:${s.to.toString(36)}`)
+    .join(".");
+  return `${SEEN}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SEEN_DAYS * 86_400}${secure ? "; Secure" : ""}`;
+}
+
 function hasScope(a: DiffArgs): boolean {
   return Boolean(a.board?.length || a.filter?.length || a.project?.length || a.jql?.length || a.view);
 }
@@ -188,12 +236,12 @@ export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], op
       : "",
     check("Hide changes made by bots", "ignoreBots", a["ignore-bots"]),
     check("Show unchanged cards on the board", "allCards", a["all-cards"]),
-    `<div class="actions"><button type="submit">Show changes</button><a href="/">Clear</a><span class="hint">Lists take several values, separated by commas.</span></div>`,
+    `<div class="actions"><button type="submit">Show changes</button><button type="submit" class="alt" name="lastVisit" value="1">Since my last visit</button><a href="/">Clear</a><span class="hint">Lists take several values, separated by commas.</span></div>`,
     `</form>`,
     list("dl-boards", (p?.boards ?? []).map((b) => [b.name, `board ${b.id}${b.projectKey ? ` · ${b.projectKey}` : ""}`])),
     list("dl-filters", (p?.filters ?? []).map((f) => [f.name, `filter ${f.id}`])),
     list("dl-projects", (p?.projects ?? []).map((x) => [x.key, x.name])),
-    list("dl-since", ["24h", "yesterday", "today", "monday", "7d", "14d", "30d"].map((v) => [v, v])),
+    list("dl-since", [["last-visit", "since my last visit"], ...["24h", "yesterday", "today", "monday", "7d", "14d", "30d"].map((v): [string, string] => [v, v])]),
     list("dl-until", ["now", "today", "yesterday"].map((v) => [v, v])),
     `</details>`,
   ];
@@ -354,6 +402,12 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
 
       if (url.pathname !== "/") return html(res, 404, renderPage({ title: "Not found", body: `<p>Nothing here. <a href="/">Start page</a></p>` }));
 
+      // The form's "Since my last visit" button: the same report address as typing since=last-visit.
+      if (url.searchParams.has("lastVisit")) {
+        const q = new URLSearchParams([...url.searchParams].filter(([k, v]) => v && k !== "lastVisit" && k !== "since"));
+        q.set("since", "last-visit");
+        return send(res, 303, "text/plain; charset=utf-8", "", { Location: `/?${q}` });
+      }
       const args = argsFromQuery(url.searchParams);
       const p = await pickers();
       if (!hasScope(args) && !o.config.defaultView) {
@@ -361,9 +415,33 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         return html(res, 200, renderPage({ title: "Jira diff", lead: "Choose a board, saved filter or project, and a time window.", controls: controlsHtml(args, p, views, true), body: viewLinks }));
       }
       try {
-        const { report: r, extras } = await report(args);
+        // since=last-visit (in the query or the view): the window starts where this browser's last
+        // such report of this scope ended. A reload within the grace time shows the same window again.
+        let sinceSpec: string | undefined;
+        try {
+          sinceSpec = settingsFrom(args, o.config, false).sinceSpec;
+        } catch {
+          sinceSpec = args.since; // An unknown view: the report below says so.
+        }
+        const now = Date.now();
+        const key = scopeKey(args);
+        const seen = isLastVisit(sinceSpec) ? readSeen(req.headers.cookie, now) : [];
+        const last = seen.find((s) => s.key === key);
+        const reload = last !== undefined && now - last.to < LAST_VISIT_GRACE;
+        if (isLastVisit(sinceSpec) && !["", "now"].includes((args.until ?? args.to ?? "").toLowerCase())) {
+          throw new UsageError('since "last-visit" counts to now: leave "To" empty.');
+        }
+        const reportArgs = isLastVisit(sinceSpec) ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h" } : args;
+        const { report: r, extras } = await report(reportArgs);
+        const headers: Record<string, string> = {};
+        let note = "";
+        if (isLastVisit(sinceSpec)) {
+          note = last ? `<p class="win">Since your last visit in this browser.</p>` : `<p class="win">No earlier visit to this scope in this browser, so this shows the last 24 hours.</p>`;
+          if (!reload) headers["Set-Cookie"] = seenCookie([{ key, from: r.window.since, to: r.window.until }, ...seen.filter((s) => s.key !== key)], secure);
+        }
         const maxRows = Number(url.searchParams.get("textLines") ?? 60);
-        return html(res, 200, renderHtml(r, { context: 2, maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60, brief: false, extras, controls: controlsHtml(args, p, views, false) }));
+        const page = renderHtml(r, { context: 2, maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60, brief: false, extras, controls: note + controlsHtml(args, p, views, false) });
+        return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
         const f = failure(err);
         return html(res, f.status, renderPage({ title: "Jira diff", controls: controlsHtml(args, p, views, true), body: `<p class="error" role="alert">${esc(f.message, true)}</p>` }));

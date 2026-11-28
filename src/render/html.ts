@@ -551,6 +551,7 @@ details.controls>summary{min-height:44px;display:flex;align-items:center;gap:8px
 .ctl .actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .ctl button{min-height:44px;padding:0 18px;font:500 14px var(--sans);color:var(--bg);background:var(--fg);border:1px solid var(--fg);border-radius:6px;cursor:pointer;transition:opacity .15s}
 .ctl button:hover{opacity:.85}
+.ctl button.alt{color:var(--fg);background:transparent;border-color:var(--line-strong)}
 .ctl .actions a{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--fg);font-weight:500}
 .ctl .actions a:hover{border-color:var(--line-strong)}
 .ctl .hint{font:12px var(--mono);color:var(--muted)}

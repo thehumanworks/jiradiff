@@ -147,6 +147,11 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
   };
 }
 
+/** `--since last-visit`: only the web view knows the last visit (a browser cookie), so it resolves it first. */
+export function isLastVisit(spec: string | undefined): boolean {
+  return spec?.trim().toLowerCase() === "last-visit";
+}
+
 function timeArg(spec: string, base: number, tz: string): number {
   try {
     return parseTime(spec, base, tz);
@@ -184,6 +189,9 @@ export interface Loaded {
 export async function load(args: DiffArgs, config: FileConfig, log: (s: string) => void, makeClient: ClientFactory = envClient(args, log)): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
   positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
+  if (isLastVisit(settings.sinceSpec)) {
+    throw new UsageError('since "last-visit" works only in the web view of jiradiff serve (the page at /), which remembers each browser\'s last visit. Give a time instead, e.g. 24h or monday.');
+  }
   const client = makeClient();
   const now = Date.now();
   const me = await client.myself();
