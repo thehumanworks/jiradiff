@@ -333,7 +333,9 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
   const report = (args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }> => {
     const key = JSON.stringify(args);
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < ttl) return hit.value;
+    const age = hit ? Date.now() - hit.at : -1;
+    // A negative age means the clock went back: the entry's age is unknown, so it is not reused.
+    if (hit && age >= 0 && age < ttl) return hit.value;
     const value = limit(() => backend.report(args));
     cache.set(key, { at: Date.now(), value });
     value.catch(() => cache.delete(key));

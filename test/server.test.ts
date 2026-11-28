@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { argsFromQuery, controlsHtml, queryFromArgs, scopeKey, serve, startLink, type Backend, type Running } from "../src/server.ts";
 import { UsageError, type DiffArgs } from "../src/service.ts";
@@ -198,6 +198,17 @@ describe("since=last-visit", () => {
       expect(pre.status).toBe(200);
       expect(pre.headers.get("set-cookie")).toBeNull();
     }
+
+    // A clock that goes back does not bring back a cached report (cacheSeconds is 0 here).
+    // Found by the state machine in test/property/lastvisit.test.ts.
+    const asked = seen.length;
+    setSystemTime(Date.now() - 60_000);
+    try {
+      await page("/?board=42&since=last-visit");
+    } finally {
+      setSystemTime();
+    }
+    expect(seen.length).toBe(asked + 1);
   });
 
   test("after the marker moved, the page links to the window before; so does a reload of it", async () => {
