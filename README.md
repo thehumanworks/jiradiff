@@ -527,6 +527,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
 | `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
+| `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |
