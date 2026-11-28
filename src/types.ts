@@ -69,6 +69,8 @@ export interface IssueRecord {
   leftScopeCandidateIds: string[];
   /** Scopes whose stalled-work read found the issue (in progress, no recent update). */
   stalledScopeIds?: string[];
+  /** Due date now (YYYY-MM-DD), or null when it has none. Only set by reads that ask for it (the history read). */
+  dueDate?: string | null;
 }
 
 export interface BoardColumn {

@@ -21,6 +21,8 @@ export interface ViewConfig {
   display?: string;
   /** Days without activity for the stalled rule (see --stalled-days); 0 turns it off. */
   stalledDays?: number;
+  /** How far back the history read goes, e.g. "12w" (see --history); 0 turns it off. */
+  history?: string | number;
 }
 
 export interface FileConfig {
@@ -35,6 +37,8 @@ export interface FileConfig {
   theme?: string;
   /** Default for --stalled-days. */
   stalledDays?: number;
+  /** Default for --history. */
+  history?: string | number;
   /** View used when no --board, --project, --jql or --view is given. */
   defaultView?: string;
   views?: Record<string, ViewConfig>;

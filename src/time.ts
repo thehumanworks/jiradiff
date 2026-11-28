@@ -156,6 +156,16 @@ export function parseTime(spec: string, now: number, tz: string): number {
   );
 }
 
+/** A length of time such as 12w, 84d or 36h, in milliseconds. "0" is 0. */
+export function parseDuration(spec: string): number {
+  const s = spec.trim().toLowerCase();
+  if (/^0+(\.0*)?$/.test(s)) return 0;
+  const m = /^(\d+(?:\.\d+)?)\s*([a-z]+)$/.exec(s);
+  const unit = m && UNITS.find(([re]) => re.test(m[2]!));
+  if (!m || !unit) throw new Error(`Cannot read the duration "${spec}". Examples: 12w, 84d, 36h, or 0 for off.`);
+  return Number(m[1]) * unit[1];
+}
+
 const pad = (n: number): string => String(n).padStart(2, "0");
 
 /** Format for JQL date clauses, which Jira reads in the API user's profile time zone. */

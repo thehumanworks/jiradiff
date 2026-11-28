@@ -113,6 +113,9 @@ Output
       --stalled-days <n>    Needs attention: in-progress issues with no change or
                             comment for n days (default 5; 0 turns it off;
                             only when the window ends now)
+      --history <d>         How far back the flow history goes (default 12w;
+                            0 turns it off). Read only, never saved to disk
+      --history-max <n>     Card limit per scope for the history (default 3000)
       --no-color            No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
                             ~/.config/jiradiff/config.json)
@@ -185,6 +188,8 @@ const OPTIONS = {
   "text-lines": { type: "string" },
   "max-issues": { type: "string" },
   "stalled-days": { type: "string" },
+  history: { type: "string" },
+  "history-max": { type: "string" },
   "no-color": { type: "boolean" },
   config: { type: "string" },
   verbose: { type: "boolean", short: "v" },

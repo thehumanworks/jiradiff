@@ -4,6 +4,7 @@
 
 import { createInterface } from "node:readline";
 import type { FileConfig } from "./config.ts";
+import { HistoryCache } from "./collect.ts";
 import { fieldCatalogListing, viewsListing, type Listing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
@@ -35,6 +36,8 @@ export interface McpOptions {
   configPath: string | null;
   makeClient?: ClientFactory;
   log?: (s: string) => void;
+  /** The flow history per scope, kept between calls. Default: a new one per server. */
+  historyCache?: HistoryCache;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -115,6 +118,12 @@ export const TOOLS: Tool[] = [
           minimum: 0,
           description:
             "Needs attention 'stalled': in-progress issues with no change or comment for this many days (default 5, 0 turns it off). Checked only when the window ends now.",
+        },
+        history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
         },
       },
       additionalProperties: false,
@@ -242,6 +251,9 @@ export function diffArgsFrom(a: Json): DiffArgs {
   const stalled = a.stalled_days;
   if (stalled !== undefined && (!Number.isInteger(Number(stalled)) || Number(stalled) < 0))
     throw new UsageError("stalled_days needs a whole number of at least 0.");
+  const historyMax = a.history_max;
+  if (historyMax !== undefined && (!Number.isInteger(Number(historyMax)) || Number(historyMax) < 1))
+    throw new UsageError("history_max needs a whole number of at least 1.");
   return {
     board: list(a.boards),
     filter: list(a.filters),
@@ -261,6 +273,8 @@ export function diffArgsFrom(a: Json): DiffArgs {
     "all-cards": flag(a.all_cards),
     "max-issues": max === undefined ? undefined : String(max),
     "stalled-days": stalled === undefined ? undefined : String(stalled),
+    history: text(a.history),
+    "history-max": historyMax === undefined ? undefined : String(historyMax),
   };
 }
 
@@ -293,9 +307,11 @@ export class McpServer {
   private readonly o: McpOptions;
   private readonly log: (s: string) => void;
   private readonly makeClient: ClientFactory;
+  private readonly historyCache: HistoryCache;
 
   constructor(o: McpOptions) {
     this.o = o;
+    this.historyCache = o.historyCache ?? new HistoryCache();
     this.log = o.log ?? ((s) => process.stderr.write(`${s}\n`));
     this.makeClient = o.makeClient ?? envClient({}, this.log);
   }
@@ -378,7 +394,9 @@ export class McpServer {
         if (!["json", "markdown", "text", "board"].includes(format))
           throw new UsageError(`Unknown format "${format}". Use json, markdown, text or board.`);
         const brief = Boolean(flag(a.brief));
-        const { report, boardExtras } = await loadReport(args, config, this.log, this.makeClient);
+        const { report, boardExtras } = await loadReport(args, config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
         if (format === "markdown") return renderMarkdown(report, { brief, textLines: 8 });
         if (format === "text") return renderText(report, { color: false, brief, textLines: 8, width: 120 });
         if (format === "board") {

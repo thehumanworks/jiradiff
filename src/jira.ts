@@ -187,6 +187,8 @@ export class JiraClient {
   private readonly maxRetries: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private bulkChangelogUnsupported = false;
+  /** Requests sent so far, retries included: to tell what a read cost. */
+  requests = 0;
 
   constructor(creds: JiraCredentials, opts: ClientOptions = {}) {
     this.baseUrl = creds.baseUrl.replace(/\/+$/, "");
@@ -205,6 +207,7 @@ export class JiraClient {
     const url = `${this.baseUrl}${path}`;
     for (let attempt = 0; ; attempt++) {
       this.log(`${method} ${path.split("?")[0]}${attempt ? ` (retry ${attempt})` : ""}`);
+      this.requests++;
       let res: Response;
       try {
         res = await this.fetchFn(url, {
@@ -433,6 +436,11 @@ export class JiraClient {
         return { issues: issues.slice(0, max), truncated: Boolean(nextPageToken) || issues.length > max };
     } while (nextPageToken);
     return { issues, truncated: false };
+  }
+
+  /** True once the bulk changelog endpoint was refused: changelogs then cost one request (or more) per issue. */
+  get changelogFallback(): boolean {
+    return this.bulkChangelogUnsupported;
   }
 
   /** Full changelog per issue id. Uses the bulk endpoint, and falls back to one request per issue. */

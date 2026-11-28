@@ -315,6 +315,7 @@ The message says how long, and since when the issue has been in its status, or o
 | `fields`, `since`, `until` | in a view | `--fields`, `--since`, `--until` |
 | `mode` (`"net"` or `"log"`) | in a view | `--log` |
 | `stalledDays` | top level or in a view | `--stalled-days` |
+| `history` (e.g. `"12w"`, or `0`) | top level or in a view | `--history` |
 
 ## Web view and API: `jiradiff serve`
 
@@ -347,7 +348,7 @@ The message says how long, and since when the issue has been in its status, or o
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, `history`, `historyMax`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
 ## MCP server for AI agents: `jiradiff mcp`
 
@@ -355,7 +356,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -447,6 +448,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
    With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
+   The flow history (for the coming flow analysis: the usual time per column, slow cards) is one more search per scope, see [Flow history](#flow-history). It is not read yet.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -460,6 +462,17 @@ Limits:
 - Stalled work is checked only for windows that end now: `updated` is the last update today, so it cannot tell what was quiet at a past `--until`. A change that moves `updated` without a changelog entry or comment (a work log, for example) keeps an issue out of the stalled search even when its changelog is quiet.
 - The stalled search names the category `statusCategory = "In Progress"`, Jira's English name, because Atlassian's JQL documentation does not say whether the category key (`indeterminate`) is accepted. On a site where that name does not match, the search finds nothing or fails with a warning; the other results are not affected.
 - The changelog shows what the API user is allowed to see.
+
+### Flow history
+
+The flow analysis, which is being built, compares a card's time in a column with the usual time there. That needs a history beyond the window: one more read per scope. **It does not run yet**; the options are accepted, so that configs and links keep working when it does.
+
+- `--history <duration>` sets how far back it goes: `12w` by default, `84d` or `8w` also work; `--history 0` turns it off. Also `history` in the config file or a view, `history` in the `serve` query and in MCP arguments.
+- `--history-max <n>` caps the cards per scope (default 3000); the cards updated most recently are kept, and a warning says when the cap cuts. Also `historyMax` in the `serve` query and `history_max` in MCP.
+- The search is `(<scope JQL>) AND (status CHANGED AFTER "<until − history>" OR statusCategory = "In Progress" OR (duedate IS NOT EMPTY AND statusCategory != "Done")) ORDER BY updated DESC`, on the scope's JQL without a kanban board's sub-filter, which hides old done cards. The date is written `yyyy/MM/dd HH:mm`, in the API user's profile time zone, like the other JQL dates. It asks for fields only, without comments, and then the full changelogs through the bulk request. Cards the window read already fetched are not read again.
+- Cost, an estimate not yet measured on a real site: on a 200-card board with about 15 cards done a week, 12 weeks are about 450 cards, so about 5 search pages and 2 to 15 changelog pages, about 7 to 20 requests. When Jira refuses the bulk changelog request, each card costs a request of its own (about 450); a warning gives the count.
+- Nothing is written to disk. `jiradiff serve` (and `jiradiff mcp`) keep each scope's history in memory, for 8 scopes at most: for 6 hours it is reused as it is; after that only the cards updated since the last read are read and merged in; once a day the scope is read again in full, which drops the cards that left it. The command line reads it fresh each run.
+- Not yet checked on a real site: that Jira Cloud accepts `status CHANGED AFTER` with this date format and is fast on a 12-week range, and the English category names `"In Progress"` and `"Done"` (as in the stalled search).
 
 ## Develop
 

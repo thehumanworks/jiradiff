@@ -424,6 +424,8 @@ describe("query and form", () => {
       "show-reverted": true,
       "all-fields": true,
       "max-issues": "50",
+      history: "0",
+      "history-max": "500",
     };
     const { from, to, ...same } = rest;
     expect(argsFromQuery(queryFromArgs(rest))).toMatchObject({ ...same, since: from, until: to });
