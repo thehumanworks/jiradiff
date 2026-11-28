@@ -8,6 +8,7 @@
 //   bun run test:mobile -- report.html       # any report made with --format html
 //   bun run test:mobile -- --shots out/      # also save screenshots
 //   bun run test:mobile -- "http://127.0.0.1:8787/?board=42&token=..."   # a page from jiradiff serve
+//   ... --cookie "jiradiff_seen=<key>:<from>:<to>"   # with a cookie, e.g. a remembered visit
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -84,7 +85,7 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
       }
     }
     if (checkTargets) {
-      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a, details.controls > summary, .ctl input:not([type=checkbox]), .ctl select, .ctl button, .ctl label.check, .ctl .actions a"))) {
+      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a, details.controls > summary, .ctl input:not([type=checkbox]), .ctl select, .ctl button, .ctl label.check, .ctl .actions a, .win a.prev"))) {
         if (!visible(el)) continue;
         const r = el.getBoundingClientRect();
         if (r.height < 44 || r.width < 44) out.push(`tap target ${name(el)} is ${Math.round(r.width)}×${Math.round(r.height)}px (needs 44×44)`);
@@ -123,6 +124,8 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const shotsAt = args.indexOf("--shots");
   const shots = shotsAt >= 0 ? resolve(args.splice(shotsAt, 2)[1] ?? "shots") : null;
+  const cookieAt = args.indexOf("--cookie");
+  const cookie = cookieAt >= 0 ? args.splice(cookieAt, 2)[1] : undefined;
   const isUrl = /^https?:\/\//i.test(args[0] ?? "");
   let file = args[0] ? (isUrl ? args[0]! : resolve(args[0])) : "";
   if (!file) {
@@ -141,6 +144,16 @@ async function main(): Promise<void> {
     return;
   }
   const browser = await playwright.chromium.launch();
+  if (cookie && isUrl) {
+    // Every page of the check gets the cookie, e.g. a remembered visit so the page has its "Previous" link.
+    const [name, ...value] = cookie.split("=");
+    const plain = browser.newContext.bind(browser);
+    browser.newContext = async (o: unknown) => {
+      const c = await plain(o);
+      await c.addCookies([{ name, value: value.join("="), url: file }]);
+      return c;
+    };
+  }
   const failures: string[] = [];
   const fail = (where: string, what: string): void => {
     failures.push(`${where}: ${what}`);

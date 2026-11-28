@@ -445,7 +445,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         if (lastVisit && !["", "now"].includes((untilSpec ?? "").trim().toLowerCase())) {
           throw new UsageError('since "last-visit" counts to now: leave "To" empty.');
         }
-        const reportArgs = lastVisit ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h", until: undefined, to: undefined } : args;
+        const reportArgs = lastVisit ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h", until: "now", to: undefined } : args;
         const { report: r, extras } = await report(reportArgs);
         const headers: Record<string, string> = {};
         let note = "";
@@ -458,10 +458,10 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             const q = new URLSearchParams(url.searchParams);
             q.set("since", new Date(before[0]!).toISOString());
             q.set("until", new Date(before[1]!).toISOString());
-            link = ` Previous: <a href="/?${esc(q.toString(), true)}">${esc(`${formatDateTime(before[0]!, tz, false)} → ${formatDateTime(before[1]!, tz, false)}`, true)}</a>`;
+            link = `<p class="win"><a class="prev" href="/?${esc(q.toString(), true)}">Previous: ${esc(`${formatDateTime(before[0]!, tz, false)} → ${formatDateTime(before[1]!, tz, false)}`, true)}</a></p>`;
           }
           note = last
-            ? `<p class="win">Since your last visit (${esc(formatDateTime(r.window.since, tz, false), true)}).${link}</p>`
+            ? `<p class="win">Since your last visit (${esc(formatDateTime(r.window.since, tz, false), true)}).</p>${link}`
             : `<p class="win">No recent visit remembered for this scope in this browser, so this shows the last 24 hours.</p>`;
           // A HEAD request or a prefetch is not a visit: the user has not seen the report.
           const prefetch = /prefetch|prerender/i.test(`${req.headers["sec-purpose"] ?? ""} ${req.headers.purpose ?? ""}`);

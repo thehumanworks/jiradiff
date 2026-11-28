@@ -136,12 +136,14 @@ describe("pages and API", () => {
 describe("since=last-visit", () => {
   // A backend whose window follows the request, as Jira's would: since from the args, until now.
   const seen: Array<string | undefined> = [];
+  let lastUntil: string | undefined;
   let own: Running;
   beforeAll(async () => {
     const windowed: Backend = {
       ...backend,
       async report(args) {
         seen.push(args.since);
+        lastUntil = args.until;
         const r = sampleReport();
         const until = Date.now();
         r.window = { ...r.window, since: args.since === "24h" ? until - 24 * 3_600_000 : Date.parse(args.since!), until };
@@ -159,7 +161,7 @@ describe("since=last-visit", () => {
   const entry = (board: string, from: number, to: number, prev?: number): string =>
     `${scopeKey({ board: [board], filter: [], project: [], jql: [] })}:${from.toString(36)}:${to.toString(36)}${prev === undefined ? "" : `:${prev.toString(36)}`}`;
   const prevLink = (from: number, to: number): string =>
-    `Previous: <a href="/?board=42&amp;since=${encodeURIComponent(new Date(from).toISOString())}&amp;until=${encodeURIComponent(new Date(to).toISOString())}">${formatDateTime(from, "UTC", false)} → ${formatDateTime(to, "UTC", false)}</a>`;
+    `<a class="prev" href="/?board=42&amp;since=${encodeURIComponent(new Date(from).toISOString())}&amp;until=${encodeURIComponent(new Date(to).toISOString())}">Previous: ${formatDateTime(from, "UTC", false)} → ${formatDateTime(to, "UTC", false)}</a>`;
   const stored = (r: Response): string[] => /^jiradiff_seen=([^;]*)/.exec(r.headers.get("set-cookie") ?? "")?.[1]?.split(".") ?? [];
 
   test("the form's button asks for since=last-visit", async () => {
@@ -202,7 +204,7 @@ describe("since=last-visit", () => {
     const now = Date.now();
     const [a, b] = [now - 26 * 3_600_000, now - 2 * 3_600_000];
     const r = await page("/?board=42&since=last-visit", `jiradiff_seen=${entry("42", a, b)}`);
-    expect(await r.text()).toContain(`Since your last visit (${formatDateTime(b, "UTC", false)}). ${prevLink(a, b)}</p>`);
+    expect(await r.text()).toContain(`Since your last visit (${formatDateTime(b, "UTC", false)}).</p><p class="win">${prevLink(a, b)}</p>`);
     const [, from, , prev] = stored(r)[0]!.split(":");
     expect([from, prev]).toEqual([b.toString(36), a.toString(36)]);
 
@@ -252,6 +254,8 @@ describe("since=last-visit", () => {
     }
     expect((await page("/?board=42&since=last-visit&until=yesterday")).status).toBe(400);
     expect((await page("/?view=past")).status).toBe(400); // a saved view with since last-visit and an until
+    expect((await page("/?view=past&until=now")).status).toBe(200); // until=now wins over the view's until
+    expect(lastUntil).toBe("now");
   });
 });
 
