@@ -22,7 +22,16 @@ import { McpServer } from "./mcp.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import type { Report } from "./report.ts";
-import { UsageError, envClient, isLastVisit, loadReport, runLookup, settingsFrom, type ClientFactory, type DiffArgs } from "./service.ts";
+import {
+  UsageError,
+  envClient,
+  isLastVisit,
+  loadReport,
+  runLookup,
+  settingsFrom,
+  type ClientFactory,
+  type DiffArgs,
+} from "./service.ts";
 import { formatDateTime } from "./time.ts";
 
 export interface Pickers {
@@ -70,12 +79,16 @@ export function argsFromQuery(q: URLSearchParams): DiffArgs {
       .map((v) => v.trim())
       .filter(Boolean);
   const one = (k: string): string | undefined => q.get(k)?.trim() || undefined;
-  const on = (k: string): boolean | undefined => (["1", "true", "on", "yes"].includes((q.get(k) ?? "").toLowerCase()) ? true : undefined);
+  const on = (k: string): boolean | undefined =>
+    ["1", "true", "on", "yes"].includes((q.get(k) ?? "").toLowerCase()) ? true : undefined;
   return {
     board: many("board"),
     filter: many("filter"),
     project: many("project"),
-    jql: q.getAll("jql").map((v) => v.trim()).filter(Boolean),
+    jql: q
+      .getAll("jql")
+      .map((v) => v.trim())
+      .filter(Boolean),
     where: one("where"),
     view: one("view"),
     since: one("since"),
@@ -186,7 +199,10 @@ export function readSeen(cookieHeader: string | undefined, now: number): Seen[] 
 function seenCookie(list: Seen[], secure: boolean): string {
   const value = list
     .slice(0, SEEN_MAX)
-    .map((s) => `${s.key}:${s.from.toString(36)}:${s.to.toString(36)}${s.prev === undefined ? "" : `:${s.prev.toString(36)}`}`)
+    .map(
+      (s) =>
+        `${s.key}:${s.from.toString(36)}:${s.to.toString(36)}${s.prev === undefined ? "" : `:${s.prev.toString(36)}`}`,
+    )
     .join(".");
   return `${SEEN}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SEEN_DAYS * 86_400}${secure ? "; Secure" : ""}`;
 }
@@ -206,7 +222,13 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void): Backend {
     },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
-      if (command === "fields") return (await fieldCatalogListing(makeClient(), { name: rest[0], defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE })).data;
+      if (command === "fields")
+        return (
+          await fieldCatalogListing(makeClient(), {
+            name: rest[0],
+            defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
+          })
+        ).data;
       return (await runLookup(command, args, rest, log, makeClient))!.data;
     },
     pickers() {
@@ -216,7 +238,11 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void): Backend {
         const settle = async <T>(p: Promise<T>, empty: T): Promise<T> => p.catch(() => empty);
         pickers = {
           at: Date.now(),
-          value: Promise.all([settle(client.findBoards(), []), settle(client.findFilters(undefined, 300), []), settle(client.findProjects(), [])]).then(([b, f, p]) => ({
+          value: Promise.all([
+            settle(client.findBoards(), []),
+            settle(client.findFilters(undefined, 300), []),
+            settle(client.findProjects(), []),
+          ]).then(([b, f, p]) => ({
             boards: b.map((x) => ({ id: x.id, name: x.name, projectKey: x.projectKey })),
             filters: f.map((x) => ({ id: x.id, name: x.name })),
             projects: p.map((x) => ({ key: x.key, name: x.name })),
@@ -230,11 +256,15 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void): Backend {
 
 /** The form at the top of every page: scope, window and options, as GET parameters (bookmarkable). */
 export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], open: boolean): string {
-  const val = (v: string | string[] | undefined): string => esc(Array.isArray(v) ? v.join(", ") : v ?? "", true);
-  const input = (label: string, name: string, value: string, attrs = ""): string => `<label>${label}<input name="${name}" value="${value}" autocomplete="off" autocapitalize="none" spellcheck="false"${attrs}></label>`;
-  const check = (label: string, name: string, on: boolean | undefined): string => `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""}>${label}</label>`;
+  const val = (v: string | string[] | undefined): string => esc(Array.isArray(v) ? v.join(", ") : (v ?? ""), true);
+  const input = (label: string, name: string, value: string, attrs = ""): string =>
+    `<label>${label}<input name="${name}" value="${value}" autocomplete="off" autocapitalize="none" spellcheck="false"${attrs}></label>`;
+  const check = (label: string, name: string, on: boolean | undefined): string =>
+    `<label class="check"><input type="checkbox" name="${name}" value="1"${on ? " checked" : ""}>${label}</label>`;
   const list = (id: string, options: Array<[string, string]>): string =>
-    options.length ? `<datalist id="${id}">${options.map(([v, l]) => `<option value="${esc(v, true)}">${esc(l, true)}</option>`).join("")}</datalist>` : "";
+    options.length
+      ? `<datalist id="${id}">${options.map(([v, l]) => `<option value="${esc(v, true)}">${esc(l, true)}</option>`).join("")}</datalist>`
+      : "";
   const parts = [
     `<details class="controls"${open ? " open" : ""}><summary>Board and time window</summary>`,
     `<form class="ctl" method="get" action="/">`,
@@ -252,11 +282,26 @@ export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], op
     check("Show unchanged cards on the board", "allCards", a["all-cards"]),
     `<div class="actions"><button type="submit">Show changes</button><button type="submit" class="alt" name="lastVisit" value="1">Since my last visit</button><a href="/">Clear</a><span class="hint">Lists take several values, separated by commas.</span></div>`,
     `</form>`,
-    list("dl-boards", (p?.boards ?? []).map((b) => [b.name, `board ${b.id}${b.projectKey ? ` · ${b.projectKey}` : ""}`])),
-    list("dl-filters", (p?.filters ?? []).map((f) => [f.name, `filter ${f.id}`])),
-    list("dl-projects", (p?.projects ?? []).map((x) => [x.key, x.name])),
-    list("dl-since", [["last-visit", "since my last visit"], ...["24h", "yesterday", "today", "monday", "7d", "14d", "30d"].map((v): [string, string] => [v, v])]),
-    list("dl-until", ["now", "today", "yesterday"].map((v) => [v, v])),
+    list(
+      "dl-boards",
+      (p?.boards ?? []).map((b) => [b.name, `board ${b.id}${b.projectKey ? ` · ${b.projectKey}` : ""}`]),
+    ),
+    list(
+      "dl-filters",
+      (p?.filters ?? []).map((f) => [f.name, `filter ${f.id}`]),
+    ),
+    list(
+      "dl-projects",
+      (p?.projects ?? []).map((x) => [x.key, x.name]),
+    ),
+    list("dl-since", [
+      ["last-visit", "since my last visit"],
+      ...["24h", "yesterday", "today", "monday", "7d", "14d", "30d"].map((v): [string, string] => [v, v]),
+    ]),
+    list(
+      "dl-until",
+      ["now", "today", "yesterday"].map((v) => [v, v]),
+    ),
     `</details>`,
   ];
   return parts.join("");
@@ -313,10 +358,17 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       return undefined;
     }
   };
-  const bearer = (req: IncomingMessage): string | undefined => /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
+  const bearer = (req: IncomingMessage): string | undefined =>
+    /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
 
   const heads = new WeakSet<ServerResponse>();
-  const send = (res: ServerResponse, status: number, type: string, body: string, headers: Record<string, string> = {}): void => {
+  const send = (
+    res: ServerResponse,
+    status: number,
+    type: string,
+    body: string,
+    headers: Record<string, string> = {},
+  ): void => {
     res.writeHead(status, {
       "Content-Type": type,
       "Cache-Control": "no-store",
@@ -327,8 +379,15 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
     });
     res.end(heads.has(res) ? undefined : body);
   };
-  const html = (res: ServerResponse, status: number, body: string): void => send(res, status, "text/html; charset=utf-8", body);
-  const json = (res: ServerResponse, status: number, body: unknown): void => send(res, status, "application/json; charset=utf-8", typeof body === "string" ? body : JSON.stringify(body, null, 2));
+  const html = (res: ServerResponse, status: number, body: string): void =>
+    send(res, status, "text/html; charset=utf-8", body);
+  const json = (res: ServerResponse, status: number, body: unknown): void =>
+    send(
+      res,
+      status,
+      "application/json; charset=utf-8",
+      typeof body === "string" ? body : JSON.stringify(body, null, 2),
+    );
 
   const report = (args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }> => {
     const key = JSON.stringify(args);
@@ -371,14 +430,20 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         if (!tokenOk(bearer(req))) return json(res, 401, { error: 'Send "Authorization: Bearer <token>".' });
         // Browsers send Origin; a page on another site must not drive this server (DNS rebinding).
         const origin = req.headers.origin;
-        if (origin && hostOf(origin) !== req.headers.host) return json(res, 403, { error: "Cross-origin requests are not allowed." });
-        if (method !== "POST") return send(res, 405, "application/json", JSON.stringify({ error: "Use POST." }), { Allow: "POST" });
+        if (origin && hostOf(origin) !== req.headers.host)
+          return json(res, 403, { error: "Cross-origin requests are not allowed." });
+        if (method !== "POST")
+          return send(res, 405, "application/json", JSON.stringify({ error: "Use POST." }), { Allow: "POST" });
         const body = await readBody(req);
         let msg: unknown;
         try {
           msg = JSON.parse(body);
         } catch {
-          return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: not valid JSON." } });
+          return json(res, 400, {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32700, message: "Parse error: not valid JSON." },
+          });
         }
         const batch = Array.isArray(msg) ? msg : [msg];
         const out = (await Promise.all(batch.map((m) => mcp.handle(m)))).filter((r) => r !== null);
@@ -386,7 +451,8 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         return json(res, 200, Array.isArray(msg) ? out : out[0]);
       }
 
-      if (method !== "GET" && method !== "HEAD") return send(res, 405, "text/plain; charset=utf-8", "Method not allowed\n", { Allow: "GET, HEAD" });
+      if (method !== "GET" && method !== "HEAD")
+        return send(res, 405, "text/plain; charset=utf-8", "Method not allowed\n", { Allow: "GET, HEAD" });
 
       // Opening the printed link once stores the token in a cookie and removes it from the address.
       const queryToken = url.searchParams.get("token");
@@ -394,11 +460,17 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         if (!tokenOk(queryToken)) return html(res, 401, signInPage("That access token is not right."));
         url.searchParams.delete("token");
         const cookie = `${COOKIE}=${encodeURIComponent(o.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}`;
-        return send(res, 303, "text/plain; charset=utf-8", "", { Location: url.pathname + (url.search || ""), "Set-Cookie": cookie });
+        return send(res, 303, "text/plain; charset=utf-8", "", {
+          Location: url.pathname + (url.search || ""),
+          "Set-Cookie": cookie,
+        });
       }
       const authed = tokenOk(cookieToken(req)) || tokenOk(bearer(req));
       const api = url.pathname.startsWith("/api/");
-      if (!authed) return api ? json(res, 401, { error: "Needs the access token: ?token=..., the cookie, or Authorization: Bearer." }) : html(res, 401, signInPage());
+      if (!authed)
+        return api
+          ? json(res, 401, { error: "Needs the access token: ?token=..., the cookie, or Authorization: Bearer." })
+          : html(res, 401, signInPage());
 
       if (url.pathname === "/api/diff") {
         try {
@@ -413,7 +485,11 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
         try {
           const q = url.searchParams;
-          const args: DiffArgs = { project: q.getAll("project"), details: q.get("details") === "1" || undefined, all: q.get("all") === "1" || undefined };
+          const args: DiffArgs = {
+            project: q.getAll("project"),
+            details: q.get("details") === "1" || undefined,
+            all: q.get("all") === "1" || undefined,
+          };
           return json(res, 200, await backend.lookup(name, args, q.get("name") ? [q.get("name")!] : []));
         } catch (err) {
           const f = failure(err);
@@ -421,19 +497,37 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         }
       }
 
-      if (url.pathname !== "/") return html(res, 404, renderPage({ title: "Not found", body: `<p>Nothing here. <a href="/">Start page</a></p>` }));
+      if (url.pathname !== "/")
+        return html(
+          res,
+          404,
+          renderPage({ title: "Not found", body: `<p>Nothing here. <a href="/">Start page</a></p>` }),
+        );
 
       // The form's "Since my last visit" button: the same report address as typing since=last-visit.
       if (url.searchParams.has("lastVisit")) {
-        const q = new URLSearchParams([...url.searchParams].filter(([k, v]) => v && k !== "lastVisit" && k !== "since"));
+        const q = new URLSearchParams(
+          [...url.searchParams].filter(([k, v]) => v && k !== "lastVisit" && k !== "since"),
+        );
         q.set("since", "last-visit");
         return send(res, 303, "text/plain; charset=utf-8", "", { Location: `/?${q}` });
       }
       const args = argsFromQuery(url.searchParams);
       const p = await pickers();
       if (!hasScope(args) && !o.config.defaultView) {
-        const viewLinks = views.length ? `<h2>Saved views</h2><ul>${views.map((v) => `<li><a href="/?view=${encodeURIComponent(v)}">${esc(v, true)}</a></li>`).join("")}</ul>` : "";
-        return html(res, 200, renderPage({ title: "Jira diff", lead: "Choose a board, saved filter or project, and a time window.", controls: controlsHtml(args, p, views, true), body: viewLinks }));
+        const viewLinks = views.length
+          ? `<h2>Saved views</h2><ul>${views.map((v) => `<li><a href="/?view=${encodeURIComponent(v)}">${esc(v, true)}</a></li>`).join("")}</ul>`
+          : "";
+        return html(
+          res,
+          200,
+          renderPage({
+            title: "Jira diff",
+            lead: "Choose a board, saved filter or project, and a time window.",
+            controls: controlsHtml(args, p, views, true),
+            body: viewLinks,
+          }),
+        );
       }
       try {
         // since=last-visit (in the query or the view): the window starts where this browser's last
@@ -454,14 +548,27 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         if (lastVisit && !["", "now"].includes((untilSpec ?? "").trim().toLowerCase())) {
           throw new UsageError('since "last-visit" counts to now: leave "To" empty.');
         }
-        const reportArgs = lastVisit ? { ...args, since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h", until: "now", to: undefined } : args;
+        const reportArgs = lastVisit
+          ? {
+              ...args,
+              since: last ? new Date(reload ? last.from : last.to).toISOString() : "24h",
+              until: "now",
+              to: undefined,
+            }
+          : args;
         const { report: r, extras } = await report(reportArgs);
         const headers: Record<string, string> = {};
         let note = "";
         if (lastVisit) {
           const tz = r.window.timezone;
           // The window before the one shown, so a visit after the grace time does not lose it.
-          const before = !last ? null : reload ? (last.prev === undefined ? null : [last.prev, last.from]) : [last.from, last.to];
+          const before = !last
+            ? null
+            : reload
+              ? last.prev === undefined
+                ? null
+                : [last.prev, last.from]
+              : [last.from, last.to];
           let link = "";
           if (before) {
             const q = new URLSearchParams(url.searchParams);
@@ -473,17 +580,39 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             ? `<p class="win">Since your last visit (${esc(formatDateTime(r.window.since, tz, false), true)}).</p>${link}`
             : `<p class="win">No recent visit remembered for this scope in this browser, so this shows the last 24 hours.</p>`;
           // A HEAD request or a prefetch is not a visit: the user has not seen the report.
-          const prefetch = /prefetch|prerender/i.test(`${req.headers["sec-purpose"] ?? ""} ${req.headers.purpose ?? ""}`);
+          const prefetch = /prefetch|prerender/i.test(
+            `${req.headers["sec-purpose"] ?? ""} ${req.headers.purpose ?? ""}`,
+          );
           if (!reload && method === "GET" && !prefetch) {
-            headers["Set-Cookie"] = seenCookie([{ key, from: r.window.since, to: r.window.until, prev: last?.from }, ...seen.filter((s) => s.key !== key)], secure);
+            headers["Set-Cookie"] = seenCookie(
+              [
+                { key, from: r.window.since, to: r.window.until, prev: last?.from },
+                ...seen.filter((s) => s.key !== key),
+              ],
+              secure,
+            );
           }
         }
         const maxRows = Number(url.searchParams.get("textLines") ?? 60);
-        const page = renderHtml(r, { context: 2, maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60, brief: false, extras, controls: note + controlsHtml(args, p, views, false) });
+        const page = renderHtml(r, {
+          context: 2,
+          maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60,
+          brief: false,
+          extras,
+          controls: note + controlsHtml(args, p, views, false),
+        });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
         const f = failure(err);
-        return html(res, f.status, renderPage({ title: "Jira diff", controls: controlsHtml(args, p, views, true), body: `<p class="error" role="alert">${esc(f.message, true)}</p>` }));
+        return html(
+          res,
+          f.status,
+          renderPage({
+            title: "Jira diff",
+            controls: controlsHtml(args, p, views, true),
+            body: `<p class="error" role="alert">${esc(f.message, true)}</p>`,
+          }),
+        );
       }
     } catch (err) {
       const f = failure(err);
@@ -541,7 +670,9 @@ export async function serve(o: ServeOptions): Promise<Running> {
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
     void handler(req, res);
   };
-  const server: Server = o.tls ? createHttps({ cert: readFileSync(o.tls.cert), key: readFileSync(o.tls.key) }, listener) : createHttp(listener);
+  const server: Server = o.tls
+    ? createHttps({ cert: readFileSync(o.tls.cert), key: readFileSync(o.tls.key) }, listener)
+    : createHttp(listener);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(o.port, o.host, () => resolve());

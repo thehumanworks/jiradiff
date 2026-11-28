@@ -24,8 +24,12 @@ describe("parseTime", () => {
 
   test("dates and local times", () => {
     expect(new Date(parseTime("2026-11-20", NOW, "Europe/Berlin")).toISOString()).toBe("2026-11-19T23:00:00.000Z");
-    expect(new Date(parseTime("2026-07-01 09:30", NOW, "Europe/London")).toISOString()).toBe("2026-07-01T08:30:00.000Z");
-    expect(new Date(parseTime("2026-07-01T09:30:00Z", NOW, "Europe/London")).toISOString()).toBe("2026-07-01T09:30:00.000Z");
+    expect(new Date(parseTime("2026-07-01 09:30", NOW, "Europe/London")).toISOString()).toBe(
+      "2026-07-01T08:30:00.000Z",
+    );
+    expect(new Date(parseTime("2026-07-01T09:30:00Z", NOW, "Europe/London")).toISOString()).toBe(
+      "2026-07-01T09:30:00.000Z",
+    );
     expect(new Date(parseTime("2026-07-01T09:30:00+02:00", NOW, "UTC")).toISOString()).toBe("2026-07-01T07:30:00.000Z");
   });
 
@@ -36,8 +40,12 @@ describe("parseTime", () => {
 
 describe("zones and formats", () => {
   test("wall clock to instant across daylight saving", () => {
-    expect(new Date(zonedToInstant(2026, 3, 29, 12, 0, 0, "Europe/London")).toISOString()).toBe("2026-03-29T11:00:00.000Z");
-    expect(new Date(zonedToInstant(2026, 3, 28, 12, 0, 0, "Europe/London")).toISOString()).toBe("2026-03-28T12:00:00.000Z");
+    expect(new Date(zonedToInstant(2026, 3, 29, 12, 0, 0, "Europe/London")).toISOString()).toBe(
+      "2026-03-29T11:00:00.000Z",
+    );
+    expect(new Date(zonedToInstant(2026, 3, 28, 12, 0, 0, "Europe/London")).toISOString()).toBe(
+      "2026-03-28T12:00:00.000Z",
+    );
   });
 
   test("JQL dates are in the Jira profile zone", () => {
@@ -50,7 +58,15 @@ describe("zones and formats", () => {
   });
 
   test("formatElapsed rounds down and drops zero parts", () => {
-    expect([0, 59, 45 * 60, 3600, 12_000, 86_400, 6 * 86_400 + 4 * 3600 + 3599].map(formatElapsed)).toEqual(["<1m", "<1m", "45m", "1h", "3h 20m", "1d", "6d 4h"]);
+    expect([0, 59, 45 * 60, 3600, 12_000, 86_400, 6 * 86_400 + 4 * 3600 + 3599].map(formatElapsed)).toEqual([
+      "<1m",
+      "<1m",
+      "45m",
+      "1h",
+      "3h 20m",
+      "1d",
+      "6d 4h",
+    ]);
   });
 
   test("daysBetween", () => {

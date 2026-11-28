@@ -152,16 +152,24 @@ interface TimedItem {
   ref: FieldRef;
 }
 
-const blank = (v: string | null | undefined): string | null => (v === undefined || v === null || v.trim() === "" ? null : v);
+const blank = (v: string | null | undefined): string | null =>
+  v === undefined || v === null || v.trim() === "" ? null : v;
 
 function timedItems(issue: IssueRecord, catalog: FieldCatalog): TimedItem[] {
   const out: TimedItem[] = [];
   const histories = [...issue.histories].sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id));
-  for (const h of histories) for (const item of h.items) out.push({ at: h.at, author: h.author, item, ref: resolveField(item, catalog) });
+  for (const h of histories)
+    for (const item of h.items) out.push({ at: h.at, author: h.author, item, ref: resolveField(item, catalog) });
   return out;
 }
 
-function formatValue(id: string | null, text: string | null, ref: FieldRef, tz: string, refTime: number): string | null {
+function formatValue(
+  id: string | null,
+  text: string | null,
+  ref: FieldRef,
+  tz: string,
+  refTime: number,
+): string | null {
   const dateKind = isDateField(ref);
   if (dateKind === "date" && id) return id.slice(0, 10);
   if (dateKind === "datetime" && id) {
@@ -184,7 +192,12 @@ function unique<T>(xs: T[]): T[] {
   return [...new Set(xs)];
 }
 
-export function buildChange(ref: FieldRef, items: TimedItem[], ctx: DiffContext, scope: Scope | undefined): FieldChange {
+export function buildChange(
+  ref: FieldRef,
+  items: TimedItem[],
+  ctx: DiffContext,
+  scope: Scope | undefined,
+): FieldChange {
   const first = items[0]!;
   const last = items[items.length - 1]!;
   let kind = kindOf(
@@ -192,8 +205,10 @@ export function buildChange(ref: FieldRef, items: TimedItem[], ctx: DiffContext,
     items.map((t) => t.item),
   );
   // A "text" field that holds one short line reads better as a plain value.
-  if (kind === "text" && isShortLine(blank(first.item.fromText)) && isShortLine(blank(last.item.toText))) kind = "scalar";
-  const fmt = (id: string | null, text: string | null): string | null => formatValue(id, text, ref, ctx.timezone, ctx.until);
+  if (kind === "text" && isShortLine(blank(first.item.fromText)) && isShortLine(blank(last.item.toText)))
+    kind = "scalar";
+  const fmt = (id: string | null, text: string | null): string | null =>
+    formatValue(id, text, ref, ctx.timezone, ctx.until);
   const base = {
     key: ref.key,
     field: ref.name,
@@ -221,7 +236,16 @@ export function buildChange(ref: FieldRef, items: TimedItem[], ctx: DiffContext,
     }
     const added = [...state].filter(([, v]) => v > 0).map(([k]) => k);
     const removed = [...state].filter(([, v]) => v < 0).map(([k]) => k);
-    return { ...base, from: null, to: null, fromId: null, toId: null, added, removed, reverted: !added.length && !removed.length };
+    return {
+      ...base,
+      from: null,
+      to: null,
+      fromId: null,
+      toId: null,
+      added,
+      removed,
+      reverted: !added.length && !removed.length,
+    };
   }
 
   const fromId = blank(first.item.from);
@@ -257,8 +281,8 @@ export function buildChange(ref: FieldRef, items: TimedItem[], ctx: DiffContext,
   }
 
   if (ref.fieldId === "status") {
-    change.fromCategory = fromId ? ctx.statuses.get(fromId)?.category ?? "unknown" : undefined;
-    change.toCategory = toId ? ctx.statuses.get(toId)?.category ?? "unknown" : undefined;
+    change.fromCategory = fromId ? (ctx.statuses.get(fromId)?.category ?? "unknown") : undefined;
+    change.toCategory = toId ? (ctx.statuses.get(toId)?.category ?? "unknown") : undefined;
     if (scope?.columns?.length) {
       const fi = columnIndex(scope, fromId);
       const ti = columnIndex(scope, toId);
@@ -287,8 +311,8 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
 
   // State at the end of the window.
   const statusEnd = valueAtEnd(after, "status");
-  const statusId = statusEnd ? statusEnd.id : issue.status?.id ?? null;
-  const statusName = statusEnd ? statusEnd.text : issue.status?.name ?? null;
+  const statusId = statusEnd ? statusEnd.id : (issue.status?.id ?? null);
+  const statusName = statusEnd ? statusEnd.text : (issue.status?.name ?? null);
   const assigneeEnd = valueAtEnd(after, "assignee");
   const summaryEnd = valueAtEnd(after, "summary");
   const priorityEnd = valueAtEnd(after, "priority");
@@ -303,7 +327,8 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
   const leftScopeIds = m.left;
 
   const orderedScopeIds = ctx.scopes.map((s) => s.id);
-  const primaryScopeId = orderedScopeIds.find((id) => m.member.includes(id)) ?? orderedScopeIds.find((id) => m.left.includes(id))!;
+  const primaryScopeId =
+    orderedScopeIds.find((id) => m.member.includes(id)) ?? orderedScopeIds.find((id) => m.left.includes(id))!;
   const primaryScope = scopeById.get(primaryScopeId);
 
   // Net change per field. Bot changes stay in the replay so start and end values are right;
@@ -317,7 +342,11 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
   }
   const changes: FieldChange[] = [];
   const inWindowSteps = (): StatusStep[] =>
-    statusSteps(issue.histories, issue.created, primaryScope?.columns?.length ? primaryScope.columns : undefined).filter((s) => s.at > ctx.since && s.at <= ctx.until);
+    statusSteps(
+      issue.histories,
+      issue.created,
+      primaryScope?.columns?.length ? primaryScope.columns : undefined,
+    ).filter((s) => s.at > ctx.since && s.at <= ctx.until);
   for (const items of groups.values()) {
     const ref = items[0]!.ref;
     const botsOnly = items.every((t) => t.author.isBot);
@@ -360,12 +389,12 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     id: issue.id,
     url: issue.url,
     projectKey: issue.projectKey,
-    summary: summaryEnd ? summaryEnd.text ?? "" : issue.summary,
+    summary: summaryEnd ? (summaryEnd.text ?? "") : issue.summary,
     issueType: typeEnd ? typeEnd.text : issue.issueType,
-    priority: priorityEnd ? priorityEnd.text : issue.priority?.name ?? null,
+    priority: priorityEnd ? priorityEnd.text : (issue.priority?.name ?? null),
     status: statusName,
     statusId,
-    statusCategory: statusId ? ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null : null,
+    statusCategory: statusId ? (ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null) : null,
     assignee: assigneeEnd ? assigneeEnd.text : issue.assignee,
     created: issue.created,
     isNew,
@@ -380,7 +409,7 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
   };
   diff.attention = attentionFor(diff, {
     priorityOrder: ctx.priorityOrder,
-    priorityIdAtEnd: priorityEnd ? priorityEnd.id : issue.priority?.id ?? null,
+    priorityIdAtEnd: priorityEnd ? priorityEnd.id : (issue.priority?.id ?? null),
   });
   return diff;
 }
@@ -406,7 +435,13 @@ interface Membership {
  * the issue left the scope if a field used by the JQL changed in the window and, on a board,
  * its status at the start was on a board column. The heuristic never reports "joined".
  */
-function membership(issue: IssueRecord, ctx: DiffContext, inWindow: TimedItem[], startStatusId: string | null, isNew: boolean): Membership {
+function membership(
+  issue: IssueRecord,
+  ctx: DiffContext,
+  inWindow: TimedItem[],
+  startStatusId: string | null,
+  isNew: boolean,
+): Membership {
   const out: Membership = { member: [], joined: [], left: [] };
   const evalCtx = { statuses: ctx.statuses, me: ctx.me };
   const now = issue.stateNow;
@@ -424,7 +459,8 @@ function membership(issue: IssueRecord, ctx: DiffContext, inWindow: TimedItem[],
       else {
         const tokens = jqlFieldTokens(scope.jql);
         atStart =
-          inWindow.some((t) => jqlReferences(tokens, t.ref)) && !(scope.columns?.length && columnIndex(scope, startStatusId) === null);
+          inWindow.some((t) => jqlReferences(tokens, t.ref)) &&
+          !(scope.columns?.length && columnIndex(scope, startStatusId) === null);
       }
     }
     if (atEnd) out.member.push(scope.id);
@@ -437,7 +473,9 @@ function membership(issue: IssueRecord, ctx: DiffContext, inWindow: TimedItem[],
 const GROUP_ORDER: FieldGroup[] = ["workflow", "people", "dates", "planning", "content", "links", "time", "other"];
 
 function sortChanges(changes: FieldChange[]): FieldChange[] {
-  return [...changes].sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || a.firstAt - b.firstAt);
+  return [...changes].sort(
+    (a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group) || a.firstAt - b.firstAt,
+  );
 }
 
 /** Every selected change in the window, in time order. */
@@ -447,7 +485,14 @@ export function buildLog(issues: IssueRecord[], diffs: Map<string, IssueDiff>, c
     const d = diffs.get(issue.id);
     if (!d) continue;
     if (d.isNew && ctx.selector(PSEUDO_FIELDS.created)) {
-      events.push({ at: issue.created, issueKey: issue.key, summary: d.summary, author: "", authorIsBot: false, type: "created" });
+      events.push({
+        at: issue.created,
+        issueKey: issue.key,
+        summary: d.summary,
+        author: "",
+        authorIsBot: false,
+        type: "created",
+      });
     }
     const steps = statusSteps(issue.histories, issue.created);
     for (const t of timedItems(issue, ctx.catalog)) {
@@ -465,8 +510,14 @@ export function buildLog(issues: IssueRecord[], diffs: Map<string, IssueDiff>, c
         field: t.ref.name,
         fieldId: t.ref.fieldId ?? null,
         group: t.ref.group,
-        from: kind === "text" ? blank(t.item.fromText) : formatValue(blank(t.item.from), blank(t.item.fromText), t.ref, ctx.timezone, ctx.until),
-        to: kind === "text" ? blank(t.item.toText) : formatValue(blank(t.item.to), blank(t.item.toText), t.ref, ctx.timezone, ctx.until),
+        from:
+          kind === "text"
+            ? blank(t.item.fromText)
+            : formatValue(blank(t.item.from), blank(t.item.fromText), t.ref, ctx.timezone, ctx.until),
+        to:
+          kind === "text"
+            ? blank(t.item.toText)
+            : formatValue(blank(t.item.to), blank(t.item.toText), t.ref, ctx.timezone, ctx.until),
       });
       if (t.ref.fieldId === "status") {
         const step = steps.find((s) => s.at === t.at && s.fromId === blank(t.item.from) && s.toId === blank(t.item.to));

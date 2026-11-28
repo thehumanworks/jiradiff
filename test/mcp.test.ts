@@ -10,22 +10,37 @@ const server = (): McpServer =>
     },
     log: () => {},
   });
-const call = (s: McpServer, name: string, args: Record<string, unknown> = {}) => s.handle({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } });
+const call = (s: McpServer, name: string, args: Record<string, unknown> = {}) =>
+  s.handle({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name, arguments: args } });
 
 describe("MCP protocol", () => {
   test("initialize negotiates the protocol version and names the server", async () => {
-    const r = (await server().handle({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } })) as any;
+    const r = (await server().handle({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+    })) as any;
     expect(r.result.protocolVersion).toBe("2025-06-18");
     expect(r.result.serverInfo.name).toBe("jiradiff");
     expect(r.result.capabilities).toEqual({ tools: { listChanged: false } });
-    const other = (await server().handle({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: "1999-01-01" } })) as any;
+    const other = (await server().handle({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "initialize",
+      params: { protocolVersion: "1999-01-01" },
+    })) as any;
     expect(other.result.protocolVersion).toBe(PROTOCOL_VERSIONS[0]);
   });
 
   test("notifications get no answer; ping, unknown methods and bad requests do", async () => {
     const s = server();
     expect(await s.handle({ jsonrpc: "2.0", method: "notifications/initialized" })).toBeNull();
-    expect(await s.handle({ jsonrpc: "2.0", id: "p", method: "ping" })).toEqual({ jsonrpc: "2.0", id: "p", result: {} });
+    expect(await s.handle({ jsonrpc: "2.0", id: "p", method: "ping" })).toEqual({
+      jsonrpc: "2.0",
+      id: "p",
+      result: {},
+    });
     expect(((await s.handle({ jsonrpc: "2.0", id: 3, method: "resources/list" })) as any).error.code).toBe(-32601);
     expect(((await s.handle({ id: 4, method: "ping" })) as any).error.code).toBe(-32600);
     expect(((await s.handle("nonsense")) as any).error.code).toBe(-32600);
@@ -74,7 +89,17 @@ describe("MCP tools", () => {
   });
 
   test("arguments map to the command-line options", () => {
-    expect(diffArgsFrom({ boards: ["API2", 42], jql: "status = Done", since: "7d", ignore_bots: true, mode: "log", max_issues: 50, fields: ["@workflow"] })).toMatchObject({
+    expect(
+      diffArgsFrom({
+        boards: ["API2", 42],
+        jql: "status = Done",
+        since: "7d",
+        ignore_bots: true,
+        mode: "log",
+        max_issues: 50,
+        fields: ["@workflow"],
+      }),
+    ).toMatchObject({
       board: ["API2", "42"],
       jql: ["status = Done"],
       since: "7d",
@@ -95,17 +120,30 @@ describe("MCP over stdio", () => {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: { PATH: process.env.PATH ?? "", ATLASSIAN_BASE_URL: "https://example.invalid", ATLASSIAN_API_USERNAME: "u@example.com", ATLASSIAN_API_TOKEN: "t" },
+      env: {
+        PATH: process.env.PATH ?? "",
+        ATLASSIAN_BASE_URL: "https://example.invalid",
+        ATLASSIAN_API_USERNAME: "u@example.com",
+        ATLASSIAN_API_TOKEN: "t",
+      },
     });
     const lines = [
-      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } },
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } },
+      },
       { jsonrpc: "2.0", method: "notifications/initialized" },
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "attention_rules", arguments: {} } },
     ];
     proc.stdin.write(lines.map((l) => JSON.stringify(l)).join("\n") + "\nnot json\n");
     await proc.stdin.end();
-    const out = (await new Response(proc.stdout).text()).trim().split("\n").map((l) => JSON.parse(l));
+    const out = (await new Response(proc.stdout).text())
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
     expect(await proc.exited).toBe(0);
     const byId = new Map(out.map((m: any) => [m.id, m]));
     expect((byId.get(1) as any).result.protocolVersion).toBe("2025-06-18");

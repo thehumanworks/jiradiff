@@ -66,7 +66,9 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
   for (const scope of scopes) {
     const res = await client.search(andJql(scope.jql, updatedClause), SEARCH_FIELDS, opts.maxIssues);
     if (res.truncated) {
-      warnings.push(`${scope.label}: more than ${opts.maxIssues} issues changed; only the first ${opts.maxIssues} are included. Use --max-issues to raise the limit.`);
+      warnings.push(
+        `${scope.label}: more than ${opts.maxIssues} issues changed; only the first ${opts.maxIssues} are included. Use --max-issues to raise the limit.`,
+      );
     }
     for (const raw of res.issues) add(raw, scope.id, false);
 
@@ -94,9 +96,15 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
     // Stalled work did not change, so the search above misses it: one more read per scope.
     if (opts.stalledDays) {
       try {
-        const st = await client.search(stalledJql(scope, opts.until, opts.stalledDays, opts.jiraTimeZone), SEARCH_FIELDS, opts.maxIssues);
+        const st = await client.search(
+          stalledJql(scope, opts.until, opts.stalledDays, opts.jiraTimeZone),
+          SEARCH_FIELDS,
+          opts.maxIssues,
+        );
         if (st.truncated) {
-          warnings.push(`${scope.label}: more than ${opts.maxIssues} in-progress issues had no update for ${opts.stalledDays} days; only the ${opts.maxIssues} with the oldest update were checked for stalled work. Use --max-issues to raise the limit.`);
+          warnings.push(
+            `${scope.label}: more than ${opts.maxIssues} in-progress issues had no update for ${opts.stalledDays} days; only the ${opts.maxIssues} with the oldest update were checked for stalled work. Use --max-issues to raise the limit.`,
+          );
         }
         for (const raw of st.issues) add(raw, scope.id, false).stalled.add(scope.id);
       } catch (err) {
@@ -167,7 +175,11 @@ export interface BoardExtrasOptions {
   untilIsNow: boolean;
 }
 
-export async function collectBoardExtras(client: JiraClient, scopes: Scope[], opts: BoardExtrasOptions): Promise<BoardExtras> {
+export async function collectBoardExtras(
+  client: JiraClient,
+  scopes: Scope[],
+  opts: BoardExtrasOptions,
+): Promise<BoardExtras> {
   const extras: BoardExtras = { counts: new Map(), cards: new Map(), warnings: [] };
   for (const scope of scopes) {
     // A kanban board hides old done cards with its sub-filter, and a scrum board shows only the
@@ -176,7 +188,10 @@ export async function collectBoardExtras(client: JiraClient, scopes: Scope[], op
     if (opts.allCards) {
       try {
         const res = await client.search(jql, ["summary", "status", "assignee"], opts.maxIssues);
-        if (res.truncated) extras.warnings.push(`${scope.label}: the board has more than ${opts.maxIssues} cards; only the first ${opts.maxIssues} are shown. Use --max-issues to raise the limit.`);
+        if (res.truncated)
+          extras.warnings.push(
+            `${scope.label}: the board has more than ${opts.maxIssues} cards; only the first ${opts.maxIssues} are shown. Use --max-issues to raise the limit.`,
+          );
         extras.cards.set(
           scope.id,
           res.issues.map((raw) => {

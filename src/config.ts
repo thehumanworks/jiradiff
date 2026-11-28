@@ -70,7 +70,11 @@ export function credentialsFromEnv(env: Record<string, string | undefined> = pro
   let baseUrl = pick("ATLASSIAN_BASE_URL", "JIRA_BASE_URL", "TWG_SITE");
   const email = pick("ATLASSIAN_API_USERNAME", "JIRA_EMAIL", "TWG_USER");
   const token = pick("ATLASSIAN_API_TOKEN", "JIRA_API_TOKEN", "TWG_TOKEN");
-  const missing = [!baseUrl && "ATLASSIAN_BASE_URL", !email && "ATLASSIAN_API_USERNAME", !token && "ATLASSIAN_API_TOKEN"].filter(Boolean);
+  const missing = [
+    !baseUrl && "ATLASSIAN_BASE_URL",
+    !email && "ATLASSIAN_API_USERNAME",
+    !token && "ATLASSIAN_API_TOKEN",
+  ].filter(Boolean);
   if (missing.length) {
     throw new Error(
       `Missing Jira credentials: ${missing.join(", ")}.\n` +

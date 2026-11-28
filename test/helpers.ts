@@ -10,7 +10,12 @@ export const H = 3_600_000;
 export const human = (name = "Ann"): Author => ({ accountId: name.toLowerCase(), displayName: name, isBot: false });
 export const bot = (name = "Automation for Jira"): Author => ({ accountId: "bot", displayName: name, isBot: true });
 
-export function item(field: string, from: string | null, to: string | null, extra: Partial<ChangeItem> = {}): ChangeItem {
+export function item(
+  field: string,
+  from: string | null,
+  to: string | null,
+  extra: Partial<ChangeItem> = {},
+): ChangeItem {
   return { field, fieldId: field, from, fromText: from, to, toText: to, ...extra };
 }
 
@@ -42,12 +47,30 @@ export const FIELDS: FieldMeta[] = [
   { id: "description", name: "Description", custom: false, schemaType: "string" },
   { id: "summary", name: "Summary", custom: false, schemaType: "string" },
   { id: "resolution", name: "Resolution", custom: false, schemaType: "resolution" },
-  { id: "customfield_10012", name: "Rank", custom: true, schemaType: "any", schemaCustom: "com.pyxis.greenhopper.jira:gh-lexo-rank" },
-  { id: "customfield_10020", name: "Sprint", custom: true, schemaType: "array", schemaCustom: "com.pyxis.greenhopper.jira:gh-sprint" },
+  {
+    id: "customfield_10012",
+    name: "Rank",
+    custom: true,
+    schemaType: "any",
+    schemaCustom: "com.pyxis.greenhopper.jira:gh-lexo-rank",
+  },
+  {
+    id: "customfield_10020",
+    name: "Sprint",
+    custom: true,
+    schemaType: "array",
+    schemaCustom: "com.pyxis.greenhopper.jira:gh-sprint",
+  },
   { id: "customfield_11159", name: "Date-InProgress", custom: true, schemaType: "datetime" },
   { id: "customfield_11113", name: "Start date", custom: true, schemaType: "date" },
   { id: "customfield_10003", name: "Flagged", custom: true, schemaType: "array", itemsType: "option" },
-  { id: "customfield_11229", name: "Acceptance Criteria", custom: true, schemaType: "string", schemaCustom: "com.atlassian.jira.plugin.system.customfieldtypes:textarea" },
+  {
+    id: "customfield_11229",
+    name: "Acceptance Criteria",
+    custom: true,
+    schemaType: "string",
+    schemaCustom: "com.atlassian.jira.plugin.system.customfieldtypes:textarea",
+  },
   { id: "customfield_10016", name: "Story Points", custom: true, schemaType: "number" },
   { id: "fixVersions", name: "Fix versions", custom: false, schemaType: "array", itemsType: "version" },
   { id: "components", name: "Components", custom: false, schemaType: "array", itemsType: "component" },

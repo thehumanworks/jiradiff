@@ -480,8 +480,6 @@ nix fmt            # formats Nix (nixfmt) and TypeScript and JSON (Biome)
 
 Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and on Linux the dev shell's `bun` is a wrapper that adds libstdc++ to Bun's library path for Hegel's native part.
 
-Until the one-off reformat commit lands, run `nix fmt -- -f nixfmt` and `biome format --write <your files>` instead of bare `nix fmt` or `bun run format`, so other branches' files are left alone.
-
 The dev shell sets `core.hooksPath` to `.githooks`. The hooks run the tools directly when they are on PATH and through `nix develop -c` otherwise, so they also work from an editor or a plain terminal. Skip them with `--no-verify`.
 
 `.git-blame-ignore-revs` lists whole-tree reformat commits: `git blame --ignore-revs-file .git-blame-ignore-revs <file>` skips them, and GitHub reads the file automatically.

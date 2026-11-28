@@ -3,7 +3,15 @@
 
 import { ATTENTION_RULES } from "./attention.ts";
 import { configPaths, type FileConfig } from "./config.ts";
-import { CHANGELOG_ONLY, FIELD_GROUPS, PSEUDO_FIELDS, classify, makeSelector, norm, type FieldGroup } from "./fields.ts";
+import {
+  CHANGELOG_ONLY,
+  FIELD_GROUPS,
+  PSEUDO_FIELDS,
+  classify,
+  makeSelector,
+  norm,
+  type FieldGroup,
+} from "./fields.ts";
 import { mapLimit, type Board, type JiraClient } from "./jira.ts";
 import { truncate } from "./render/common.ts";
 
@@ -72,9 +80,14 @@ export interface BoardRow extends Board {
   jql?: string;
 }
 
-export async function boardsListing(client: JiraClient, opts: { name?: string; project?: string; details: boolean }): Promise<Listing> {
+export async function boardsListing(
+  client: JiraClient,
+  opts: { name?: string; project?: string; details: boolean },
+): Promise<Listing> {
   const boards: BoardRow[] = (await client.findBoards(opts.name, opts.project)).sort(
-    (a, b) => (a.projectKey ?? "").localeCompare(b.projectKey ?? "") || a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }),
+    (a, b) =>
+      (a.projectKey ?? "").localeCompare(b.projectKey ?? "") ||
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }),
   );
   if (opts.details) {
     await mapLimit(boards, 8, async (b) => {
@@ -89,7 +102,9 @@ export async function boardsListing(client: JiraClient, opts: { name?: string; p
       }
     });
   }
-  const where = [opts.project ? `in ${opts.project}` : "", opts.name ? `matching "${opts.name}"` : ""].filter(Boolean).join(" ");
+  const where = [opts.project ? `in ${opts.project}` : "", opts.name ? `matching "${opts.name}"` : ""]
+    .filter(Boolean)
+    .join(" ");
   return {
     title: `${plural(boards.length, "board")}${where ? ` ${where}` : ""}`,
     columns: opts.details ? ["Id", "Type", "Project", "Name", "Filter", "JQL"] : ["Id", "Type", "Project", "Name"],
@@ -122,7 +137,13 @@ export async function projectsListing(client: JiraClient, opts: { name?: string 
   return {
     title: `${plural(projects.length, "project")}${opts.name ? ` matching "${opts.name}"` : ""}`,
     columns: ["Key", "Name", "Type", "Managed by", "Lead"],
-    rows: projects.map((p) => [p.key, p.name, p.type ?? "", p.style === "next-gen" ? "team" : p.style === "classic" ? "company" : p.style ?? "", p.lead ?? ""]),
+    rows: projects.map((p) => [
+      p.key,
+      p.name,
+      p.type ?? "",
+      p.style === "next-gen" ? "team" : p.style === "classic" ? "company" : (p.style ?? ""),
+      p.lead ?? "",
+    ]),
     widths: [0, 40, 0, 0, 24],
     data: projects,
     empty: "No projects match.",
@@ -130,12 +151,19 @@ export async function projectsListing(client: JiraClient, opts: { name?: string 
   };
 }
 
-export async function versionsListing(client: JiraClient, opts: { projects: string[]; name?: string; all: boolean }): Promise<Listing> {
+export async function versionsListing(
+  client: JiraClient,
+  opts: { projects: string[]; name?: string; all: boolean },
+): Promise<Listing> {
   const lists = await Promise.all(opts.projects.map((p) => client.versions(p.toUpperCase())));
   const versions = lists
     .flat()
     .filter((v) => (opts.all || (!v.released && !v.archived)) && has(opts.name, v.name, v.id))
-    .sort((a, b) => a.projectKey.localeCompare(b.projectKey) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }));
+    .sort(
+      (a, b) =>
+        a.projectKey.localeCompare(b.projectKey) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }),
+    );
   const state = (v: (typeof versions)[number]): string => (v.archived ? "archived" : v.released ? "released" : "open");
   return {
     title: `${plural(versions.length, opts.all ? "version" : "open version")} in ${opts.projects.join(", ")}${opts.name ? ` matching "${opts.name}"` : ""}`,
@@ -143,12 +171,17 @@ export async function versionsListing(client: JiraClient, opts: { projects: stri
     rows: versions.map((v) => [v.projectKey, v.id, v.name, state(v), v.startDate ?? "", v.releaseDate ?? ""]),
     widths: [0, 0, 40],
     data: versions,
-    empty: opts.all ? "No versions match." : "No open versions match. Add --all to include released and archived versions.",
+    empty: opts.all
+      ? "No versions match."
+      : "No open versions match. Add --all to include released and archived versions.",
     hint: `Use in JQL, e.g.: jiradiff --jql 'project = ${opts.projects[0] ?? "KEY"} AND fixVersion = "<name>"'${opts.all ? "" : "   (--all includes released and archived)"}`,
   };
 }
 
-export async function statusesListing(client: JiraClient, opts: { projects: string[]; name?: string }): Promise<Listing> {
+export async function statusesListing(
+  client: JiraClient,
+  opts: { projects: string[]; name?: string },
+): Promise<Listing> {
   type Row = { id: string; name: string; category: string; projects: string[]; issueTypes: string[] };
   const rows = new Map<string, Row>();
   if (opts.projects.length) {
@@ -161,13 +194,18 @@ export async function statusesListing(client: JiraClient, opts: { projects: stri
       }
     }
   } else {
-    for (const s of await client.statuses()) rows.set(s.id, { id: s.id, name: s.name, category: s.category, projects: [], issueTypes: [] });
+    for (const s of await client.statuses())
+      rows.set(s.id, { id: s.id, name: s.name, category: s.category, projects: [], issueTypes: [] });
   }
   const categoryName: Record<string, string> = { new: "To Do", indeterminate: "In Progress", done: "Done" };
   const order: Record<string, number> = { new: 0, indeterminate: 1, done: 2 };
   const list = [...rows.values()]
     .filter((r) => has(opts.name, r.name, r.id))
-    .sort((a, b) => (order[a.category] ?? 3) - (order[b.category] ?? 3) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }));
+    .sort(
+      (a, b) =>
+        (order[a.category] ?? 3) - (order[b.category] ?? 3) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }),
+    );
   return {
     title: `${plural(list.length, "status", "statuses")}${opts.projects.length ? ` in ${opts.projects.join(", ")}` : ""}${opts.name ? ` matching "${opts.name}"` : ""}`,
     columns: opts.projects.length ? ["Id", "Name", "Category", "Issue types"] : ["Id", "Name", "Category"],
@@ -187,14 +225,23 @@ export async function usersListing(client: JiraClient, opts: { query: string }):
   return {
     title: `${plural(users.length, "user")} matching "${opts.query}"`,
     columns: ["Account id", "Name", "Kind", "Active", "Email"],
-    rows: users.map((u) => [u.accountId, u.displayName, u.isBot ? "app" : "person", u.active ? "yes" : "no", u.email ?? ""]),
+    rows: users.map((u) => [
+      u.accountId,
+      u.displayName,
+      u.isBot ? "app" : "person",
+      u.active ? "yes" : "no",
+      u.email ?? "",
+    ]),
     data: users,
     empty: "No users match.",
     hint: 'Use the account id in JQL, e.g.: --where "assignee = <account id>"   (for yourself: --where "assignee = currentUser()")',
   };
 }
 
-export async function fieldCatalogListing(client: JiraClient, opts: { name?: string; defaultExclude: string[] }): Promise<Listing> {
+export async function fieldCatalogListing(
+  client: JiraClient,
+  opts: { name?: string; defaultExclude: string[] },
+): Promise<Listing> {
   const fields = await client.fields();
   const shown = makeSelector({ include: null, exclude: [], defaultExclude: opts.defaultExclude });
   type Row = { name: string; id: string; group: FieldGroup; type: string; note: string };
@@ -202,17 +249,34 @@ export async function fieldCatalogListing(client: JiraClient, opts: { name?: str
   for (const f of fields) {
     const group = classify(f.name, f.id, f);
     const hidden = !shown({ key: f.id, name: f.name, fieldId: f.id, group, meta: f });
-    rows.push({ name: f.name, id: f.id, group, type: f.schemaType ?? "", note: [f.custom ? "custom" : "system", hidden ? "hidden by default" : ""].filter(Boolean).join(", ") });
+    rows.push({
+      name: f.name,
+      id: f.id,
+      group,
+      type: f.schemaType ?? "",
+      note: [f.custom ? "custom" : "system", hidden ? "hidden by default" : ""].filter(Boolean).join(", "),
+    });
   }
   for (const c of CHANGELOG_ONLY) {
     const hidden = !shown({ key: c.name, name: c.name, group: c.group });
-    rows.push({ name: c.name, id: "", group: c.group, type: "", note: ["changelog only", hidden ? "hidden by default" : ""].filter(Boolean).join(", ") });
+    rows.push({
+      name: c.name,
+      id: "",
+      group: c.group,
+      type: "",
+      note: ["changelog only", hidden ? "hidden by default" : ""].filter(Boolean).join(", "),
+    });
   }
-  for (const p of Object.values(PSEUDO_FIELDS)) rows.push({ name: p.key, id: "", group: p.group, type: "", note: "pseudo-field" });
+  for (const p of Object.values(PSEUDO_FIELDS))
+    rows.push({ name: p.key, id: "", group: p.group, type: "", note: "pseudo-field" });
   const order = Object.keys(FIELD_GROUPS);
   const list = rows
     .filter((r) => !opts.name || norm(r.name).includes(norm(opts.name)) || norm(r.id).includes(norm(opts.name)))
-    .sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group) || a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }));
+    .sort(
+      (a, b) =>
+        order.indexOf(a.group) - order.indexOf(b.group) ||
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base", ignorePunctuation: true }),
+    );
   return {
     title: `${plural(list.length, "field")}${opts.name ? ` matching "${opts.name}"` : ""}`,
     columns: ["Field", "Id", "Group", "Type", "Note"],
@@ -221,8 +285,9 @@ export async function fieldCatalogListing(client: JiraClient, opts: { name?: str
     data: list,
     empty: "No fields match.",
     hint:
-      `Use: --fields / --exclude with a name, id, cf[123], a glob ("Date-In*") or a group (${Object.keys(FIELD_GROUPS).map((g) => `@${g}`).join(" ")}).\n` +
-      "To see which fields changed recently: jiradiff fields --board <board> --since 7d",
+      `Use: --fields / --exclude with a name, id, cf[123], a glob ("Date-In*") or a group (${Object.keys(FIELD_GROUPS)
+        .map((g) => `@${g}`)
+        .join(" ")}).\n` + "To see which fields changed recently: jiradiff fields --board <board> --since 7d",
   };
 }
 
@@ -239,17 +304,35 @@ export function viewsListing(config: FileConfig, path: string | null, explicit?:
       .filter(Boolean)
       .join("; ");
   const fields = (v: (typeof views)[number][1]): string =>
-    [v.fields?.length ? `only ${v.fields.join(", ")}` : "", v.exclude?.length ? `not ${v.exclude.join(", ")}` : "", v.ignoreBots ? "no bots" : ""]
+    [
+      v.fields?.length ? `only ${v.fields.join(", ")}` : "",
+      v.exclude?.length ? `not ${v.exclude.join(", ")}` : "",
+      v.ignoreBots ? "no bots" : "",
+    ]
       .filter(Boolean)
       .join("; ");
   const searched = configPaths(explicit).join(", then ");
   return {
     title: path ? `${plural(views.length, "view")} in ${path}` : "No config file found",
     columns: ["View", "Default", "Scope", "Since", "Fields"],
-    rows: views.map(([name, v]) => [name, name === config.defaultView ? "yes" : "", scope(v), v.since ?? "24h", fields(v)]),
+    rows: views.map(([name, v]) => [
+      name,
+      name === config.defaultView ? "yes" : "",
+      scope(v),
+      v.since ?? "24h",
+      fields(v),
+    ]),
     widths: [0, 0, 70, 0, 50],
-    data: { path, defaultView: config.defaultView ?? null, timezone: config.timezone ?? null, exclude: config.exclude ?? [], views: config.views ?? {} },
-    empty: path ? "The config file has no views." : `jiradiff looks for ${searched}. Copy jiradiff.example.json there to start.`,
+    data: {
+      path,
+      defaultView: config.defaultView ?? null,
+      timezone: config.timezone ?? null,
+      exclude: config.exclude ?? [],
+      views: config.views ?? {},
+    },
+    empty: path
+      ? "The config file has no views."
+      : `jiradiff looks for ${searched}. Copy jiradiff.example.json there to start.`,
     hint: path ? "Use: jiradiff --view <name>   (no scope at all runs the default view)" : undefined,
   };
 }
@@ -265,4 +348,3 @@ export function rulesListing(): Listing {
     hint: 'The rules look only at the fields you select; "stalled" is the pseudo-field stalled (in @workflow; hide it with --exclude stalled). In JSON output, attention[].code holds these codes.',
   };
 }
-

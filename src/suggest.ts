@@ -24,10 +24,19 @@ function score(token: string, name: string): number {
   if (!t || !n) return Infinity;
   if (n === t) return 0;
   if (n.includes(t) || t.includes(n)) return 1;
-  const words = token.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1);
+  const words = token
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length > 1);
   if (words.length > 1 && words.every((w) => name.toLowerCase().includes(w))) return 2;
   // Compare with the whole name and with each of its words ("outreech" is close to "Outreach").
-  const parts = [n, ...name.split(/[^A-Za-z0-9]+/).map(squash).filter((w) => w.length > 2)];
+  const parts = [
+    n,
+    ...name
+      .split(/[^A-Za-z0-9]+/)
+      .map(squash)
+      .filter((w) => w.length > 2),
+  ];
   const d = Math.min(...parts.map((p) => editDistance(t, p)));
   const allowed = t.length <= 4 ? 1 : Math.max(2, Math.floor(t.length / 4));
   return d <= allowed ? 3 + d : Infinity;

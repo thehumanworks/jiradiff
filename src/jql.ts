@@ -36,7 +36,9 @@ export type StateKey = (typeof STATE_KEYS)[number];
 export type JqlState = Record<StateKey, Atom[]>;
 
 export function atom(...aliases: Array<string | number | null | undefined>): Atom {
-  const names = aliases.filter((a) => a !== null && a !== undefined && String(a).trim() !== "").map((a) => String(a).trim().toLowerCase());
+  const names = aliases
+    .filter((a) => a !== null && a !== undefined && String(a).trim() !== "")
+    .map((a) => String(a).trim().toLowerCase());
   return { names: [...new Set(names)] };
 }
 
@@ -65,7 +67,20 @@ export function stateFromFields(issueId: string, issueKey: string, f: Record<str
 }
 
 /** The fields a search must return for stateFromFields. */
-export const STATE_SEARCH_FIELDS = ["project", "issuetype", "status", "fixVersions", "versions", "components", "labels", "priority", "resolution", "assignee", "reporter", "parent"];
+export const STATE_SEARCH_FIELDS = [
+  "project",
+  "issuetype",
+  "status",
+  "fixVersions",
+  "versions",
+  "components",
+  "labels",
+  "priority",
+  "resolution",
+  "assignee",
+  "reporter",
+  "parent",
+];
 
 const ITEM_KEYS: Record<string, StateKey> = {
   status: "status",
@@ -109,7 +124,10 @@ function undo(state: JqlState, item: ChangeItem): void {
     return;
   }
   if (key === "labels") {
-    state.labels = (item.fromText ?? "").split(/\s+/).filter(Boolean).map((l) => atom(l));
+    state.labels = (item.fromText ?? "")
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((l) => atom(l));
     return;
   }
   if (key === "key") {
@@ -287,7 +305,8 @@ class Parser {
     let depth = 0;
     while (this.peek()) {
       const t = this.peek()!;
-      if (depth === 0 && (t.t === ")" || this.kw("and") || this.kw("or") || (this.kw("order") && this.kw("by", 1)))) break;
+      if (depth === 0 && (t.t === ")" || this.kw("and") || this.kw("or") || (this.kw("order") && this.kw("by", 1))))
+        break;
       if (depth === 0 && t.t === "op" && (t.v === "&&" || t.v === "||")) break;
       if (t.t === "(") depth++;
       if (t.t === ")") depth--;

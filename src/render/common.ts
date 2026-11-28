@@ -6,7 +6,8 @@ import { formatClock, formatDateTime, formatElapsed } from "../time.ts";
 
 /** Scope tags for an issue: "joined" and "left", naming the scope when the report has more than one. */
 export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: string[] } {
-  const label = (id: string): string => (r.scopes.length > 1 ? r.scopes.find((s) => s.id === id)?.title.replace(/ \((board|filter) \d+\)$/, "") ?? id : "");
+  const label = (id: string): string =>
+    r.scopes.length > 1 ? (r.scopes.find((s) => s.id === id)?.title.replace(/ \((board|filter) \d+\)$/, "") ?? id) : "";
   return { joined: d.joinedScopeIds.map(label), left: d.leftScopeIds.map(label) };
 }
 
@@ -35,7 +36,10 @@ const dash = (v: string | null | undefined): string => (v === null || v === unde
 /** One-line description of a field change, without the field name. */
 export function describeChange(c: FieldChange, maxValue = 60): string {
   if (c.kind === "set") {
-    const parts = [...(c.added ?? []).map((v) => `+ ${truncate(v, maxValue)}`), ...(c.removed ?? []).map((v) => `− ${truncate(v, maxValue)}`)];
+    const parts = [
+      ...(c.added ?? []).map((v) => `+ ${truncate(v, maxValue)}`),
+      ...(c.removed ?? []).map((v) => `− ${truncate(v, maxValue)}`),
+    ];
     return parts.length ? parts.join(", ") : "no net change";
   }
   if (c.kind === "text") {
@@ -48,7 +52,9 @@ export function describeChange(c: FieldChange, maxValue = 60): string {
   if (c.added?.length || c.removed?.length) {
     return [...(c.added ?? []).map((v) => `+ ${v}`), ...(c.removed ?? []).map((v) => `− ${v}`)].join(", ");
   }
-  const path = timedPath(c, maxValue) ?? (c.path && c.path.length > 2 ? compressPath(c.path.map((v) => truncate(v, maxValue))) : null);
+  const path =
+    timedPath(c, maxValue) ??
+    (c.path && c.path.length > 2 ? compressPath(c.path.map((v) => truncate(v, maxValue))) : null);
   const base = path ?? `${truncate(dash(c.from), maxValue)} → ${truncate(dash(c.to), maxValue)}`;
   return c.reverted ? `${base} (reverted)` : base;
 }
@@ -60,7 +66,8 @@ export function compressPath(path: string[], max = 6): string {
 }
 
 /** " (6d 4h)" after a status, for the time spent in it; empty when unknown. */
-export const timeSuffix = (seconds: number | null | undefined): string => (typeof seconds === "number" ? ` (${formatElapsed(seconds)})` : "");
+export const timeSuffix = (seconds: number | null | undefined): string =>
+  typeof seconds === "number" ? ` (${formatElapsed(seconds)})` : "";
 
 /**
  * A status change with the time spent in each status it left: "Review (6d 4h) → Done",
@@ -85,7 +92,9 @@ export function columnTimes(c: FieldChange): string[] {
 export function describeColumn(c: FieldChange): string | null {
   if (!c.column) return null;
   if (c.column.from === c.column.to) return null;
-  const left = (c.steps ?? []).find((s) => s.column === c.column!.from && typeof s.columnSeconds === "number" && s.columnEnteredAt !== s.enteredAt);
+  const left = (c.steps ?? []).find(
+    (s) => s.column === c.column!.from && typeof s.columnSeconds === "number" && s.columnEnteredAt !== s.enteredAt,
+  );
   const time = typeof left?.columnSeconds === "number" ? ` after ${formatElapsed(left.columnSeconds)}` : "";
   return `column ${dash(c.column.from ?? "off board")} → ${dash(c.column.to ?? "off board")}${time}`;
 }
@@ -93,7 +102,10 @@ export function describeColumn(c: FieldChange): string | null {
 /** Changed lines of a text field, at most `max` lines. */
 export function textLines(c: FieldChange, max: number, width = 100): string[] {
   if (c.kind !== "text" || !c.text) return [];
-  const lines = [...c.text.removed.map((l) => `− ${truncate(l, width)}`), ...c.text.added.map((l) => `+ ${truncate(l, width)}`)];
+  const lines = [
+    ...c.text.removed.map((l) => `− ${truncate(l, width)}`),
+    ...c.text.added.map((l) => `+ ${truncate(l, width)}`),
+  ];
   if (lines.length > max) return [...lines.slice(0, max), `… ${lines.length - max} more lines`];
   return lines;
 }

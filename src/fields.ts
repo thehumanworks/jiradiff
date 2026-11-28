@@ -88,7 +88,14 @@ const LIST_FIELDS: Record<string, RegExp> = { labels: /\s+/, sprint: /,\s*/ };
 
 const WORKFLOW = new Set(["status", "resolution", "flagged", "workflow", "key", "project"]);
 const PEOPLE = new Set(["assignee", "reporter", "creator"]);
-const TIME = new Set(["timespent", "timeestimate", "timeoriginalestimate", "worklogid", "worklog", "aggregatetimespent"]);
+const TIME = new Set([
+  "timespent",
+  "timeestimate",
+  "timeoriginalestimate",
+  "worklogid",
+  "worklog",
+  "aggregatetimespent",
+]);
 const LINKS = new Set(["link", "remoteworkitemlink", "remoteissuelink", "issuelinks"]);
 const CONTENT = new Set(["summary", "description", "environment", "attachment", "comment"]);
 const PLANNING = new Set([
@@ -196,7 +203,10 @@ export interface FieldSelection {
 
 export type FieldSelector = (ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">) => boolean;
 
-export function tokenMatches(token: string, ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">): boolean {
+export function tokenMatches(
+  token: string,
+  ref: Pick<FieldRef, "key" | "name" | "fieldId" | "group" | "meta">,
+): boolean {
   const t = token.trim();
   if (!t) return false;
   if (t.startsWith("@")) {
@@ -205,7 +215,12 @@ export function tokenMatches(token: string, ref: Pick<FieldRef, "key" | "name" |
   }
   const names = [ref.key, ref.name, ref.fieldId, ref.meta?.name, ref.meta?.id].filter((x): x is string => !!x);
   if (t.includes("*")) {
-    const re = new RegExp(`^${t.split("*").map((p) => escapeRe(norm(p))).join(".*")}$`);
+    const re = new RegExp(
+      `^${t
+        .split("*")
+        .map((p) => escapeRe(norm(p)))
+        .join(".*")}$`,
+    );
     return names.some((n) => re.test(norm(n)));
   }
   const cf = /^cf\[(\d+)\]$/i.exec(t);
@@ -288,7 +303,10 @@ export function selectableFields(catalog: FieldMeta[]): SelectableRef[] {
 }
 
 /** Tokens that match no field (or name no group), each with up to five close names. */
-export function unknownFieldTokens(tokens: string[], fields: SelectableRef[]): Array<{ token: string; suggestions: string[] }> {
+export function unknownFieldTokens(
+  tokens: string[],
+  fields: SelectableRef[],
+): Array<{ token: string; suggestions: string[] }> {
   const out: Array<{ token: string; suggestions: string[] }> = [];
   for (const token of tokens) {
     if (token.startsWith("@")) {
@@ -300,7 +318,10 @@ export function unknownFieldTokens(tokens: string[], fields: SelectableRef[]): A
     }
     if (fields.some((f) => tokenMatches(token, f))) continue;
     const close = suggest(token.replace(/\*/g, ""), fields, (f) => [f.name, f.fieldId ?? ""].filter(Boolean));
-    out.push({ token, suggestions: close.map((f) => (f.fieldId && f.fieldId !== f.name ? `${f.name} (${f.fieldId})` : f.name)) });
+    out.push({
+      token,
+      suggestions: close.map((f) => (f.fieldId && f.fieldId !== f.name ? `${f.name} (${f.fieldId})` : f.name)),
+    });
   }
   return out;
 }

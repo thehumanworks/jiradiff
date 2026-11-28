@@ -22,7 +22,8 @@ export interface StatusStep {
   columnSeconds?: number | null;
 }
 
-const blank = (v: string | null | undefined): string | null => (v === undefined || v === null || v.trim() === "" ? null : v);
+const blank = (v: string | null | undefined): string | null =>
+  v === undefined || v === null || v.trim() === "" ? null : v;
 
 /**
  * Every status change in an issue's changelog, oldest first, with the time the issue spent in
@@ -36,9 +37,11 @@ const blank = (v: string | null | undefined): string | null => (v === undefined 
  */
 export function statusSteps(histories: ChangeHistory[], created: number | null, columns?: BoardColumn[]): StatusStep[] {
   const sorted = [...histories].sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id));
-  const columnOf = (id: string | null): string | null => (id ? columns?.find((c) => c.statusIds.includes(id))?.name ?? null : null);
+  const columnOf = (id: string | null): string | null =>
+    id ? (columns?.find((c) => c.statusIds.includes(id))?.name ?? null) : null;
   const known = (t: number | null | undefined): t is number => typeof t === "number" && Number.isFinite(t) && t > 0;
-  const span = (from: number | null, to: number): number | null => (from !== null && to >= from ? Math.floor((to - from) / 1000) : null);
+  const span = (from: number | null, to: number): number | null =>
+    from !== null && to >= from ? Math.floor((to - from) / 1000) : null;
 
   const out: StatusStep[] = [];
   let enteredAt: number | null = known(created) ? created : null;

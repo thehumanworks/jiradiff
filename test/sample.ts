@@ -19,7 +19,15 @@ export function stalledIssue(over: Partial<IssueRecord> = {}): IssueRecord {
     assignee: "Dan Moss",
     created: T0 - 20 * 24 * H,
     histories: [hist(T0 - 12 * 24 * H, [statusItem("1", "2")], human("Dan Moss"))],
-    comments: [{ id: "c6", author: human("Dan Moss"), created: T0 - 9 * 24 * H, updated: T0 - 9 * 24 * H, body: "Waiting for the new cluster." }],
+    comments: [
+      {
+        id: "c6",
+        author: human("Dan Moss"),
+        created: T0 - 9 * 24 * H,
+        updated: T0 - 9 * 24 * H,
+        body: "Waiting for the new cluster.",
+      },
+    ],
     stalledScopeIds: ["board:1"],
     ...over,
   });
@@ -77,7 +85,15 @@ export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContex
           hist(T0 + 4 * H, [item("description", DESCRIPTION_BEFORE, DESCRIPTION_AFTER)], ann),
           hist(T0 + 5 * H, [item("labels", "backend payments", "backend checkout payments")], ann),
         ],
-        comments: [{ id: "c1", author: bob, created: T0 + 6 * H, updated: T0 + 6 * H, body: "Found it: one tax call per item.\nA batch call fixes it." }],
+        comments: [
+          {
+            id: "c1",
+            author: bob,
+            created: T0 + 6 * H,
+            updated: T0 + 6 * H,
+            body: "Found it: one tax call per item.\nA batch call fixes it.",
+          },
+        ],
       }),
       issue({
         id: "102",
@@ -100,9 +116,20 @@ export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContex
           hist(T0 - 240 * H, [statusItem("1", "2")], bob),
           hist(T0 - 141 * H, [statusItem("2", "3")], bob),
           hist(T0 + 7 * H, [statusItem("3", "2")], bob),
-          hist(T0 + 7 * H, [item("fixVersions", "10", null, { fromText: "Release 4.2", toText: null }), item("fixVersions", null, "11", { fromText: null, toText: "Release 4.3" })], bob),
+          hist(
+            T0 + 7 * H,
+            [
+              item("fixVersions", "10", null, { fromText: "Release 4.2", toText: null }),
+              item("fixVersions", null, "11", { fromText: null, toText: "Release 4.3" }),
+            ],
+            bob,
+          ),
           hist(T0 + 8 * H, [item("assignee", "dan", null, { fromText: "Dan Moss", toText: null })], bob),
-          hist(T0 + 8 * H, [item("customfield_10016", "5", "8", { field: "Story Points", fieldId: "customfield_10016" })], bob),
+          hist(
+            T0 + 8 * H,
+            [item("customfield_10016", "5", "8", { field: "Story Points", fieldId: "customfield_10016" })],
+            bob,
+          ),
         ],
       }),
       issue({

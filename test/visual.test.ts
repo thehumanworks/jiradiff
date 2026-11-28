@@ -74,7 +74,9 @@ describe("visual model", () => {
     expect(views.map((v) => `${v.letter} ${v.diff.key}`)).toEqual(["M ABC-103", "N ABC-102", "M ABC-101", "L ABC-104"]);
     const abc101 = views[2]!;
     expect(abc101.hunks.map((h) => h.title)).toEqual(["Status", "Due date", "Labels", "Description", "Comment"]);
-    expect(abc101.hunks.find((h) => h.title === "Due date")!.notes).toEqual(["Due date slipped 2026-12-01 → 2026-12-08 (+7d)"]);
+    expect(abc101.hunks.find((h) => h.title === "Due date")!.notes).toEqual([
+      "Due date slipped 2026-12-01 → 2026-12-08 (+7d)",
+    ]);
     // A note that belongs to no changed field stays with the issue.
     expect(views[1]!.notes).toEqual(["New Highest priority Story"]);
     expect(views[3]!.hunks[0]!.title).toBe("Scope");
@@ -220,15 +222,30 @@ describe("opening links", () => {
   });
 
   test("on WSL the Windows browser comes before xdg-open", () => {
-    expect(browserCommands(url, "linux", true).map(([cmd]) => cmd)).toEqual(["wslview", "explorer.exe", "/mnt/c/Windows/explorer.exe", "xdg-open"]);
+    expect(browserCommands(url, "linux", true).map(([cmd]) => cmd)).toEqual([
+      "wslview",
+      "explorer.exe",
+      "/mnt/c/Windows/explorer.exe",
+      "xdg-open",
+    ]);
     expect(browserCommands(url, "linux", false)).toEqual([["xdg-open", [url]]]);
     expect(browserCommands(url, "darwin", false)).toEqual([["open", [url]]]);
     for (const [, args] of browserCommands(url, "linux", true)) expect(args).toEqual([url]);
   });
 
   test("a missing opener falls through to the next; none left reports an error", async () => {
-    expect(await failed([["jiradiff-no-such-opener", [url]], ["true", []]])).toBe(false);
-    expect(await failed([["jiradiff-no-such-opener", [url]], ["jiradiff-no-such-opener-2", [url]]])).toBe(true);
+    expect(
+      await failed([
+        ["jiradiff-no-such-opener", [url]],
+        ["true", []],
+      ]),
+    ).toBe(false);
+    expect(
+      await failed([
+        ["jiradiff-no-such-opener", [url]],
+        ["jiradiff-no-such-opener-2", [url]],
+      ]),
+    ).toBe(true);
     expect(await failed([])).toBe(true);
   });
 });

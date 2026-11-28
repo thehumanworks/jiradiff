@@ -7,13 +7,19 @@ export interface TextDiff {
 }
 
 /** One line of a line diff. `a` and `b` are 1-based line numbers in the old and the new text. */
-export type LineOp = { op: "eq"; a: number; b: number; text: string } | { op: "del"; a: number; text: string } | { op: "add"; b: number; text: string };
+export type LineOp =
+  | { op: "eq"; a: number; b: number; text: string }
+  | { op: "del"; a: number; text: string }
+  | { op: "add"; b: number; text: string };
 
 const MAX_CELLS = 4_000_000;
 
 function lines(s: string): string[] {
   if (s === "") return [];
-  return s.replace(/\r\n?/g, "\n").split("\n").map((l) => l.trimEnd());
+  return s
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd());
 }
 
 /** Longest common subsequence of two sequences, as pairs of matching indexes. */
@@ -72,7 +78,8 @@ export function lineOps(a: string, b: string): LineOp[] {
     j++;
   }
 
-  for (let k = 0; k < x.length - endX; k++) ops.push({ op: "eq", a: endX + k + 1, b: endY + k + 1, text: x[endX + k]! });
+  for (let k = 0; k < x.length - endX; k++)
+    ops.push({ op: "eq", a: endX + k + 1, b: endY + k + 1, text: x[endX + k]! });
   return ops;
 }
 

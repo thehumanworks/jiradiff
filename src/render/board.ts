@@ -71,7 +71,9 @@ const join = (parts: Array<string | null | undefined | false>): string => parts.
 /** The board for one scope, with every card placed for the end of the window. */
 export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): BoardView {
   const scope = r.scopes.find((s) => s.id === scopeId)!;
-  const all = r.issues.map((d, i) => ({ d, i })).filter(({ d }) => d.scopeIds.includes(scopeId) || d.leftScopeIds.includes(scopeId));
+  const all = r.issues
+    .map((d, i) => ({ d, i }))
+    .filter(({ d }) => d.scopeIds.includes(scopeId) || d.leftScopeIds.includes(scopeId));
   const issues = o.attentionOnly ? all.filter(({ d }) => d.attention.length) : all;
   const changedKeys = new Set(all.map(({ d }) => d.key));
   const plain = o.attentionOnly ? [] : (o.extras?.cards.get(scopeId) ?? []).filter((c) => !changedKeys.has(c.key));
@@ -91,11 +93,18 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     // Statuses by category (to do, in progress, done); within a category by status id, which
     // usually follows the order the statuses were created in.
     const seen = new Map<string, { cat: StatusCategory; id: number }>();
-    const see = (name: string | null | undefined, id: string | null | undefined, cat: StatusCategory | null | undefined): void => {
+    const see = (
+      name: string | null | undefined,
+      id: string | null | undefined,
+      cat: StatusCategory | null | undefined,
+    ): void => {
       if (!name) return;
       const n = Number(id ?? Number.NaN);
       const prev = seen.get(name);
-      seen.set(name, { cat: prev?.cat && prev.cat !== "unknown" ? prev.cat : cat ?? "unknown", id: Math.min(prev?.id ?? Infinity, Number.isNaN(n) ? Infinity : n) });
+      seen.set(name, {
+        cat: prev?.cat && prev.cat !== "unknown" ? prev.cat : (cat ?? "unknown"),
+        id: Math.min(prev?.id ?? Infinity, Number.isNaN(n) ? Infinity : n),
+      });
     };
     for (const { d } of issues) {
       for (const c of d.changes) {
@@ -107,7 +116,9 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     }
     for (const c of plain) see(c.status, c.statusId, c.statusCategory);
     names = [...seen]
-      .sort((a, b) => CATEGORY_ORDER[a[1].cat] - CATEGORY_ORDER[b[1].cat] || a[1].id - b[1].id || a[0].localeCompare(b[0]))
+      .sort(
+        (a, b) => CATEGORY_ORDER[a[1].cat] - CATEGORY_ORDER[b[1].cat] || a[1].id - b[1].id || a[0].localeCompare(b[0]),
+      )
       .map(([n]) => n);
     col = (_id, name) => {
       const k = name ? names.indexOf(name) : -1;
@@ -133,15 +144,31 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     const others = changed.map((c) => c.field);
     const only = changed.length === 1 && changed[0]!.kind === "scalar" ? changed[0]! : null;
     const short = (v: string | null): boolean => (v ?? "").length <= 20;
-    const fields = only && short(only.from) && short(only.to) ? `${only.field} ${only.from ?? "(empty)"} → ${only.to ?? "(empty)"}` : `${others.slice(0, 3).join(", ")}${others.length > 3 ? ` +${others.length - 3}` : ""}`;
+    const fields =
+      only && short(only.from) && short(only.to)
+        ? `${only.field} ${only.from ?? "(empty)"} → ${only.to ?? "(empty)"}`
+        : `${others.slice(0, 3).join(", ")}${others.length > 3 ? ` +${others.length - 3}` : ""}`;
     const detail = join([
       others.length ? sanitize(fields, true) : null,
       d.comments.length ? plural(d.comments.length, "comment") : null,
     ]);
-    const base = { key: d.key, summary: sanitize(d.summary, true), url: d.url, attention: d.attention.length, issue: i, back: false, move: null, detail: "" };
+    const base = {
+      key: d.key,
+      summary: sanitize(d.summary, true),
+      url: d.url,
+      attention: d.attention.length,
+      issue: i,
+      back: false,
+      move: null,
+      detail: "",
+    };
     if (d.unchanged) {
       // Stalled: unchanged, so drawn like an unchanged card, with its attention mark and how long it has been quiet.
-      place(end, { ...base, kind: "same", note: join([d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"]) });
+      place(end, {
+        ...base,
+        kind: "same",
+        note: join([d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"]),
+      });
     } else if (d.leftScopeIds.includes(scopeId)) {
       place(start, { ...base, kind: "gone", note: join(["left the board", d.status ? `now ${d.status}` : null]) });
     } else if (d.isNew) {
@@ -152,10 +179,27 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       const back = start !== null && end !== null && end < start;
       const move = { from: colName(start), to: colName(end) };
       // Time in the column it left. Step columns follow the issue's primary scope, so other boards show none.
-      const seconds = !st?.steps?.length ? null : byStatus ? st.steps[0]!.seconds : scopeId === d.primaryScopeId ? st.steps.find((s) => s.columnSeconds !== undefined)?.columnSeconds ?? null : null;
+      const seconds = !st?.steps?.length
+        ? null
+        : byStatus
+          ? st.steps[0]!.seconds
+          : scopeId === d.primaryScopeId
+            ? (st.steps.find((s) => s.columnSeconds !== undefined)?.columnSeconds ?? null)
+            : null;
       // "6d 4h in column Review" says where the card came from, and comes first so a narrow card keeps it.
       const time = seconds === null || start === null ? undefined : formatElapsed(seconds);
-      place(end, { ...base, kind: "moved", back, move, detail, time, note: join([time ? `${time} in ${byStatus ? "status" : "column"} ${nameOf(start)}` : `from ${nameOf(start)}`, detail]) });
+      place(end, {
+        ...base,
+        kind: "moved",
+        back,
+        move,
+        detail,
+        time,
+        note: join([
+          time ? `${time} in ${byStatus ? "status" : "column"} ${nameOf(start)}` : `from ${nameOf(start)}`,
+          detail,
+        ]),
+      });
       place(start, { ...base, kind: "gone", back, move, attention: 0, note: `moved to ${nameOf(end)}` });
     } else {
       place(end, { ...base, kind: "changed", note: join([st ? `${st.from} → ${st.to}` : null, detail]) || "changed" });
@@ -164,13 +208,27 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
   for (const c of plain) {
     const k = col(c.statusId, c.status);
     if (k === null && !byStatus) continue; // Not shown on the board in Jira either.
-    place(k, { key: c.key, summary: sanitize(c.summary, true), url: c.url, kind: "same", back: false, note: c.assignee ?? "Unassigned", move: null, detail: "", attention: 0, issue: null });
+    place(k, {
+      key: c.key,
+      summary: sanitize(c.summary, true),
+      url: c.url,
+      kind: "same",
+      back: false,
+      note: c.assignee ?? "Unassigned",
+      move: null,
+      detail: "",
+      attention: 0,
+      issue: null,
+    });
   }
 
   const counts = o.extras?.cards.has(scopeId) ? undefined : o.extras?.counts.get(scopeId);
   const allCards = Boolean(o.extras?.cards.has(scopeId));
   const column = (name: string, cards: Card[], total: number | null): BoardColumnView => {
-    cards.sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.attention - a.attention || (a.issue ?? 1e9) - (b.issue ?? 1e9));
+    cards.sort(
+      (a, b) =>
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || b.attention - a.attention || (a.issue ?? 1e9) - (b.issue ?? 1e9),
+    );
     return {
       name: sanitize(name, true),
       cards,
@@ -182,7 +240,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
   };
   // A status board shows only the statuses that hold a card (a new issue's earlier statuses do not).
   const columns = names
-    .map((n, k) => column(n, cols[k]!, byStatus ? null : counts?.[boardCols[k]!.k] ?? null))
+    .map((n, k) => column(n, cols[k]!, byStatus ? null : (counts?.[boardCols[k]!.k] ?? null)))
     .filter((c) => !byStatus || c.cards.length);
   if (off.length) columns.push(column(offName, off, null));
   const note = byStatus
@@ -234,13 +292,27 @@ function look(c: Card, p: Painter): Look {
     case "added":
       return { on: "add", mark: ["+", "addSign"], bar: "addSign", key: "bold", text: "add", note: "muted" };
     case "moved":
-      return { on: "add", mark: c.back ? ["←", "note"] : ["→", "addSign"], bar: "addSign", key: "bold", text: "add", note: "muted" };
+      return {
+        on: "add",
+        mark: c.back ? ["←", "note"] : ["→", "addSign"],
+        bar: "addSign",
+        key: "bold",
+        text: "add",
+        note: "muted",
+      };
     case "changed":
       return { on: "head", mark: ["~", "letterM"], bar: "letterM", key: "bold", text: "head", note: "muted" };
     case "gone":
       return { on: "del", mark: ["−", "delSign"], bar: "delSign", key: "delNo", text: "delNo", note: "muted" };
     default:
-      return { on: undefined, mark: [" ", null], bar: null, key: p.on ? "muted" : "text", text: "muted", note: "muted" };
+      return {
+        on: undefined,
+        mark: [" ", null],
+        bar: null,
+        key: p.on ? "muted" : "text",
+        text: "muted",
+        note: "muted",
+      };
   }
 }
 
@@ -251,9 +323,23 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   const bar: Part = [barChar, selected ? "selBar" : l.bar, on];
   const attn = c.attention ? ` !${c.attention} ` : "";
   const keyW = Math.max(1, w - 3 - strWidth(attn));
-  const first = compose(p, [bar, [l.mark[0], l.mark[1], on], [" ", null, on], selected ? [clip(c.key, keyW), "selKey"] : [clip(c.key, keyW), l.key, on], [" ".repeat(Math.max(0, keyW - strWidth(clip(c.key, keyW)))), null, on], [attn, "attn", on]], w, on ?? null);
+  const first = compose(
+    p,
+    [
+      bar,
+      [l.mark[0], l.mark[1], on],
+      [" ", null, on],
+      selected ? [clip(c.key, keyW), "selKey"] : [clip(c.key, keyW), l.key, on],
+      [" ".repeat(Math.max(0, keyW - strWidth(clip(c.key, keyW)))), null, on],
+      [attn, "attn", on],
+    ],
+    w,
+    on ?? null,
+  );
   const textW = Math.max(1, w - 3);
-  const wrapped = wrapSegs([{ text: c.summary || "(no summary)" }], textW).map((segs) => segs.map((s) => s.text).join(""));
+  const wrapped = wrapSegs([{ text: c.summary || "(no summary)" }], textW).map((segs) =>
+    segs.map((s) => s.text).join(""),
+  );
   const summary = wrapped.length > 2 ? [wrapped[0]!, clip(`${wrapped[1]} ${wrapped[2]}`, textW)] : wrapped;
   const out = [first];
   for (const t of summary) out.push(compose(p, [bar, ["  ", null, on], [t, l.text, on]], w, on ?? null));
@@ -269,7 +355,15 @@ function headerLines(p: Painter, c: BoardColumnView, w: number): string[] {
   if (c.removed) counts.push([`−${c.removed} `, "before"]);
   if (c.changed) counts.push([`~${c.changed} `, "note"]);
   return [
-    compose(p, [[name, "bold"], [" ".repeat(Math.max(1, w - strWidth(name) - strWidth(total))), null], [total, "muted"]], w),
+    compose(
+      p,
+      [
+        [name, "bold"],
+        [" ".repeat(Math.max(1, w - strWidth(name) - strWidth(total))), null],
+        [total, "muted"],
+      ],
+      w,
+    ),
     compose(p, counts.length ? counts : [["no changes", "muted"]], w),
     compose(p, [["━".repeat(w), "muted"]], w),
   ];
@@ -278,7 +372,8 @@ function headerLines(p: Painter, c: BoardColumnView, w: number): string[] {
 /** What closes a column: its count of unchanged cards, or a dash when it shows nothing. */
 function footerLines(p: Painter, c: BoardColumnView, w: number, allCards: boolean): string[] {
   const shown = c.cards.filter((x) => x.kind !== "gone").length;
-  if (!allCards && c.total !== null && c.total > shown) return [" ".repeat(w), compose(p, [[`· ${c.total - shown} unchanged`, "muted"]], w)];
+  if (!allCards && c.total !== null && c.total > shown)
+    return [" ".repeat(w), compose(p, [[`· ${c.total - shown} unchanged`, "muted"]], w)];
   if (!c.cards.length) return [" ".repeat(w), compose(p, [["—", "muted"]], w)];
   return [];
 }
@@ -306,7 +401,8 @@ export function lanesOf(b: BoardView): Lane[] {
     }
   });
   const lanes: Lane[] = [];
-  for (const [key, e] of ends) if (e.ghost && e.card) lanes.push({ key, from: e.ghost[0], to: e.card[0], ghost: e.ghost[1], card: e.card[1] });
+  for (const [key, e] of ends)
+    if (e.ghost && e.card) lanes.push({ key, from: e.ghost[0], to: e.card[0], ghost: e.ghost[1], card: e.card[1] });
   return lanes.sort((a, b) => b.card.attention - a.card.attention || (a.card.issue ?? 0) - (b.card.issue ?? 0));
 }
 
@@ -372,7 +468,10 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
   if (!n) return { lines: [compose(p, [["  No cards changed on this board.", "muted"]], o.width)], cards };
   // The selected issue is highlighted on its card; on its ghost only when it has no other card here.
   const placed = new Set(b.columns.flatMap((c) => c.cards.filter((x) => x.kind !== "gone").map((x) => x.key)));
-  const isSelected = (card: Card): boolean => card.key === o.selected && (card.kind !== "same" || card.issue !== null) && (card.kind !== "gone" || !placed.has(card.key));
+  const isSelected = (card: Card): boolean =>
+    card.key === o.selected &&
+    (card.kind !== "same" || card.issue !== null) &&
+    (card.kind !== "gone" || !placed.has(card.key));
   const perBand = Math.max(1, Math.min(n, Math.floor((o.width + GAP) / (MIN_COLUMN + GAP))));
   const colW = Math.max(8, Math.min(MAX_COLUMN, Math.floor((o.width - (perBand - 1) * GAP) / perBand)));
   const blankCol = " ".repeat(colW);
@@ -390,7 +489,16 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
       lines.push(s + tail);
     };
     const at = (k: number, card: Card, line: number, height: number): void => {
-      cards.push({ key: card.key, issue: card.issue, kind: card.kind, column: start + k, line, height, x: k * (colW + GAP), width: colW });
+      cards.push({
+        key: card.key,
+        issue: card.issue,
+        kind: card.kind,
+        column: start + k,
+        line,
+        height,
+        x: k * (colW + GAP),
+        width: colW,
+      });
     };
     const cols = b.columns.slice(start, end);
     if (start) lines.push(" ".repeat(o.width));

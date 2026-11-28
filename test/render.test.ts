@@ -22,11 +22,22 @@ function sample(mode: "net" | "log" = "net"): Report {
     fields: { include: null, exclude: [] },
     issues: [
       issue({
-        histories: [hist(T0 + 2 * H, [statusItem("2", "4")]), hist(T0 + 3 * H, [item("duedate", "2026-12-01", "2026-12-08")], human("Bob"))],
-        comments: [{ id: "c", author: human("Bob"), created: T0 + 4 * H, updated: T0 + 4 * H, body: "Looks good to me" }],
+        histories: [
+          hist(T0 + 2 * H, [statusItem("2", "4")]),
+          hist(T0 + 3 * H, [item("duedate", "2026-12-01", "2026-12-08")], human("Bob")),
+        ],
+        comments: [
+          { id: "c", author: human("Bob"), created: T0 + 4 * H, updated: T0 + 4 * H, body: "Looks good to me" },
+        ],
       }),
       issue({ id: "1002", key: "ABC-2", summary: "Quiet one", histories: [] }),
-      issue({ id: "1003", key: "ABC-3", summary: "Brand new", created: T0 + H, priority: { id: "1", name: "Highest" } }),
+      issue({
+        id: "1003",
+        key: "ABC-3",
+        summary: "Brand new",
+        created: T0 + H,
+        priority: { id: "1", name: "Highest" },
+      }),
     ],
   });
 }
@@ -81,7 +92,13 @@ describe("renderers", () => {
     expect(j.schemaVersion).toBe(1);
     expect(j.window.since).toBe("2026-11-25T12:00:00+00:00");
     const abc1 = j.issues.find((i: { key: string }) => i.key === "ABC-1");
-    expect(abc1.changes[0]).toMatchObject({ field: "Status", fieldId: "status", from: "In Progress", to: "Done", lastAt: "2026-11-25T14:00:00+00:00" });
+    expect(abc1.changes[0]).toMatchObject({
+      field: "Status",
+      fieldId: "status",
+      from: "In Progress",
+      to: "Done",
+      lastAt: "2026-11-25T14:00:00+00:00",
+    });
     // Time in the status and column left: whole seconds, entry times in ISO.
     expect(abc1.changes[0].steps).toEqual([
       {
@@ -113,7 +130,11 @@ describe("renderers", () => {
     expect(split).toMatch(/ S ABC-106 .* ! 1 {2}no change/);
     expect(split).toContain(msg);
     // On the board without --all-cards: the unchanged card, marked, with its quiet time.
-    const board = renderBoards(r, plain, { width: 120, brief: false, extras: { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] } });
+    const board = renderBoards(r, plain, {
+      width: 120,
+      brief: false,
+      extras: { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] },
+    });
     expect(board).toMatch(/ABC-106 +!1/);
     expect(board).toContain("no activity 10d");
     const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400, mode: "board" });
@@ -130,17 +151,34 @@ describe("renderers", () => {
     expect(j.issues.find((d: { key: string }) => d.key === "ABC-106")).toMatchObject({
       changes: [],
       unchanged: true,
-      stalled: { lastActivityAt: "2026-11-16T12:00:00+00:00", seconds: 864000, status: "In Progress", statusEnteredAt: "2026-11-13T12:00:00+00:00", column: "In Progress", columnSeconds: 1123200 },
+      stalled: {
+        lastActivityAt: "2026-11-16T12:00:00+00:00",
+        seconds: 864000,
+        status: "In Progress",
+        statusEnteredAt: "2026-11-13T12:00:00+00:00",
+        column: "In Progress",
+        columnSeconds: 1123200,
+      },
     });
 
     // 22 stalled cards: text lists the 20 longest and says how many more; JSON has all.
-    const many = Array.from({ length: 22 }, (_, k) => stalledIssue({ id: `${200 + k}`, key: `ABC-${200 + k}`, created: T0 - 40 * 24 * H, comments: [], histories: [hist(T0 - (10 + k) * 24 * H, [statusItem("1", "2")])] }));
+    const many = Array.from({ length: 22 }, (_, k) =>
+      stalledIssue({
+        id: `${200 + k}`,
+        key: `ABC-${200 + k}`,
+        created: T0 - 40 * 24 * H,
+        comments: [],
+        histories: [hist(T0 - (10 + k) * 24 * H, [statusItem("1", "2")])],
+      }),
+    );
     const big = sampleReport(many, { stalledDays: 5 });
     const out = renderText(big, { color: false, brief: true, textLines: 4, width: 120 });
     expect(out).toContain("ABC-221  No activity for 32d");
     expect(out).not.toContain("ABC-200 ");
     expect(out).toContain("and 2 more stalled (the 20 longest are listed; JSON has all)");
-    expect(JSON.parse(renderJson(big)).attention.filter((a: { code: string }) => a.code === "stalled")).toHaveLength(22);
+    expect(JSON.parse(renderJson(big)).attention.filter((a: { code: string }) => a.code === "stalled")).toHaveLength(
+      22,
+    );
     // The viewer scrolls, so it keeps all of them, and its counts agree with the summary.
     const all = new Viewer(big, plain, { split: null, context: 3, maxRows: 400, mode: "board" });
     expect(all.frame(120, 40)[0]).toContain("4 issues · 25 need attention");

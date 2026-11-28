@@ -2,7 +2,16 @@
 // (JQL search and bulk changelog fetch). It never changes data in Jira.
 
 import { adfToText } from "./adf.ts";
-import type { Author, BoardColumn, ChangeHistory, ChangeItem, FieldMeta, IssueComment, StatusInfo, StatusCategory } from "./types.ts";
+import type {
+  Author,
+  BoardColumn,
+  ChangeHistory,
+  ChangeItem,
+  FieldMeta,
+  IssueComment,
+  StatusInfo,
+  StatusCategory,
+} from "./types.ts";
 
 export interface JiraCredentials {
   baseUrl: string;
@@ -337,7 +346,14 @@ export class JiraClient {
       const page = await this.request<any>("GET", `/rest/api/3/project/search?${q}`);
       const values = page.values ?? [];
       for (const p of values) {
-        out.push({ id: String(p.id), key: String(p.key), name: String(p.name), type: p.projectTypeKey, style: p.style, lead: p.lead?.displayName });
+        out.push({
+          id: String(p.id),
+          key: String(p.key),
+          name: String(p.name),
+          type: p.projectTypeKey,
+          style: p.style,
+          lead: p.lead?.displayName,
+        });
       }
       startAt += values.length;
       if (page.isLast !== false || !values.length) break;
@@ -392,7 +408,8 @@ export class JiraClient {
       if (name) q.set("filterName", name);
       const page = await this.request<any>("GET", `/rest/api/3/filter/search?${q}`);
       const values = page.values ?? [];
-      for (const f of values) out.push({ id: String(f.id), name: String(f.name), jql: String(f.jql ?? ""), owner: f.owner?.displayName });
+      for (const f of values)
+        out.push({ id: String(f.id), name: String(f.name), jql: String(f.jql ?? ""), owner: f.owner?.displayName });
       startAt += values.length;
       if (page.isLast !== false || !values.length) break;
     }
@@ -412,7 +429,8 @@ export class JiraClient {
       });
       for (const i of page.issues ?? []) issues.push({ id: String(i.id), key: String(i.key), fields: i.fields ?? {} });
       nextPageToken = page.isLast === false || page.nextPageToken ? page.nextPageToken : undefined;
-      if (issues.length >= max) return { issues: issues.slice(0, max), truncated: Boolean(nextPageToken) || issues.length > max };
+      if (issues.length >= max)
+        return { issues: issues.slice(0, max), truncated: Boolean(nextPageToken) || issues.length > max };
     } while (nextPageToken);
     return { issues, truncated: false };
   }

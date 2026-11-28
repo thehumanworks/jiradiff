@@ -41,7 +41,10 @@ describe("net change per field", () => {
 
   test("a field that changes and goes back is hidden, unless showReverted", () => {
     const rec = issue({
-      histories: [hist(inWindow(1), [item("assignee", "ann", "bob", { fromText: "Ann", toText: "Bob" })]), hist(inWindow(2), [item("assignee", "bob", "ann", { fromText: "Bob", toText: "Ann" })])],
+      histories: [
+        hist(inWindow(1), [item("assignee", "ann", "bob", { fromText: "Ann", toText: "Bob" })]),
+        hist(inWindow(2), [item("assignee", "bob", "ann", { fromText: "Bob", toText: "Ann" })]),
+      ],
     });
     expect(diffIssue(rec, context())).toBeNull();
     const shown = diffIssue(rec, context({ showReverted: true }))!;
@@ -52,10 +55,18 @@ describe("net change per field", () => {
     const d = diffIssue(
       issue({
         histories: [
-          hist(inWindow(1), [{ field: "Link", from: null, fromText: null, to: "ABC-9", toText: "This issue blocks ABC-9" }]),
-          hist(inWindow(2), [{ field: "Link", from: null, fromText: null, to: "ABC-7", toText: "This issue relates to ABC-7" }]),
-          hist(inWindow(3), [{ field: "Link", from: "ABC-9", fromText: "This issue blocks ABC-9", to: null, toText: null }]),
-          hist(inWindow(4), [{ field: "Link", from: "ABC-3", fromText: "This issue relates to ABC-3", to: null, toText: null }]),
+          hist(inWindow(1), [
+            { field: "Link", from: null, fromText: null, to: "ABC-9", toText: "This issue blocks ABC-9" },
+          ]),
+          hist(inWindow(2), [
+            { field: "Link", from: null, fromText: null, to: "ABC-7", toText: "This issue relates to ABC-7" },
+          ]),
+          hist(inWindow(3), [
+            { field: "Link", from: "ABC-9", fromText: "This issue blocks ABC-9", to: null, toText: null },
+          ]),
+          hist(inWindow(4), [
+            { field: "Link", from: "ABC-3", fromText: "This issue relates to ABC-3", to: null, toText: null },
+          ]),
         ],
       }),
       context(),
@@ -72,7 +83,16 @@ describe("net change per field", () => {
         histories: [
           hist(inWindow(1), [item("labels", "a b", "a b c")]),
           hist(inWindow(2), [item("labels", "a b c", "b c")]),
-          hist(inWindow(3), [{ field: "Sprint", fieldId: "customfield_10020", from: "10", fromText: "Sprint 10", to: "10, 11", toText: "Sprint 10, Sprint 11" }]),
+          hist(inWindow(3), [
+            {
+              field: "Sprint",
+              fieldId: "customfield_10020",
+              from: "10",
+              fromText: "Sprint 10",
+              to: "10, 11",
+              toText: "Sprint 10, Sprint 11",
+            },
+          ]),
         ],
       }),
       context(),
@@ -88,7 +108,9 @@ describe("net change per field", () => {
     const d = diffIssue(
       issue({
         histories: [
-          hist(inWindow(1), [item("description", "Line one\nLine two\nLine three", "Line one\nLine 2\nLine three\nLine four")]),
+          hist(inWindow(1), [
+            item("description", "Line one\nLine two\nLine three", "Line one\nLine 2\nLine three\nLine four"),
+          ]),
           hist(inWindow(2), [item("Acceptance Criteria", null, "Works", { fieldId: "customfield_11229" })]),
         ],
       }),
@@ -106,7 +128,11 @@ describe("net change per field", () => {
     const d = diffIssue(
       issue({
         histories: [
-          hist(inWindow(1), [item("Date-InProgress", "2026-11-25T13:00:01+0000", "2026-11-25T13:00:40+0000", { fieldId: "customfield_11159" })]),
+          hist(inWindow(1), [
+            item("Date-InProgress", "2026-11-25T13:00:01+0000", "2026-11-25T13:00:40+0000", {
+              fieldId: "customfield_11159",
+            }),
+          ]),
         ],
       }),
       context(),
@@ -115,7 +141,9 @@ describe("net change per field", () => {
   });
 
   test("default exclusions hide Rank unless named in --fields", () => {
-    const rec = issue({ histories: [hist(inWindow(1), [item("Rank", "", "", { fieldId: "customfield_10012", toText: "Ranked higher" })])] });
+    const rec = issue({
+      histories: [hist(inWindow(1), [item("Rank", "", "", { fieldId: "customfield_10012", toText: "Ranked higher" })])],
+    });
     expect(diffIssue(rec, context())).toBeNull();
     expect(diffIssue(rec, context({}, { include: ["rank"] }))!.changes).toHaveLength(1);
   });
@@ -128,7 +156,11 @@ describe("net change per field", () => {
         status: { id: "4", name: "Done", category: "done" },
         histories: [
           hist(inWindow(2), [statusItem("1", "2")]),
-          hist(inWindow(30), [statusItem("2", "4"), item("summary", "Make the thing", "Renamed later"), item("assignee", "ann", "carol", { fromText: "Ann", toText: "Carol" })]),
+          hist(inWindow(30), [
+            statusItem("2", "4"),
+            item("summary", "Make the thing", "Renamed later"),
+            item("assignee", "ann", "carol", { fromText: "Ann", toText: "Carol" }),
+          ]),
         ],
       }),
       context(),
@@ -171,7 +203,14 @@ describe("new issues, comments and bots", () => {
         status: { id: "4", name: "Done", category: "done" },
         histories: [
           hist(inWindow(1), [statusItem("2", "3")], human()),
-          hist(inWindow(2), [statusItem("3", "4"), item("Date-InProgress", null, "2026-11-25T14:00:00+0000", { fieldId: "customfield_11159" })], bot()),
+          hist(
+            inWindow(2),
+            [
+              statusItem("3", "4"),
+              item("Date-InProgress", null, "2026-11-25T14:00:00+0000", { fieldId: "customfield_11159" }),
+            ],
+            bot(),
+          ),
           hist(inWindow(3), [item("labels", "", "triaged")], bot()),
         ],
       }),
@@ -223,14 +262,30 @@ describe("time in status and column", () => {
   });
 
   test("the first status counts from creation, for old and new issues", () => {
-    expect(steps(diffIssue(issue({ created: inWindow(-30), histories: [hist(inWindow(2), [statusItem("1", "2")])] }), context()))).toEqual([["To Do", S(32), S(32)]]);
-    expect(steps(diffIssue(issue({ created: inWindow(1), histories: [hist(inWindow(1.75), [statusItem("1", "2")])] }), context()))).toEqual([["To Do", 45 * 60, 45 * 60]]);
+    expect(
+      steps(
+        diffIssue(issue({ created: inWindow(-30), histories: [hist(inWindow(2), [statusItem("1", "2")])] }), context()),
+      ),
+    ).toEqual([["To Do", S(32), S(32)]]);
+    expect(
+      steps(
+        diffIssue(
+          issue({ created: inWindow(1), histories: [hist(inWindow(1.75), [statusItem("1", "2")])] }),
+          context(),
+        ),
+      ),
+    ).toEqual([["To Do", 45 * 60, 45 * 60]]);
   });
 
   test("a move back counts the time in the status it left; a reverted change keeps its steps", () => {
-    const back = issue({ histories: [hist(inWindow(-48), [statusItem("2", "3")]), hist(inWindow(4), [statusItem("3", "2")])] });
+    const back = issue({
+      histories: [hist(inWindow(-48), [statusItem("2", "3")]), hist(inWindow(4), [statusItem("3", "2")])],
+    });
     expect(steps(diffIssue(back, context()))).toEqual([["Review", S(52), S(52)]]);
-    const reverted = issue({ created: inWindow(-10), histories: [hist(inWindow(1), [statusItem("2", "3")]), hist(inWindow(3), [statusItem("3", "2")])] });
+    const reverted = issue({
+      created: inWindow(-10),
+      histories: [hist(inWindow(1), [statusItem("2", "3")]), hist(inWindow(3), [statusItem("3", "2")])],
+    });
     expect(diffIssue(reverted, context())).toBeNull();
     expect(steps(diffIssue(reverted, context({ showReverted: true })))).toEqual([
       ["In Progress", S(11), S(11)],
@@ -239,17 +294,35 @@ describe("time in status and column", () => {
   });
 
   test("an unknown creation time or a gap in the changelog gives no time, not a wrong one", () => {
-    const noCreated = diffIssue(issue({ created: Number.NaN, histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("2", "3")])] }), context());
+    const noCreated = diffIssue(
+      issue({
+        created: Number.NaN,
+        histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("2", "3")])],
+      }),
+      context(),
+    );
     const s = noCreated!.changes[0]!;
     expect(s.steps!.map((x) => [x.seconds, x.enteredAt])).toEqual([[S(7), inWindow(-5)]]);
-    const first = diffIssue(issue({ created: Number.NaN, histories: [hist(inWindow(2), [statusItem("1", "2")])] }), context())!.changes[0]!;
+    const first = diffIssue(
+      issue({ created: Number.NaN, histories: [hist(inWindow(2), [statusItem("1", "2")])] }),
+      context(),
+    )!.changes[0]!;
     expect(first.steps!.map((x) => [x.seconds, x.enteredAt, x.columnSeconds])).toEqual([[null, null, null]]);
     expect(describeChange(first)).toBe("To Do → In Progress");
     // The second change leaves Review, but the first one entered In Progress: something is missing.
-    const gap = diffIssue(issue({ histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("3", "4")])] }), context());
+    const gap = diffIssue(
+      issue({ histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("3", "4")])] }),
+      context(),
+    );
     expect(steps(gap)).toEqual([["Review", null, null]]);
     // A creation time after the first change: that stay is unknown, and so is the column it began.
-    const late = diffIssue(issue({ created: inWindow(2), histories: [hist(inWindow(1), [statusItem("2", "5")]), hist(inWindow(3), [statusItem("5", "3")])] }), context());
+    const late = diffIssue(
+      issue({
+        created: inWindow(2),
+        histories: [hist(inWindow(1), [statusItem("2", "5")]), hist(inWindow(3), [statusItem("5", "3")])],
+      }),
+      context(),
+    );
     expect(steps(late)).toEqual([
       ["In Progress", null, undefined],
       ["Blocked", S(2), null],
@@ -275,7 +348,11 @@ describe("leaving a scope", () => {
 
   test("an out-of-scope issue whose filter fields did not change is dropped", () => {
     const d = diffIssue(
-      issue({ inScopeIds: [], leftScopeCandidateIds: [BOARD.id], histories: [hist(inWindow(1), [item("duedate", null, "2026-12-01")])] }),
+      issue({
+        inScopeIds: [],
+        leftScopeCandidateIds: [BOARD.id],
+        histories: [hist(inWindow(1), [item("duedate", null, "2026-12-01")])],
+      }),
       context(),
     );
     expect(d).toBeNull();
@@ -283,7 +360,11 @@ describe("leaving a scope", () => {
 
   test("an issue whose start status was not on a board column did not leave the board", () => {
     const d = diffIssue(
-      issue({ inScopeIds: [], leftScopeCandidateIds: [BOARD.id], histories: [hist(inWindow(1), [statusItem("5", "6"), statusItem("6", "6")])] }),
+      issue({
+        inScopeIds: [],
+        leftScopeCandidateIds: [BOARD.id],
+        histories: [hist(inWindow(1), [statusItem("5", "6"), statusItem("6", "6")])],
+      }),
       context({ scopes: [{ ...BOARD, columns: [{ name: "Doing", statusIds: ["2"] }] }] }),
     );
     expect(d).toBeNull();
@@ -291,7 +372,13 @@ describe("leaving a scope", () => {
 });
 
 describe("scope membership from the JQL at the start and the end", () => {
-  const aiout = { ...BOARD, id: "board:2", label: "AI Outreach", jql: "project = ABC AND fixVersion = AIOUT", baseJql: "project = ABC AND fixVersion = AIOUT" };
+  const aiout = {
+    ...BOARD,
+    id: "board:2",
+    label: "AI Outreach",
+    jql: "project = ABC AND fixVersion = AIOUT",
+    baseJql: "project = ABC AND fixVersion = AIOUT",
+  };
   const stateNow = (versions: string[]) =>
     stateFromFields("1001", "ABC-1", {
       project: { id: "1", key: "ABC", name: "Alpha" },
@@ -299,11 +386,16 @@ describe("scope membership from the JQL at the start and the end", () => {
       status: { id: "2", name: "In Progress" },
       fixVersions: versions.map((v, i) => ({ id: String(100 + i), name: v })),
     });
-  const addVersion = (at: number, v: string) => hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: null, fromText: null, to: "100", toText: v }]);
-  const removeVersion = (at: number, v: string) => hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: "100", fromText: v, to: null, toText: null }]);
+  const addVersion = (at: number, v: string) =>
+    hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: null, fromText: null, to: "100", toText: v }]);
+  const removeVersion = (at: number, v: string) =>
+    hist(at, [{ field: "Fix Version", fieldId: "fixVersions", from: "100", fromText: v, to: null, toText: null }]);
 
   test("an old issue that got the fix version joined the board", () => {
-    const d = diffIssue(issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    const d = diffIssue(
+      issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }),
+      context({ scopes: [aiout], untilIsNow: true }),
+    )!;
     expect(d.joinedScopeIds).toEqual([aiout.id]);
     expect(d.leftScopeIds).toEqual([]);
     const fv = d.changes.find((c) => c.fieldId === "fixVersions")!;
@@ -312,7 +404,12 @@ describe("scope membership from the JQL at the start and the end", () => {
 
   test("an issue whose fix version was removed left the board", () => {
     const d = diffIssue(
-      issue({ stateNow: stateNow([]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [removeVersion(inWindow(2), "AIOUT")] }),
+      issue({
+        stateNow: stateNow([]),
+        inScopeIds: [],
+        leftScopeCandidateIds: [aiout.id],
+        histories: [removeVersion(inWindow(2), "AIOUT")],
+      }),
       context({ scopes: [aiout], untilIsNow: true }),
     )!;
     expect(d.leftScopeIds).toEqual([aiout.id]);
@@ -321,7 +418,12 @@ describe("scope membership from the JQL at the start and the end", () => {
 
   test("an issue that never had the version did not leave, even when a filter field changed", () => {
     const d = diffIssue(
-      issue({ stateNow: stateNow(["OTHER"]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [hist(inWindow(2), [item("issuetype", "Story", "Task", { from: "7", to: "8" })])] }),
+      issue({
+        stateNow: stateNow(["OTHER"]),
+        inScopeIds: [],
+        leftScopeCandidateIds: [aiout.id],
+        histories: [hist(inWindow(2), [item("issuetype", "Story", "Task", { from: "7", to: "8" })])],
+      }),
       context({ scopes: [aiout], untilIsNow: true }),
     );
     expect(d).toBeNull();
@@ -330,7 +432,12 @@ describe("scope membership from the JQL at the start and the end", () => {
   test("a past window uses the state at its end, not now", () => {
     // Joined during the window, left after it: a member at the end of the window, and it joined.
     const d = diffIssue(
-      issue({ stateNow: stateNow([]), inScopeIds: [], leftScopeCandidateIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT"), removeVersion(inWindow(40), "AIOUT")] }),
+      issue({
+        stateNow: stateNow([]),
+        inScopeIds: [],
+        leftScopeCandidateIds: [aiout.id],
+        histories: [addVersion(inWindow(2), "AIOUT"), removeVersion(inWindow(40), "AIOUT")],
+      }),
       context({ scopes: [aiout], untilIsNow: false }),
     )!;
     expect(d.scopeIds).toEqual([aiout.id]);
@@ -338,16 +445,30 @@ describe("scope membership from the JQL at the start and the end", () => {
   });
 
   test("new issues are new, not joined; scope changes need the scope pseudo-field", () => {
-    const d = diffIssue(issue({ created: inWindow(1), stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(1), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    const d = diffIssue(
+      issue({
+        created: inWindow(1),
+        stateNow: stateNow(["AIOUT"]),
+        inScopeIds: [aiout.id],
+        histories: [addVersion(inWindow(1), "AIOUT")],
+      }),
+      context({ scopes: [aiout], untilIsNow: true }),
+    )!;
     expect(d.isNew).toBe(true);
     expect(d.joinedScopeIds).toEqual([]);
-    const onlyStatus = diffIssue(issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }), context({ scopes: [aiout], untilIsNow: true }, { include: ["status"] }));
+    const onlyStatus = diffIssue(
+      issue({ stateNow: stateNow(["AIOUT"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "AIOUT")] }),
+      context({ scopes: [aiout], untilIsNow: true }, { include: ["status"] }),
+    );
     expect(onlyStatus).toBeNull();
   });
 
   test("when the evaluator disagrees with Jira about now, the heuristic decides", () => {
     // Jira says the issue matches now, the evaluator says it does not (e.g. an unknown alias): trust Jira, claim no join.
-    const d = diffIssue(issue({ stateNow: stateNow(["OTHER"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "OTHER")] }), context({ scopes: [aiout], untilIsNow: true }))!;
+    const d = diffIssue(
+      issue({ stateNow: stateNow(["OTHER"]), inScopeIds: [aiout.id], histories: [addVersion(inWindow(2), "OTHER")] }),
+      context({ scopes: [aiout], untilIsNow: true }),
+    )!;
     expect(d.scopeIds).toEqual([aiout.id]);
     expect(d.joinedScopeIds).toEqual([]);
   });

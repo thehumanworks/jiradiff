@@ -31,7 +31,12 @@ export interface HtmlOptions {
 
 /** Escape text for HTML, after removing control characters. */
 export function esc(s: string, oneLine = false): string {
-  return sanitize(s, oneLine).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  return sanitize(s, oneLine)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 /** Only http(s) links leave the page. */
@@ -42,9 +47,16 @@ function href(url: string): string {
 const slug = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, "_");
 const issueId = (key: string): string => `issue-${slug(key)}`;
 const cardId = (scope: number, key: string): string => `card-${scope}-${slug(key)}`;
-const ext = (url: string, inner: string, cls = ""): string => `<a${cls ? ` class="${cls}"` : ""} href="${href(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+const ext = (url: string, inner: string, cls = ""): string =>
+  `<a${cls ? ` class="${cls}"` : ""} href="${href(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
 
-const LETTER_TITLE: Record<Letter, string> = { N: "New issue", M: "Changed", J: "Joined the scope", L: "Left the scope", S: "Stalled: no change in the window" };
+const LETTER_TITLE: Record<Letter, string> = {
+  N: "New issue",
+  M: "Changed",
+  J: "Joined the scope",
+  L: "Left the scope",
+  S: "Stalled: no change in the window",
+};
 
 function segs(list: Seg[]): string {
   return list.map((s) => (s.em ? `<mark>${esc(s.text)}</mark>` : esc(s.text))).join("");
@@ -79,7 +91,9 @@ function hunk(h: Hunk): string {
 
 function issue(v: IssueView, boardLink: string | null): string {
   const d = v.diff;
-  const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).map((s) => esc(s!, true));
+  const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"]
+    .filter(Boolean)
+    .map((s) => esc(s!, true));
   const attn = d.attention.length ? `<span class="badge" title="Needs attention">!${d.attention.length}</span>` : "";
   return [
     `<article class="issue${d.attention.length ? " attn" : ""}" id="${issueId(d.key)}">`,
@@ -104,7 +118,11 @@ function moveChip(m: { from: string; to: string }): string {
 function card(c: Card, scope: number, ownsId: boolean): string {
   const mark = c.kind === "moved" && c.back ? "←" : MARK[c.kind];
   // A moved card and its ghost both show the move; the moved card's note is then its time in the column it left and what else changed.
-  const note = c.move ? (c.kind === "moved" ? [c.time && `after ${c.time}`, c.detail].filter(Boolean).join(" · ") : "") : c.note;
+  const note = c.move
+    ? c.kind === "moved"
+      ? [c.time && `after ${c.time}`, c.detail].filter(Boolean).join(" · ")
+      : ""
+    : c.note;
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,
@@ -120,7 +138,9 @@ function card(c: Card, scope: number, ownsId: boolean): string {
 
 /** Keys of the cards that carry the id for their issue on a board: the card, or the ghost when there is no card. */
 function anchoredKeys(b: BoardView): Set<string> {
-  const placed = new Set(b.columns.flatMap((c) => c.cards.filter((x) => x.kind !== "gone" && x.issue !== null).map((x) => x.key)));
+  const placed = new Set(
+    b.columns.flatMap((c) => c.cards.filter((x) => x.kind !== "gone" && x.issue !== null).map((x) => x.key)),
+  );
   const ghosts = b.columns.flatMap((c) => c.cards.filter((x) => x.kind === "gone").map((x) => x.key));
   return new Set([...placed, ...ghosts]);
 }
@@ -138,7 +158,10 @@ function board(b: BoardView, scope: number, r: Report): string {
   const n = b.columns.length;
   const band = alignBand(b, lanesOf(b), 0, n);
   const depth = Math.max(0, ...band.stacks.map((s) => s.length));
-  const rows: Array<Array<Slot | null>> = [...band.rows, ...Array.from({ length: depth }, (_, i) => band.stacks.map((s) => (s[i] ? { card: s[i]!, lane: null } : null)))];
+  const rows: Array<Array<Slot | null>> = [
+    ...band.rows,
+    ...Array.from({ length: depth }, (_, i) => band.stacks.map((s) => (s[i] ? { card: s[i]!, lane: null } : null))),
+  ];
   // The attention filter keeps the places of an issue that needs attention (its ghost too), and
   // hides whole rows where nothing does, so that the rows left stay aligned.
   const needs = (s: Slot | null): boolean => {
@@ -147,15 +170,33 @@ function board(b: BoardView, scope: number, r: Report): string {
   };
   const quiet = rows.map((row) => !row.some(needs));
   const cols = b.columns.map((col, k) => {
-    const tally = [col.added ? `<span class="t-add">+${col.added}</span>` : "", col.removed ? `<span class="t-del">−${col.removed}</span>` : "", col.changed ? `<span class="t-chg">~${col.changed}</span>` : ""].join("");
+    const tally = [
+      col.added ? `<span class="t-add">+${col.added}</span>` : "",
+      col.removed ? `<span class="t-del">−${col.removed}</span>` : "",
+      col.changed ? `<span class="t-chg">~${col.changed}</span>` : "",
+    ].join("");
     const shown = col.cards.filter((c) => c.kind !== "gone").length;
-    const unchanged = !b.allCards && col.total !== null && col.total > shown ? `<p class="unchanged">· ${col.total - shown} unchanged</p>` : "";
+    const unchanged =
+      !b.allCards && col.total !== null && col.total > shown
+        ? `<p class="unchanged">· ${col.total - shown} unchanged</p>`
+        : "";
     const places = rows.map((row, i) => {
       const s = row[k] ?? null;
       const l = s?.lane ?? null;
       const dir = l ? (l.to > l.from ? "fwd" : "bwd") : null;
       const end = s?.card && l ? (s.card === l.ghost ? "from" : "to") : null;
-      const cls = ["cell", `k${k}`, s?.card ? null : "ph", s && !s.card ? "thru" : null, end, dir, needs(s) ? "attn" : null, quiet[i] ? "q" : null].filter(Boolean).join(" ");
+      const cls = [
+        "cell",
+        `k${k}`,
+        s?.card ? null : "ph",
+        s && !s.card ? "thru" : null,
+        end,
+        dir,
+        needs(s) ? "attn" : null,
+        quiet[i] ? "q" : null,
+      ]
+        .filter(Boolean)
+        .join(" ");
       const pair = l ? ` data-move="${esc(l.key, true)}"` : "";
       if (!s?.card) return `<li class="${cls}"${pair} aria-hidden="true"></li>`;
       const c = s.card;
@@ -176,7 +217,9 @@ function board(b: BoardView, scope: number, r: Report): string {
   return [
     `<section class="board-block"><h2>${rule}</h2>`,
     b.note ? `<p class="muted">${esc(b.note, true)}</p>` : "",
-    cols.length ? `<div class="cols${fit}">${cols.join("")}</div>` : `<p class="muted">No cards changed on this board.</p>`,
+    cols.length
+      ? `<div class="cols${fit}">${cols.join("")}</div>`
+      : `<p class="muted">No cards changed on this board.</p>`,
     "</section>",
   ].join("");
 }
@@ -188,7 +231,8 @@ const ALIGNED_GAP = 28;
 const ALIGNED_CSS = [
   Array.from({ length: MAX_ALIGNED }, (_, k) => `.k${k}{--k:${k + 1}}`).join(""),
   ...Array.from({ length: MAX_ALIGNED - 1 }, (_, i) => i + 2).map(
-    (n) => `@container board (min-width:${n * MIN_ALIGNED + (n - 1) * ALIGNED_GAP}px){.cols.n${n}{--tpl:repeat(${n},minmax(0,1fr));--flow:row dense;--rgap:0px;--gap:${ALIGNED_GAP}px;--ai:stretch;--contents:contents;--keep:block;--arrow:block}}`,
+    (n) =>
+      `@container board (min-width:${n * MIN_ALIGNED + (n - 1) * ALIGNED_GAP}px){.cols.n${n}{--tpl:repeat(${n},minmax(0,1fr));--flow:row dense;--rgap:0px;--gap:${ALIGNED_GAP}px;--ai:stretch;--contents:contents;--keep:block;--arrow:block}}`,
   ),
 ].join("\n");
 
@@ -212,13 +256,20 @@ function summary(r: Report): string {
     [s.stalled, "stalled"],
     [s.attention, s.attention === 1 ? "needs attention" : "need attention", true],
   ];
-  const tiles = stats.filter(([n, , always]) => n || always).map(([n, label]) => `<li${label.endsWith("attention") && n ? ` class="hot"` : ""}><b>${n}</b><span>${label}</span></li>`);
+  const tiles = stats
+    .filter(([n, , always]) => n || always)
+    .map(
+      ([n, label]) =>
+        `<li${label.endsWith("attention") && n ? ` class="hot"` : ""}><b>${n}</b><span>${label}</span></li>`,
+    );
   const out = [`<section class="summary" aria-label="Summary"><ul class="stats">${tiles.join("")}</ul>`];
   for (const w of r.warnings) out.push(`<p class="warn">Warning: ${esc(w, true)}</p>`);
   if (r.attention.length) {
     out.push(`<h2>Needs attention <span class="muted">${r.attention.length}</span></h2><ol class="attn-list">`);
     for (const a of r.attention) {
-      out.push(`<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`);
+      out.push(
+        `<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`,
+      );
     }
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
@@ -237,8 +288,14 @@ function logList(r: Report): string {
       day = d;
     }
     const what =
-      e.type === "created" ? "created" : e.type === "comment" ? `${esc(e.field ?? "Comment", true)}: “${esc(e.text ?? "", true)}”` : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)}${timeSuffix(e.seconds)} → ${esc(e.to ?? "—", true)}`;
-    out.push(`<li><time>${formatClock(e.at, r.window.timezone)}</time> ${ext(`${r.site}/browse/${e.issueKey}`, esc(e.issueKey, true), "key")} <span class="who">${esc(e.author || "", true)}</span> <span class="what">${what}</span></li>`);
+      e.type === "created"
+        ? "created"
+        : e.type === "comment"
+          ? `${esc(e.field ?? "Comment", true)}: “${esc(e.text ?? "", true)}”`
+          : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)}${timeSuffix(e.seconds)} → ${esc(e.to ?? "—", true)}`;
+    out.push(
+      `<li><time>${formatClock(e.at, r.window.timezone)}</time> ${ext(`${r.site}/browse/${e.issueKey}`, esc(e.issueKey, true), "key")} <span class="who">${esc(e.author || "", true)}</span> <span class="what">${what}</span></li>`,
+    );
   }
   out.push(day ? "</ol>" : `<p class="muted">No changes in this window.</p>`, "</section>");
   return out.join("");
@@ -284,7 +341,10 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   if (interactive) {
     // Changes: an index (sidebar on wide screens) and one card per issue, grouped by scope.
     const index = views
-      .map((v) => `<li${v.diff.attention.length ? ` class="attn"` : ""}><a href="#${issueId(v.diff.key)}"><span class="letter ${v.letter}">${v.letter}</span><code>${esc(v.diff.key, true)}</code><span class="s">${esc(v.diff.summary, true)}</span>${v.diff.attention.length ? `<span class="badge">!${v.diff.attention.length}</span>` : ""}</a></li>`)
+      .map(
+        (v) =>
+          `<li${v.diff.attention.length ? ` class="attn"` : ""}><a href="#${issueId(v.diff.key)}"><span class="letter ${v.letter}">${v.letter}</span><code>${esc(v.diff.key, true)}</code><span class="s">${esc(v.diff.summary, true)}</span>${v.diff.attention.length ? `<span class="badge">!${v.diff.attention.length}</span>` : ""}</a></li>`,
+      )
       .join("");
     const blocks = r.summary.byScope.map((s) => {
       const own = views.filter((v) => v.diff.primaryScopeId === s.scopeId);
@@ -294,7 +354,9 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
     });
     body.push(
       `<div class="panel changes" id="changes">`,
-      views.length ? `<details class="index"><summary>All issues <span class="muted">(${views.length})</span></summary><ol>${index}</ol></details>` : "",
+      views.length
+        ? `<details class="index"><summary>All issues <span class="muted">(${views.length})</span></summary><ol>${index}</ol></details>`
+        : "",
       `<div class="issues">`,
       `<p class="legend"><span class="lg del">− Before</span> start of the window · <span class="lg add">+ After</span> end of the window · <mark>highlight</mark> the words that changed</p>`,
       r.summary.attention === 0 ? `<p class="no-attn muted">No issue needs attention in this window.</p>` : "",
@@ -306,7 +368,10 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       `</div>`,
     );
   }
-  body.push(`</main>`, `<footer class="wrap muted">Generated ${esc(formatDateTime(r.generatedAt, tz), true)} by jiradiff from ${ext(r.site, esc(r.site.replace(/^https?:\/\//, ""), true))}. Read-only: nothing here changes Jira.</footer>`);
+  body.push(
+    `</main>`,
+    `<footer class="wrap muted">Generated ${esc(formatDateTime(r.generatedAt, tz), true)} by jiradiff from ${ext(r.site, esc(r.site.replace(/^https?:\/\//, ""), true))}. Read-only: nothing here changes Jira.</footer>`,
+  );
   if (interactive) body.push(`<script>${SCRIPT}</script>`);
 
   return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body);

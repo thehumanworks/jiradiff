@@ -94,7 +94,12 @@ function addStalled(issues: IssueRecord[], byIssueId: Map<string, IssueDiff>, ct
     const primaryScopeId = existing?.primaryScopeId ?? scopeIds[0];
     if (!primaryScopeId) continue;
     const columns = ctx.scopes.find((s) => s.id === primaryScopeId)?.columns;
-    const s = stalledFor(issue, { until: ctx.until, days, statuses: ctx.statuses, columns: columns?.length ? columns : undefined });
+    const s = stalledFor(issue, {
+      until: ctx.until,
+      days,
+      statuses: ctx.statuses,
+      columns: columns?.length ? columns : undefined,
+    });
     if (!s) continue;
     const statusId = issue.status?.id ?? null;
     const d: IssueDiff = existing ?? {
@@ -107,7 +112,7 @@ function addStalled(issues: IssueRecord[], byIssueId: Map<string, IssueDiff>, ct
       priority: issue.priority?.name ?? null,
       status: issue.status?.name ?? null,
       statusId,
-      statusCategory: statusId ? ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null : null,
+      statusCategory: statusId ? (ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null) : null,
       assignee: issue.assignee,
       created: issue.created,
       isNew: false,
@@ -151,14 +156,18 @@ export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
   const keys = new Set([...hidden].map((d) => d.key));
   return {
     ...r,
-    issues: r.issues.filter((d) => !(d.unchanged && hidden.has(d))).map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== "stalled") } : d)),
+    issues: r.issues
+      .filter((d) => !(d.unchanged && hidden.has(d)))
+      .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== "stalled") } : d)),
     attention: r.attention.filter((a) => !(a.code === "stalled" && keys.has(a.issueKey))),
     stalledHidden: counts,
   };
 }
 
 function movedToDone(d: IssueDiff): boolean {
-  return d.changes.some((c) => c.fieldId === "status" && !c.reverted && c.toCategory === "done" && c.fromCategory !== "done");
+  return d.changes.some(
+    (c) => c.fieldId === "status" && !c.reverted && c.toCategory === "done" && c.fromCategory !== "done",
+  );
 }
 
 export function buildReport(input: ReportInput): Report {
@@ -200,7 +209,14 @@ export function buildReport(input: ReportInput): Report {
   });
 
   // Change-based items first, in issue order; then stalled work, longest without activity first.
-  const item = (d: IssueDiff, a: Attention): AttentionItem => ({ ...a, issueKey: d.key, summary: d.summary, url: d.url, assignee: d.assignee, scopeId: d.primaryScopeId });
+  const item = (d: IssueDiff, a: Attention): AttentionItem => ({
+    ...a,
+    issueKey: d.key,
+    summary: d.summary,
+    url: d.url,
+    assignee: d.assignee,
+    scopeId: d.primaryScopeId,
+  });
   const attention: AttentionItem[] = [
     ...diffs.flatMap((d) => d.attention.filter((a) => a.code !== "stalled").map((a) => item(d, a))),
     ...diffs
@@ -215,7 +231,16 @@ export function buildReport(input: ReportInput): Report {
     site: input.site,
     generatedAt: input.now,
     window: { since: ctx.since, until: ctx.until, timezone: ctx.timezone },
-    scopes: ctx.scopes.map((s) => ({ id: s.id, kind: s.kind, title: scopeTitle(s), jql: s.jql, boardId: s.boardId, filterId: s.filterId, columns: s.columns, boardType: s.boardType })),
+    scopes: ctx.scopes.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      title: scopeTitle(s),
+      jql: s.jql,
+      boardId: s.boardId,
+      filterId: s.filterId,
+      columns: s.columns,
+      boardType: s.boardType,
+    })),
     fields: { ...input.fields, ignoreBots: ctx.ignoreBots, showReverted: ctx.showReverted },
     summary: {
       issues: changed.length,

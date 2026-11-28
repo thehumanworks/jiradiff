@@ -3,13 +3,28 @@
 import type { Report } from "../report.ts";
 import { formatIsoInZone } from "../time.ts";
 
-const TIME_KEYS = new Set(["since", "until", "generatedAt", "created", "updated", "firstAt", "lastAt", "lastChangeAt", "at", "enteredAt", "columnEnteredAt", "lastActivityAt", "statusEnteredAt"]);
+const TIME_KEYS = new Set([
+  "since",
+  "until",
+  "generatedAt",
+  "created",
+  "updated",
+  "firstAt",
+  "lastAt",
+  "lastChangeAt",
+  "at",
+  "enteredAt",
+  "columnEnteredAt",
+  "lastActivityAt",
+  "statusEnteredAt",
+]);
 
 export function renderJson(report: Report): string {
   const tz = report.window.timezone;
   return JSON.stringify(
     report,
-    (key, value) => (TIME_KEYS.has(key) && typeof value === "number" && Number.isFinite(value) ? formatIsoInZone(value, tz) : value),
+    (key, value) =>
+      TIME_KEYS.has(key) && typeof value === "number" && Number.isFinite(value) ? formatIsoInZone(value, tz) : value,
     2,
   );
 }

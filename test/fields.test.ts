@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_EXCLUDE, FieldCatalog, classify, jqlFieldTokens, jqlReferences, makeSelector, parseList, resolveField } from "../src/fields.ts";
+import {
+  DEFAULT_EXCLUDE,
+  FieldCatalog,
+  classify,
+  jqlFieldTokens,
+  jqlReferences,
+  makeSelector,
+  parseList,
+  resolveField,
+} from "../src/fields.ts";
 import { lineDiff } from "../src/textdiff.ts";
 import { adfToText } from "../src/adf.ts";
 import { FIELDS, item } from "./helpers.ts";
@@ -29,7 +38,8 @@ describe("field groups", () => {
 });
 
 describe("field selection", () => {
-  const sel = (include: string[] | null, exclude: string[] = []) => makeSelector({ include, exclude, defaultExclude: DEFAULT_EXCLUDE });
+  const sel = (include: string[] | null, exclude: string[] = []) =>
+    makeSelector({ include, exclude, defaultExclude: DEFAULT_EXCLUDE });
 
   test("include by name, id, cf[] and group; names ignore case and spaces", () => {
     expect(sel(["due date"])(ref("duedate", "duedate"))).toBe(true);
@@ -55,7 +65,9 @@ describe("field selection", () => {
 
 describe("JQL references", () => {
   test("fields named in a JQL filter are found, with aliases", () => {
-    const tokens = jqlFieldTokens('project = APP and issuetype not in (EPIC,Defect) and status != Closed and cf[10020] in openSprints() and "Story Points" > 3');
+    const tokens = jqlFieldTokens(
+      'project = APP and issuetype not in (EPIC,Defect) and status != Closed and cf[10020] in openSprints() and "Story Points" > 3',
+    );
     expect(jqlReferences(tokens, ref("status", "status"))).toBe(true);
     expect(jqlReferences(tokens, ref("issuetype", "issuetype"))).toBe(true);
     expect(jqlReferences(tokens, ref("Sprint", "customfield_10020"))).toBe(true);
@@ -75,8 +87,17 @@ describe("text helpers", () => {
     const doc = {
       type: "doc",
       content: [
-        { type: "paragraph", content: [{ type: "mention", attrs: { text: "@Ann" } }, { type: "text", text: " please check" }] },
-        { type: "bulletList", content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "one" }] }] }] },
+        {
+          type: "paragraph",
+          content: [
+            { type: "mention", attrs: { text: "@Ann" } },
+            { type: "text", text: " please check" },
+          ],
+        },
+        {
+          type: "bulletList",
+          content: [{ type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "one" }] }] }],
+        },
       ],
     };
     expect(adfToText(doc)).toBe("@Ann please check\none");
