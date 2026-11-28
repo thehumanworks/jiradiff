@@ -265,6 +265,31 @@ describe("baseline and verdicts", () => {
       [60, "4", "2"],
     ]);
     expect(cycleStart(twice, until, statuses)).toBe(created + 31 * H);
+    // A done counts from 24h on: 23h59m then reopened is no cycle start, exactly 24h is.
+    const M = 1 / 60;
+    const doneFor = (hours: number) =>
+      card("D-5", [
+        [1, "1", "2"],
+        [10, "2", "4"],
+        [10 + hours, "4", "2"],
+      ]);
+    expect(cycleStart(doneFor(24 - M), until, statuses)).toBeUndefined();
+    expect(cycleStart(doneFor(24), until, statuses)).toBe(created + 10 * H);
+    // Still done at until, for only an hour: a completion all the same.
+    const justDone = card("D-6", [
+      [1, "1", "2"],
+      [999, "2", "4"],
+    ]);
+    expect(at(baseline([justDone], BOARD, until, opts), "In Progress").maxSeconds).toBe(998 * 3600);
+    // Each done pairs with the next reopening: the done at 10h lasted a minute, so the sample ends at the done at 20h.
+    const flicker = card("D-7", [
+      [1, "1", "2"],
+      [10, "2", "4"],
+      [10 + M, "4", "2"],
+      [20, "2", "4"],
+      [100, "4", "2"],
+    ]);
+    expect(at(baseline([flicker], BOARD, until, opts), "In Progress").maxSeconds).toBe(19 * 3600 - 60);
     // 100h in Review, done, reopened into Review an hour ago: judged on that hour.
     const back = card("D-3", [
       [1, "1", "3"],
