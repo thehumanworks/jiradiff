@@ -19,13 +19,21 @@ interface Log {
 }
 
 /** Up to two hours, in minutes plus milliseconds: creation offsets and most steps share this scale. */
-const minutes = gs.tuples(gs.integers({ minValue: 0, maxValue: 120 }), gs.integers({ minValue: 0, maxValue: 999 })).map(([m, ms]) => m * 60_000 + ms);
+const minutes = gs
+  .tuples(gs.integers({ minValue: 0, maxValue: 120 }), gs.integers({ minValue: 0, maxValue: 999 }))
+  .map(([m, ms]) => m * 60_000 + ms);
 
 /** A changelog of status changes at non-decreasing millisecond times, sometimes with gaps. */
 function drawLog(tc: hegel.TestCase): Log {
   const n = tc.draw(gs.integers({ minValue: 1, maxValue: 12 }));
   // Usually the creation time; sometimes unknown, or later than the first changes (seen in imported issues).
-  const created = tc.draw(gs.oneOf(gs.just(T0), gs.sampledFrom([null, 0]), minutes.map((m) => T0 + m)));
+  const created = tc.draw(
+    gs.oneOf(
+      gs.just(T0),
+      gs.sampledFrom([null, 0]),
+      minutes.map((m) => T0 + m),
+    ),
+  );
   let at = T0;
   let cur = tc.draw(gs.sampledFrom(STATUS_IDS));
   const histories: ChangeHistory[] = [];
@@ -53,10 +61,13 @@ test("time in status: no negative or guessed durations, and the times add up", (
     steps.forEach((s, i) => {
       // Unknown exactly when the changelog has a gap here, or for the first step, when the creation time is unusable.
       expect(s.seconds === null).toBe(gap[i]! || (i === 0 && !startKnown));
-      if (s.seconds === null) return expect(s.enteredAt).toBeNull();
-      expect(s.enteredAt).toBe(i === 0 ? created! : steps[i - 1]!.at);
-      expect(s.seconds).toBeGreaterThanOrEqual(0);
-      expect(s.seconds).toBe(Math.floor((s.at - s.enteredAt!) / 1000));
+      if (s.seconds === null) {
+        expect(s.enteredAt).toBeNull();
+      } else {
+        expect(s.enteredAt).toBe(i === 0 ? created! : steps[i - 1]!.at);
+        expect(s.seconds).toBeGreaterThanOrEqual(0);
+        expect(s.seconds).toBe(Math.floor((s.at - s.enteredAt!) / 1000));
+      }
     });
     // Without gaps, the time spent in each status covers creation to the last change, exactly.
     if (startKnown && !gap.includes(true)) {

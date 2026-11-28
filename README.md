@@ -469,13 +469,22 @@ jiradiff --help     # run the Nix package built from this checkout; re-enter aft
 bun install        # dev dependencies only (TypeScript, Bun types, Playwright, Hegel)
 bun test           # unit tests and property tests, no network
 bun run typecheck
+bun run lint       # Biome lint; `bun run format` / `format:check` format with Biome
+bun run check      # format check, lint, typecheck and unit tests: what the pre-commit hook runs
 bun run build      # dist/jiradiff
 bun run test:mobile  # the HTML report in Chromium at 8 widths
 bun run shot board out.png  # a screenshot of the interactive viewer (board or diff)
-nix flake check    # builds the Nix package; the build runs the unit tests
+nix flake check    # builds the Nix package; the build runs the unit tests (the pre-push hook)
+nix fmt            # formats Nix (nixfmt) and TypeScript and JSON (Biome)
 ```
 
 Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and on Linux the dev shell's `bun` is a wrapper that adds libstdc++ to Bun's library path for Hegel's native part.
+
+Until the one-off reformat commit lands, run `nix fmt -- -f nixfmt` and `biome format --write <your files>` instead of bare `nix fmt` or `bun run format`, so other branches' files are left alone.
+
+The dev shell sets `core.hooksPath` to `.githooks`. The hooks run the tools directly when they are on PATH and through `nix develop -c` otherwise, so they also work from an editor or a plain terminal. Skip them with `--no-verify`.
+
+`.git-blame-ignore-revs` lists whole-tree reformat commits: `git blame --ignore-revs-file .git-blame-ignore-revs <file>` skips them, and GitHub reads the file automatically.
 
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
@@ -497,6 +506,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
 | `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report (`bun run shot`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
+| `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |

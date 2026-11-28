@@ -15,7 +15,12 @@
     "build": "bun build src/cli.ts --compile --outfile dist/jiradiff",
     "test:mobile": "bun test/mobile-check.ts",
     "test:prop": "bun test --timeout 600000 test/property",
-    "shot": "bun test/terminal-shot.ts"
+    "shot": "bun test/terminal-shot.ts",
+    "lint": "biome lint --error-on-warnings .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "format:staged": "bash .githooks/format-staged",
+    "check": "bun run format:staged && bun run lint && bun run typecheck && bun test"
   },
   "engines": {
     "bun": ">=1.1",

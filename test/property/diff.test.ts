@@ -26,7 +26,10 @@ interface Model {
 function drawChangelog(tc: hegel.TestCase): Model {
   const n = tc.draw(gs.integers({ minValue: 0, maxValue: 14 }));
   // Times on the window's edges matter: a change at `since` is before the window, one at `until` inside it.
-  const time = gs.oneOf(gs.sampledFrom([SINCE, UNTIL, SINCE + 1, UNTIL + 1]), gs.integers({ minValue: SINCE - 12 * H, maxValue: UNTIL + 12 * H }));
+  const time = gs.oneOf(
+    gs.sampledFrom([SINCE, UNTIL, SINCE + 1, UNTIL + 1]),
+    gs.integers({ minValue: SINCE - 12 * H, maxValue: UNTIL + 12 * H }),
+  );
   const times = tc.draw(gs.arrays(time, { minSize: n, maxSize: n })).sort((a, b) => a - b);
   let cur = {
     at: -Infinity,
@@ -45,18 +48,32 @@ function drawChangelog(tc: hegel.TestCase): Model {
         items.push(statusItem(cur.status, next.status));
       } else if (field === "assignee") {
         next.assignee = tc.draw(gs.sampledFrom(PEOPLE));
-        items.push({ field: "assignee", fieldId: "assignee", from: cur.assignee, fromText: person(cur.assignee), to: next.assignee, toText: person(next.assignee) });
+        items.push({
+          field: "assignee",
+          fieldId: "assignee",
+          from: cur.assignee,
+          fromText: person(cur.assignee),
+          to: next.assignee,
+          toText: person(next.assignee),
+        });
       } else {
         // One item adds or removes a link; Jira's changelog has no item that does both.
         const k = tc.draw(gs.sampledFrom(LINKS));
         const had = next.links.has(k);
         if (had) next.links.delete(k);
         else next.links.add(k);
-        items.push({ field: "Link", from: had ? k : null, fromText: had ? linkText(k) : null, to: had ? null : k, toText: had ? null : linkText(k) });
+        items.push({
+          field: "Link",
+          from: had ? k : null,
+          fromText: had ? linkText(k) : null,
+          to: had ? null : k,
+          toText: had ? null : linkText(k),
+        });
       }
     }
     histories.push(hist(at, items));
-    states.push((cur = next));
+    cur = next;
+    states.push(cur);
   }
   return { histories, states };
 }
@@ -66,7 +83,11 @@ const at = (m: Model, t: number): Model["states"][number] => m.states.filter((s)
 
 function diffOf(m: Model, since: number, until: number): IssueDiff | null {
   const now = m.states[m.states.length - 1]!;
-  const rec = issue({ histories: m.histories, status: STATUSES.find((s) => s.id === now.status)!, assignee: person(now.assignee) });
+  const rec = issue({
+    histories: m.histories,
+    status: STATUSES.find((s) => s.id === now.status)!,
+    assignee: person(now.assignee),
+  });
   return diffIssue(rec, context({ since, until, showReverted: true }));
 }
 
@@ -90,13 +111,22 @@ test("net change per field: the values at the start and the end of the window", 
     const status = field(d, "Status");
     expect(status?.count ?? 0).toBe(count("status"));
     if (status) {
-      expect<unknown[]>([status.fromId, status.toId, status.reverted]).toEqual([start.status, end.status, start.status === end.status]);
+      expect<unknown[]>([status.fromId, status.toId, status.reverted]).toEqual([
+        start.status,
+        end.status,
+        start.status === end.status,
+      ]);
       if (status.path) expect<unknown[]>([status.path[0], status.path.at(-1)]).toEqual([status.from, status.to]);
       expect(status.steps?.length).toBe(status.count);
     }
     const assignee = field(d, "Assignee");
     expect(assignee?.count ?? 0).toBe(count("assignee"));
-    if (assignee) expect<unknown[]>([assignee.fromId, assignee.toId, assignee.reverted]).toEqual([start.assignee, end.assignee, start.assignee === end.assignee]);
+    if (assignee)
+      expect<unknown[]>([assignee.fromId, assignee.toId, assignee.reverted]).toEqual([
+        start.assignee,
+        end.assignee,
+        start.assignee === end.assignee,
+      ]);
     const link = field(d, "Link");
     expect(link?.count ?? 0).toBe(count("Link"));
     if (link) {
@@ -109,7 +139,12 @@ test("net change per field: the values at the start and the end of the window", 
 test("net change per field: two halves of a window compose to the whole", () =>
   hegel.test((tc) => {
     const m = drawChangelog(tc);
-    const mid = tc.draw(gs.oneOf(gs.sampledFrom([SINCE + 1, ...m.histories.map((h) => h.at)]), gs.integers({ minValue: SINCE + 1, maxValue: UNTIL - 1 })));
+    const mid = tc.draw(
+      gs.oneOf(
+        gs.sampledFrom([SINCE + 1, ...m.histories.map((h) => h.at)]),
+        gs.integers({ minValue: SINCE + 1, maxValue: UNTIL - 1 }),
+      ),
+    );
     tc.assume(mid > SINCE && mid < UNTIL);
     const [whole, first, second] = [diffOf(m, SINCE, UNTIL), diffOf(m, SINCE, mid), diffOf(m, mid, UNTIL)];
     for (const name of ["Status", "Assignee"]) {

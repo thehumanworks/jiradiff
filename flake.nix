@@ -67,6 +67,7 @@
             packages =
               pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux bunWithLibstdcxx
               ++ (with pkgs; [
+                biome
                 bun
                 doppler
                 self.packages.${system}.jiradiff
@@ -83,6 +84,17 @@
 
             shellHook = ''
               eval "$(${pkgs.lib.getExe atlassianSecrets})"
+              # Versioned git hooks (.githooks): format, lint, typecheck and tests before a commit.
+              # Only in a jiradiff checkout, and never over a hooksPath set by someone else.
+              top=$(git rev-parse --show-toplevel 2>/dev/null) || top=
+              if [ -n "$top" ] && [ -f "$top/.githooks/pre-commit" ]; then
+                hooks=$(git config core.hooksPath 2>/dev/null) || hooks=
+                if [ -z "$hooks" ]; then
+                  git config core.hooksPath .githooks 2>/dev/null || true
+                elif [ "$hooks" != .githooks ]; then
+                  echo "note: core.hooksPath is $hooks, so the .githooks hooks are off" >&2
+                fi
+              fi
               npm_pw=$(sed -n 's/.*"playwright": *"\([^"]*\)".*/\1/p' package.json 2>/dev/null)
               if [ -n "$npm_pw" ] && [ "$npm_pw" != "$PLAYWRIGHT_NIX_VERSION" ]; then
                 echo "warning: package.json has playwright $npm_pw, Nix has $PLAYWRIGHT_NIX_VERSION; run: bun add -d playwright@$PLAYWRIGHT_NIX_VERSION" >&2
@@ -92,6 +104,26 @@
         }
       );
 
-      formatter = forEachSupportedSystem ({ pkgs, ... }: pkgs.nixfmt-tree);
+      # `nix fmt`: nixfmt for Nix files, Biome (settings in biome.jsonc) for TypeScript and JSON.
+      formatter = forEachSupportedSystem (
+        { pkgs, ... }:
+        pkgs.nixfmt-tree.override {
+          runtimeInputs = [ pkgs.biome ];
+          settings.formatter.biome = {
+            command = "biome";
+            options = [
+              "format"
+              "--write"
+              "--no-errors-on-unmatched"
+            ];
+            includes = [
+              "*.ts"
+              "*.js"
+              "*.json"
+              "*.jsonc"
+            ];
+          };
+        }
+      );
     };
 }
