@@ -13,7 +13,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer as createHttp, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttps } from "node:https";
-import type { BoardExtras } from "./collect.ts";
+import { HistoryCache, type BoardExtras } from "./collect.ts";
 import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
@@ -57,6 +57,8 @@ export interface ServeOptions {
   log?: (s: string) => void;
   /** Seconds a report is reused for the same question. Default 60. */
   cacheSeconds?: number;
+  /** The flow history per scope, kept in memory (6 hours, then refreshed). Default: a new one. */
+  historyCache?: HistoryCache;
   tls?: { cert: string; key: string };
   backend?: Backend;
 }
@@ -103,6 +105,8 @@ export function argsFromQuery(q: URLSearchParams): DiffArgs {
     log: q.get("mode") === "log" ? true : undefined,
     "max-issues": one("maxIssues"),
     "stalled-days": one("stalledDays"),
+    history: one("history"),
+    "history-max": one("historyMax"),
   };
 }
 
@@ -136,6 +140,8 @@ export function queryFromArgs(a: DiffArgs): URLSearchParams {
   if (a.log) q.set("mode", "log");
   one("maxIssues", a["max-issues"]);
   one("stalledDays", a["stalled-days"]);
+  one("history", a.history);
+  one("historyMax", a["history-max"]);
   return q;
 }
 
@@ -211,12 +217,12 @@ function hasScope(a: DiffArgs): boolean {
   return Boolean(a.board?.length || a.filter?.length || a.project?.length || a.jql?.length || a.view);
 }
 
-function defaultBackend(o: ServeOptions, log: (s: string) => void): Backend {
+function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache: HistoryCache): Backend {
   const makeClient = o.makeClient ?? envClient({}, log);
   let pickers: { at: number; value: Promise<Pickers> } | null = null;
   return {
     async report(args) {
-      const { report, boardExtras } = await loadReport(args, o.config, log, makeClient);
+      const { report, boardExtras } = await loadReport(args, o.config, log, makeClient, { historyCache });
       const extras = report.mode === "net" ? await boardExtras() : undefined;
       return { report, extras };
     },
@@ -331,8 +337,16 @@ function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
 /** The request handler, without the network part (for tests). */
 export function createHandler(o: ServeOptions): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const log = o.log ?? ((s: string) => process.stderr.write(`${s}\n`));
-  const backend = o.backend ?? defaultBackend(o, log);
-  const mcp = new McpServer({ config: o.config, configPath: o.configPath, makeClient: o.makeClient, log });
+  // One history cache for the page, the API and MCP: they ask about the same boards.
+  const historyCache = o.historyCache ?? new HistoryCache();
+  const backend = o.backend ?? defaultBackend(o, log, historyCache);
+  const mcp = new McpServer({
+    config: o.config,
+    configPath: o.configPath,
+    makeClient: o.makeClient,
+    log,
+    historyCache,
+  });
   const ttl = (o.cacheSeconds ?? 60) * 1000;
   const cache = new Map<string, Cached>();
   const limit = limiter(2);

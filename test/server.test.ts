@@ -109,6 +109,10 @@ describe("access", () => {
       });
       expect(bad.status).toBe(400);
       expect((await bad.json()).error).toContain("at least 1");
+      const huge = await fetch(`${own.url}/api/diff?board=42&history=99999999w`, {
+        headers: { Authorization: `Bearer ${odd}` },
+      });
+      expect(huge.status).toBe(400);
       const lastVisit = await fetch(`${own.url}/api/diff?board=42&since=last-visit`, {
         headers: { Authorization: `Bearer ${odd}` },
       });
@@ -424,6 +428,8 @@ describe("query and form", () => {
       "show-reverted": true,
       "all-fields": true,
       "max-issues": "50",
+      history: "0",
+      "history-max": "500",
     };
     const { from, to, ...same } = rest;
     expect(argsFromQuery(queryFromArgs(rest))).toMatchObject({ ...same, since: from, until: to });

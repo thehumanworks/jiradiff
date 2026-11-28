@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { collect } from "../src/collect.ts";
+import { HistoryCache, collect, collectHistory } from "../src/collect.ts";
 import { credentialsFromEnv } from "../src/config.ts";
 import { JiraClient, JiraError, parseJiraDate, type FetchLike } from "../src/jira.ts";
 import { resolveScopes, stripOrderBy } from "../src/scope.ts";
-import { BOARD, T0 } from "./helpers.ts";
+import { loadReport } from "../src/service.ts";
+import { BOARD, T0, hist, issue, statusItem } from "./helpers.ts";
 
 type Handler = (
   method: string,
@@ -200,6 +201,145 @@ describe("collect", () => {
     expect(res.warnings.join(" ")).toContain("only the 2 with the oldest update were checked for stalled work");
     // One changelog read for the changed and the stalled issues together.
     expect(calls.filter((c) => c.path.startsWith("/rest/api/3/changelog/bulkfetch"))).toHaveLength(1);
+  });
+});
+
+describe("history read", () => {
+  const H = 3_600_000;
+  const raw = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    key: `ABC-${id}`,
+    fields: {
+      summary: "s",
+      status: { id: "4", name: "Done", statusCategory: { key: "done" } },
+      created: "2026-01-01T00:00:00.000+0000",
+      updated: `2026-11-2${id.slice(-1)}T00:00:00.000+0000`,
+      ...extra,
+    },
+  });
+  /** A Jira whose history search answers with `pages` (100 cards each), and with changelogs for any id. */
+  const jira = (ids: () => string[], bulk = true) =>
+    fakeJira((_m, p, body) => {
+      if (p === "/rest/api/3/search/jql") {
+        const all = ids();
+        const start = Number(body.nextPageToken ?? 0);
+        const page = all.slice(start, start + 100).map((id) => raw(id, id === "7" ? { duedate: "2026-12-01" } : {}));
+        const more = start + 100 < all.length;
+        return { json: { issues: page, ...(more ? { nextPageToken: String(start + 100), isLast: false } : {}) } };
+      }
+      if (p === "/rest/api/3/changelog/bulkfetch")
+        return bulk
+          ? {
+              json: {
+                issueChangeLogs: body.issueIdsOrKeys.map((id: string) => ({
+                  issueId: id,
+                  changeHistories: [{ id: `h${id}`, created: T0 - H, author: {}, items: [] }],
+                })),
+              },
+            }
+          : { status: 404, json: {} };
+      if (p.includes("/changelog?")) return { json: { values: [], isLast: true } };
+      return { status: 404 };
+    });
+  const opts = { until: T0, historyMs: 12 * 7 * 24 * H, jiraTimeZone: "UTC", historyMax: 3000 };
+
+  test("reads scope.jql (not the board's sub-filter) without comments, reuses the window's cards, and caps with a warning", async () => {
+    const { client, calls } = jira(() => ["6", "7", "8"]);
+    const kanban = { ...BOARD, subQuery: "fixVersion is EMPTY" };
+    const window = issue({
+      id: "6",
+      key: "ABC-6",
+      inScopeIds: ["board:9"],
+      histories: [hist(T0 - 2 * H, [statusItem("1", "2")])],
+    });
+    const res = await collectHistory(client, [kanban], opts, [window]);
+    const search = calls.find((c) => c.path === "/rest/api/3/search/jql")!.body;
+    expect(search.jql).toBe(
+      '(project = ABC AND status != Closed) AND (status CHANGED AFTER "2026/09/02 12:00" OR statusCategory = "In Progress" OR (duedate IS NOT EMPTY AND statusCategory != "Done")) ORDER BY updated DESC',
+    );
+    expect(search.fields).toContain("duedate");
+    expect(search.fields).not.toContain("comment");
+    // The window's card keeps its changelog; only the other two are read, in one bulk request.
+    const bulk = calls.filter((c) => c.path === "/rest/api/3/changelog/bulkfetch");
+    expect(bulk.map((c) => c.body.issueIdsOrKeys)).toEqual([["7", "8"]]);
+    const h = res.histories[0]!;
+    expect(h).toMatchObject({ scopeId: BOARD.id, since: T0 - opts.historyMs, until: T0, truncated: false });
+    expect(h.issues.find((i) => i.id === "6")!.histories).toBe(window.histories);
+    expect(h.issues.every((i) => i.inScopeIds.join() === BOARD.id)).toBe(true); // fetched and reused alike
+    expect(h.issues.find((i) => i.id === "7")).toMatchObject({ dueDate: "2026-12-01", comments: [] });
+    expect([h.issuesRead, h.requests]).toEqual([3, 2]); // one search page, one changelog page
+    expect(res.warnings).toEqual([]);
+
+    // 250 cards and a cap of 120: two search pages, the newest 120 kept, and a warning.
+    const many = jira(() => Array.from({ length: 250 }, (_, i) => String(100 + i)));
+    const capped = await collectHistory(many.client, [BOARD], { ...opts, historyMax: 120 });
+    expect(capped.histories[0]!.issues).toHaveLength(120);
+    expect(capped.histories[0]!.truncated).toBe(true);
+    expect(capped.warnings.join(" ")).toContain("the history uses the 120 updated most recently");
+  });
+
+  test("warns with the request count when only the per-issue changelog is available", async () => {
+    const { client } = jira(() => ["1", "2", "3"], false);
+    const res = await collectHistory(client, [BOARD], opts);
+    expect(res.warnings.join(" ")).toContain("4 requests for 3 cards"); // the refused bulk request, then one per card
+  });
+
+  test("serve's cache: fresh for 6 hours, then only cards updated since the last read, at most maxScopes scopes", async () => {
+    let now = T0;
+    let ids = ["1", "2"];
+    const { client, calls } = jira(() => ids);
+    const cache = new HistoryCache({ now: () => now, maxScopes: 2 });
+    const run = (scopes = [BOARD]) => collectHistory(client, scopes, { ...opts, cache, untilIsNow: true });
+    const searches = () => calls.filter((c) => c.path === "/rest/api/3/search/jql").map((c) => c.body.jql as string);
+
+    await run();
+    now += 5 * H;
+    const fresh = await run();
+    expect(fresh.histories[0]).toMatchObject({ cached: "fresh", requests: 0 });
+    expect(searches()).toHaveLength(1);
+
+    now += 2 * H; // 7 h after the read: refresh
+    ids = ["3"];
+    const refreshed = await run();
+    expect(searches()[1]).toContain('AND (updated >= "2026/11/25 11:50")');
+    expect(refreshed.histories[0]!.cached).toBe("refreshed");
+    expect(refreshed.histories[0]!.issues.map((i) => i.id)).toEqual(["3", "2", "1"]); // newest update first
+
+    // A clock that went back makes the entry stale: a full read.
+    now -= 3 * H;
+    await run();
+    expect(searches()[2]).not.toContain("updated >=");
+
+    // Bounded: a third scope drops the one used longest ago.
+    await run([{ ...BOARD, id: "board:2" }]);
+    await run([{ ...BOARD, id: "board:3" }]);
+    expect(cache.size).toBe(2);
+  });
+
+  test("the diff reads the history only when asked and --history is not 0", async () => {
+    const { client, calls } = fakeJira((_m, p) => {
+      if (p === "/rest/api/3/myself") return { json: { accountId: "me", timeZone: "UTC" } };
+      if (p === "/rest/api/3/search/jql") return { json: { issues: [] } };
+      return { json: [] };
+    });
+    const history = () => calls.filter((c) => c.body?.jql?.includes("CHANGED AFTER")).length;
+    const args = { jql: ["project = ABC"], "stalled-days": "0" };
+    const run = (a: object, needsHistory?: boolean) =>
+      loadReport(
+        { ...args, ...a },
+        {},
+        () => {},
+        () => client,
+        { needsHistory },
+      );
+    expect((await run({})).history).toBeUndefined(); // nothing uses it yet
+    await run({ history: "0" }, true);
+    expect(history()).toBe(0);
+    const on = await run({ history: "2w" }, true);
+    expect(history()).toBe(1);
+    expect(on.history![0]!.until - on.history![0]!.since).toBe(14 * 24 * H);
+    await expect(run({ history: "soon" }, true)).rejects.toThrow("--history");
+    for (const bad of ["99999999w", "30m"]) await expect(run({ history: bad }, true)).rejects.toThrow("1h to 10 years");
   });
 });
 

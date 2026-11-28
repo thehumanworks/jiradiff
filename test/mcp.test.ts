@@ -111,6 +111,8 @@ describe("MCP tools", () => {
     expect(() => diffArgsFrom({ max_issues: 0 })).toThrow("max_issues");
     expect(diffArgsFrom({ stalled_days: 0 })["stalled-days"]).toBe("0");
     expect(() => diffArgsFrom({ stalled_days: 1.5 })).toThrow("stalled_days");
+    expect(diffArgsFrom({ history: "8w", history_max: 500 })).toMatchObject({ history: "8w", "history-max": "500" });
+    expect(() => diffArgsFrom({ history_max: 0 })).toThrow("history_max");
   });
 });
 
