@@ -466,14 +466,16 @@ Limits:
 ```sh
 nix develop        # Bun, Playwright's browsers and screenshot fonts, all from Nix
 jiradiff --help     # run the Nix package built from this checkout; re-enter after source edits
-bun install        # dev dependencies only (TypeScript, Bun types, Playwright)
-bun test           # unit tests, no network
+bun install        # dev dependencies only (TypeScript, Bun types, Playwright, Hegel)
+bun test           # unit tests and property tests, no network
 bun run typecheck
 bun run build      # dist/jiradiff
 bun run test:mobile  # the HTML report in Chromium at 8 widths
 bun run shot board out.png  # a screenshot of the interactive viewer (board or diff)
 nix flake check    # builds the Nix package; the build runs the unit tests
 ```
+
+Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and the dev shell sets `LD_LIBRARY_PATH` so Hegel's native part finds libstdc++.
 
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
