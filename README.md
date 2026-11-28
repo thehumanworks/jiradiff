@@ -42,7 +42,7 @@ NEEDS ATTENTION (2)
     Comment     Alex Kim: “Released to production”  16:45
 ```
 
-`jiradiff` is read-only. It sends only GET requests and read-only POST queries (JQL search, bulk changelog fetch).
+`jiradiff` is read-only. It sends only GET requests and read-only POST queries (JQL search, issue counts, bulk changelog fetch).
 
 ## Run it
 
@@ -102,11 +102,11 @@ You do not need to know board names, keys or ids. Each value the options accept 
 |---|---|---|
 | `jiradiff boards [name] [-p <key>] [--details]` | Boards: id, type, project, name. `--details` adds each board's saved filter and its JQL. | `--board` |
 | `jiradiff filters [name]` | Saved filters: id, name, owner, JQL | `--filter` |
-| `jiradiff projects [name]` | Projects: key, name, type, lead | `--project` |
+| `jiradiff projects [name]` | Projects: key, name, type, team- or company-managed, lead | `--project` |
 | `jiradiff views` | Saved views in your config file, and where the file is | `--view` |
 | `jiradiff fields [name]` | Every Jira field: name, id, group; changelog-only and pseudo-fields too | `--fields`, `--exclude` |
 | `jiradiff fields -b <board> --since 7d` | Only the fields that changed there, with counts | `--fields`, `--exclude` |
-| `jiradiff versions -p <key> [name] [--all]` | Fix versions (open ones; `--all` adds released and archived) | `--jql`, `--where` |
+| `jiradiff versions -p <key> [name] [--all]` | Fix versions with their state, start and release dates (open ones; `--all` adds released and archived) | `--jql`, `--where` |
 | `jiradiff statuses [-p <key>] [name]` | Statuses and their category | `--jql`, `--where` |
 | `jiradiff users <name>` | Account ids | `--jql`, `--where` |
 | `jiradiff rules` | The "needs attention" rules | reading the output |
@@ -127,10 +127,12 @@ Names also forgive small differences:
 | `compact` | One line per change | Output goes to a pipe or a file |
 | `board` | The board's columns and cards, with the change drawn on it (see below) | Never (choose it) |
 
-- Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`).
+`--display auto`, the default, picks by the last column. With `--log`, `board` falls back to `compact`.
+
+- Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
 - The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope.
-- Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected), and `--theme light` for light backgrounds (also `JIRADIFF_THEME`, or `"theme"` in the config file). Without 256 colours, `-`/`+` signs and red/green text carry the difference.
+- Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
 - Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
 
@@ -155,12 +157,12 @@ Names also forgive small differences:
 
 #### The interactive viewer
 
-`jiradiff ui [scope] [window] [fields]` takes the same options as a diff. It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
+`jiradiff ui [scope] [window] [fields]` takes the same options as a diff, except `--log` (refused) and `--format`, `--brief` and `--width` (ignored). Long text fields show up to 400 lines here (`--text-lines`). It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
 
 | Keys | Action |
 |---|---|
 | `↓` `↑` `j` `k`, mouse wheel | Scroll |
-| `Space` `PgDn` / `b` `PgUp`, `Ctrl-d` / `Ctrl-u` | Page, half page |
+| `Space` `PgDn` `Ctrl-f` / `b` `PgUp` `Ctrl-b`, `Ctrl-d` / `Ctrl-u` | Page, half page |
 | `n` `→` `Tab` `]` / `p` `←` `Shift-Tab` `[` | Next / previous issue |
 | `g` `Home` / `G` `End` | First / last issue |
 | Click an issue in the list | Go to it |
@@ -169,27 +171,27 @@ Names also forgive small differences:
 | `a` | Only issues that need attention (again: all) |
 | `o` `Enter` | Open the issue in the browser |
 | `?` | Help |
-| `q` `Esc` | Quit |
+| `q` `Esc` `Ctrl-c` | Quit |
 
 The list is hidden when the terminal is narrower than 100 columns.
 
-`o` opens links with `open` on macOS and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
+`o` opens links with `open` on macOS, `start` on Windows and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
 
-On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `j` `k`, `Space` and `b` scroll.
+On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `g` `G` select the first and last card, and `o` opens the selected card in the browser. `j` `k`, `Space` and `b` scroll.
 
 #### On a phone or in a browser: the HTML report
 
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
 - **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
-- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
+- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. On any screen, a board is drawn this way with two columns from 400 px wide, three columns from 598 px wide, four columns from 828 px wide, and five columns from 1026 px wide. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows: one column per row, two side by side from 524 px, three from 808 px. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
   |---|---|
-  | Under 720 px (phones) | Before above after. Board columns stacked, one per row. The issue list folds into a tap-to-open list. |
-  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 828 px wide); otherwise as many columns side by side as fit (two at 768 px). |
+  | Under 720 px (phones) | Before above after. The issue list folds into a tap-to-open list. |
+  | 720–1099 px (tablets) | Before and after side by side. |
   | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
 
 - Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
@@ -203,8 +205,10 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 
 - `--until` defaults to now.
 - `--since` defaults to 24 hours before `--until`.
-- Times can be: `now`, `24h`, `3d`, `2w`, `90m`, `yesterday`, `today`, `monday` (00:00 of the most recent one), `2026-11-25`, `"2026-11-25 09:00"`, or ISO with an offset (`2026-11-25T09:00:00Z`).
-- Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November.
+- `--from` and `--to` are other names for `--since` and `--until`.
+- Times can be: `now`, `24h`, `3d`, `2w`, `90m` (also `"3 days ago"`), `yesterday`, `today`, a weekday such as `monday` or `mon` (00:00 of the most recent one; today if it is that day), `2026-11-25`, `"2026-11-25 09:00"`, or ISO with an offset (`2026-11-25T09:00:00Z`).
+- Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November. `--since now` is always the current time.
+- An `--until` in the future is cut to now. When `--since` is later than `--until`, the two are swapped, with a warning.
 - Times are read and shown in `--tz`, then the config `timezone`, then the time zone of the API user's Jira profile.
 
 ### Scope
@@ -216,13 +220,14 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 | `-p, --project <key\|name>` | All issues in the project. |
 | `-q, --jql <jql>` | Any JQL. |
 | `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
+| `--view <name>` | A saved view from the config file (see below). |
 
-Repeat an option or separate values with commas. The output has one section per scope. An issue that matches more than one scope shows in the first one only.
+Repeat an option or separate values with commas. `--jql` is never split at commas: repeat it for several scopes. `--where` takes one value (a repeated `--where` replaces the earlier one). The output has one section per scope. An issue that matches more than one scope shows in the first one only.
 
 **Issues that joined or left a scope.** A scope's JQL is evaluated now by Jira. For example, a board filter `fixVersion = "Release 4.2"` stops matching an issue when someone moves the issue to another version. `jiradiff` therefore also searches the scope's projects for changed issues that do *not* match now. It then decides membership at the start and at the end of the window:
 
-1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter and parent.
-2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
+1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter, parent and key.
+2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `IS NOT EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
 3. It trusts this result only when the same evaluation on today's values agrees with Jira's own answer.
 
 An issue that was in the scope at the start and not at the end is `[LEFT]`. An existing issue that was not in the scope at the start and is at the end is `[JOINED]` (new issues are `[NEW]` instead). The output names the scope when the report has more than one.
@@ -235,12 +240,12 @@ All fields that Jira keeps in its change history are available. Select them with
 
 - field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
 - globs: `"Date-In*"`;
-- groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`;
+- groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`, and `@all` for every field;
 - pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) and `scope` (issues that joined or left a scope).
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
-`jiradiff fields` lists every field that changed in the window, with its id, group and change count, and whether the current selection shows it. Use it to build your `--fields` and `--exclude` lists.
+With a scope, `jiradiff fields` lists every field that changed there in the window (by default the last 24 hours), with its id, group, change and issue counts, and whether the current selection shows it. Without a scope, it lists every Jira field and marks those hidden by default. Use it to build your `--fields` and `--exclude` lists.
 
 **Net change, not a log.** For each field, the output shows the value at the start and at the end of the window. When a value changed more than once, the path shows each step (`To Do → In Progress → Review`). A field that changed and then went back to its start value is hidden (`--show-reverted` shows it). Multi-value fields (links, versions, components, attachments, labels, sprints) show `+ added` and `− removed`. Long text fields (description, text areas) show the changed lines. `--log` lists every single change in time order instead.
 
@@ -260,13 +265,13 @@ These rules mark a change for attention. `jiradiff rules` lists them.
 | `flagged` | Flagged (impediment) |
 | `priority_raised` | Priority went up |
 | `unassigned` | Assignee removed from an issue that is not done |
-| `new_high_priority` | New issue with one of the site's two highest priorities |
+| `new_high_priority` | New issue with one of the site's two highest priorities (on sites with three or more priorities) |
 
 The rules only look at the fields you selected.
 
 ### Config file and saved views
 
-`jiradiff` reads `./jiradiff.json`, then `~/.config/jiradiff/config.json` (or `--config <path>`). See [`jiradiff.example.json`](jiradiff.example.json).
+`jiradiff` reads the first of `./jiradiff.json` and `~/.config/jiradiff/config.json` (`$XDG_CONFIG_HOME/jiradiff/config.json` when that is set) that exists, or `--config <path>`. See [`jiradiff.example.json`](jiradiff.example.json).
 
 ```json
 {
@@ -282,9 +287,18 @@ The rules only look at the fields you selected.
 
 - `jiradiff` with no scope uses `defaultView`.
 - `jiradiff --view weekly` uses that view.
-- Options on the command line override the view.
+- Options on the command line override the view. A scope on the command line replaces the view's boards, filters, projects and JQL, but the view's `where` is kept unless `--where` is given. `exclude` lists add up (top level, view and `--exclude`).
 - Top-level `exclude` applies to every run.
-- `display` (top level or in a view) and `theme` (top level) set defaults for `--display` and `--theme`.
+
+| Key | Where | Same as |
+|---|---|---|
+| `timezone` | top level | `--tz` |
+| `theme` | top level | `--theme` |
+| `defaultView` | top level | the view used when no scope is given |
+| `exclude`, `ignoreBots`, `display` | top level or in a view | `--exclude`, `--ignore-bots`, `--display` |
+| `boards`, `filters`, `projects`, `jql` (one or a list), `where` | in a view | `--board`, `--filter`, `--project`, `--jql`, `--where` |
+| `fields`, `since`, `until` | in a view | `--fields`, `--since`, `--until` |
+| `mode` (`"net"` or `"log"`) | in a view | `--log` |
 
 ## Web view and API: `jiradiff serve`
 
@@ -305,18 +319,18 @@ The rules only look at the fields you selected.
 - **Access token.** Every request needs it, except `/healthz`. Open the printed link once per browser; the server stores the token in an HttpOnly cookie for 30 days and removes it from the address. Scripts and agents send `Authorization: Bearer <token>`. Without `--token` or `JIRADIFF_TOKEN`, a new random token is made at every start; set `JIRADIFF_TOKEN` (16+ characters) to keep links and bookmarks working.
 - **From a phone.** The default address, 127.0.0.1, is reachable from this computer only. To reach it from a phone on the same network or VPN, run `jiradiff serve --host 0.0.0.0` and open `http://<this computer's address>:8787/?token=…` on the phone. Off a trusted network, use HTTPS: `--tls-cert cert.pem --tls-key key.pem`, a reverse proxy, or a VPN such as Tailscale.
 - **Links to share.** The form sends GET parameters, so a report's address can be bookmarked or shared with someone who has the token: `/?board=API2&since=monday&ignoreBots=1`.
-- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`), and at most two reports are computed at a time.
-- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie) and refuses requests from other web origins.
+- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`; `0` turns it off), and at most two reports are computed at a time.
+- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `X-Frame-Options: DENY`, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie), only POST, bodies up to 1 MB, and refuses requests from other web origins.
 
 | Address | Returns |
 |---|---|
 | `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
-| `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1` |
+| `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only).
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
 ## MCP server for AI agents: `jiradiff mcp`
 
@@ -324,7 +338,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`. `format`: `json` (default), `markdown`, `text` or `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -362,28 +376,32 @@ claude mcp add --transport http jiradiff http://127.0.0.1:8787/mcp --header "Aut
 
 ## For coding agents
 
-Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text and Markdown). The shape is stable (`schemaVersion: 1`):
+Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text, Markdown and HTML). The shape is stable (`schemaVersion: 1`):
 
 ```jsonc
 {
   "schemaVersion": 1,
   "mode": "net",                       // "log" adds an "events" array
+  "site": "https://example.atlassian.net", "generatedAt": "...",
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
-  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
+  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardId": 42, "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
+  "fields": { "include": null, "exclude": [], "ignoreBots": false, "showReverted": false },  // the field selection
   "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
   "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],
   "issues": [{
-    "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "statusId": "10001", "assignee": "...",  // values at the end of the window
-    "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
+    "key": "APP-305", "id": "10305", "url": "...", "projectKey": "APP", "summary": "...", "issueType": "Story", "priority": "Medium",
+    "status": "Done", "statusId": "10001", "statusCategory": "done", "assignee": "...",  // values at the end of the window
+    "created": "...", "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
+    "primaryScopeId": "board:42", "lastChangeAt": "...",                                   // primaryScopeId: the section it is listed in
     "changes": [{
-      "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",       // kind: scalar | set | text
-      "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001",
-      "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done" },
+      "key": "status", "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",  // kind: scalar | set | text
+      "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001", "fromCategory": "new", "toCategory": "done",
+      "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done", "fromIndex": 0, "toIndex": 3 },
       "added": [], "removed": [],                                                            // set and list fields
       "text": { "added": ["..."], "removed": ["..."] },                                      // text fields
       "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false
     }],
-    "comments": [{ "author": "...", "created": "...", "edited": false, "body": "plain text" }],
+    "comments": [{ "id": "...", "author": "...", "authorIsBot": false, "created": "...", "updated": "...", "edited": false, "body": "plain text" }],
     "attention": [...]
   }],
   "warnings": []
