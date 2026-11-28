@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { argsFromQuery, controlsHtml, queryFromArgs, serve, type Backend, type Running } from "../src/server.ts";
+import { argsFromQuery, controlsHtml, queryFromArgs, serve, startLink, type Backend, type Running } from "../src/server.ts";
 import { UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleReport } from "./sample.ts";
 
@@ -49,6 +49,25 @@ describe("access", () => {
     expect(r.status).toBe(303);
     expect(r.headers.get("location")).toBe("/?board=42");
     expect(r.headers.get("set-cookie")).toMatch(/^jiradiff_token=test-token-0123456789abcdef; HttpOnly; SameSite=Lax; Path=\/; Max-Age=2592000$/);
+  });
+
+  test("any printable token works from the start link and the cookie; maxIssues 0 is refused before Jira", async () => {
+    // The default backend, with a Jira that must not be asked.
+    const odd = "ab=cd+ef&gh%ij#kl mn=";
+    const own = await serve({ host: "127.0.0.1", port: 0, token: odd, config: {}, configPath: null, makeClient: () => { throw new Error("Jira was asked"); }, log: () => {} });
+    try {
+      const link = new URL(startLink(own.url, { board: ["42"] }, odd));
+      const r = await fetch(link, { redirect: "manual" });
+      expect(r.status).toBe(303);
+      expect(r.headers.get("location")).toBe("/?board=42");
+      const jar = { Cookie: r.headers.get("set-cookie")!.split(";")[0]! };
+      expect((await fetch(`${own.url}/api/views`, { headers: jar })).status).toBe(200);
+      const bad = await fetch(`${own.url}/api/diff?board=42&maxIssues=0`, { headers: { Authorization: `Bearer ${odd}` } });
+      expect(bad.status).toBe(400);
+      expect((await bad.json()).error).toContain("at least 1");
+    } finally {
+      await own.close();
+    }
   });
 
   test("pages send a strict Content-Security-Policy that allows exactly their own inline script", async () => {

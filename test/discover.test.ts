@@ -136,6 +136,9 @@ describe("cli usage errors", () => {
       // The words people try for the web view point to it.
       expect(await main(["web"])).toBe(2);
       expect(String(err.mock.calls.at(-2)![0])).toContain("For the web view in your browser, run: jiradiff serve");
+      // Like MCP, the command line refuses a limit below 1 (before asking Jira).
+      expect(await main(["--board", "42", "--max-issues", "0"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain('--max-issues needs a whole number of at least 1, got "0".');
     } finally {
       err.mockRestore();
     }

@@ -123,6 +123,12 @@ export function queryFromArgs(a: DiffArgs): URLSearchParams {
   return q;
 }
 
+/** The link `jiradiff serve` prints: the options as a query, then the token, encoded so any token survives. */
+export function startLink(base: string, a: DiffArgs, token: string): string {
+  const query = queryFromArgs(a).toString();
+  return `${base}/?${query ? `${query}&` : ""}token=${encodeURIComponent(token)}`;
+}
+
 function hasScope(a: DiffArgs): boolean {
   return Boolean(a.board?.length || a.filter?.length || a.project?.length || a.jql?.length || a.view);
 }
@@ -232,11 +238,19 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
     const b = Buffer.from(given);
     return b.length === expected.length && timingSafeEqual(b, expected);
   };
-  const cookieToken = (req: IncomingMessage): string | undefined =>
-    (req.headers.cookie ?? "")
+  const cookieToken = (req: IncomingMessage): string | undefined => {
+    // The value is URI-encoded (see Set-Cookie below) and may itself contain "=".
+    const pair = (req.headers.cookie ?? "")
       .split(";")
-      .map((c) => c.trim().split("="))
-      .find(([k]) => k === COOKIE)?.[1];
+      .map((c) => c.trim())
+      .find((c) => c.startsWith(`${COOKIE}=`));
+    if (pair === undefined) return undefined;
+    try {
+      return decodeURIComponent(pair.slice(COOKIE.length + 1));
+    } catch {
+      return undefined;
+    }
+  };
   const bearer = (req: IncomingMessage): string | undefined => /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim();
 
   const heads = new WeakSet<ServerResponse>();
@@ -310,7 +324,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       if (queryToken !== null) {
         if (!tokenOk(queryToken)) return html(res, 401, signInPage("That access token is not right."));
         url.searchParams.delete("token");
-        const cookie = `${COOKIE}=${o.token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}`;
+        const cookie = `${COOKIE}=${encodeURIComponent(o.token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure ? "; Secure" : ""}`;
         return send(res, 303, "text/plain; charset=utf-8", "", { Location: url.pathname + (url.search || ""), "Set-Cookie": cookie });
       }
       const authed = tokenOk(cookieToken(req)) || tokenOk(bearer(req));
