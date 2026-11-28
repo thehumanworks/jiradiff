@@ -482,6 +482,8 @@ Until the one-off reformat commit lands, run `nix fmt -- -f nixfmt` and `biome f
 
 The dev shell sets `core.hooksPath` to `.githooks`. The hooks run the tools directly when they are on PATH and through `nix develop -c` otherwise, so they also work from an editor or a plain terminal. Skip them with `--no-verify`.
 
+`.git-blame-ignore-revs` lists whole-tree reformat commits: `git blame --ignore-revs-file .git-blame-ignore-revs <file>` skips them, and GitHub reads the file automatically.
+
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
 `bun run test:mobile` opens the HTML report at widths from 360 px (phone) to 1440 px (desktop), in light and dark mode, with touch input. It fails on horizontal scrolling, anything outside the screen, overlapping parts, tap targets under 44 px, or a function that does not work by touch: tabs, card to issue, the back button, the attention filter, the issue list. It also checks the tabs without JavaScript. Pass a file to check a real report: `bun run test:mobile -- today.html`. Add `--shots <dir>` for screenshots.

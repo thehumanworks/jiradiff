@@ -2,11 +2,15 @@
 # Format check for the staged versions of staged files, used by `bun run check` until the
 # one-off reformat commit lands. A file that is new, or already formatted at HEAD (under its
 # old name, for a rename), must stay formatted; a file that was unformatted at HEAD is skipped,
-# so no commit has to reformat it. Merge commits are skipped: they bring in other branches' files.
+# so no commit has to reformat it.
 # After the reformat, `bun run check` uses `bun run format:check` and this script goes away.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+# Merges, squash merges, cherry-picks and reverts bring in other commits' files: skip them.
 git rev-parse -q --verify MERGE_HEAD >/dev/null && exit 0
+for f in SQUASH_MSG CHERRY_PICK_HEAD REVERT_HEAD; do
+  [ -e "$(git rev-parse --git-path "$f")" ] && exit 0
+done
 
 # formatted <object> <path>: is the blob <object> formatted as Biome would format <path>?
 formatted() {

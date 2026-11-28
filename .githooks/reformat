@@ -3,13 +3,15 @@
 # check. Run it once, after the open branches are merged, from a clean tree in the dev shell:
 #   nix develop -c sh .githooks/reformat
 # It makes two commits: "Reformat with Biome", then .git-blame-ignore-revs naming that commit.
+# Set REFORMAT_TRAILERS to add trailer lines (e.g. Co-Authored-By) to both commit messages.
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain)" ] || { echo "reformat: commit or stash your changes first" >&2; exit 1; }
 trap 'echo "reformat: failed; undo uncommitted changes with: git reset -q && git checkout -- ." >&2' EXIT
 
-trailers='Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-Claude-Session: https://claude.ai/code/session_011wssYqhbC9GREJFmgxX8H9'
+commit() { # commit <git commit args...>; appends $REFORMAT_TRAILERS when set
+  if [ -n "${REFORMAT_TRAILERS:-}" ]; then git commit "$@" -m "$REFORMAT_TRAILERS"; else git commit "$@"; fi
+}
 
 biome format --write .
 bun -e '
@@ -27,10 +29,9 @@ edit("README.md", "\nUntil the one-off reformat commit lands, run `nix fmt -- -f
 '
 git rm -q .githooks/format-staged .githooks/reformat
 bun run check
-git commit -q -a -m "Reformat with Biome" -m "$trailers"
+commit -q -a -m "Reformat with Biome"
 printf '# Whole-tree reformat with Biome; `git blame` skips it.\n%s\n' "$(git rev-parse HEAD)" > .git-blame-ignore-revs
 git add .git-blame-ignore-revs
-git commit -q -m "Ignore the Biome reformat in git blame" -m "$trailers"
-git config blame.ignoreRevsFile .git-blame-ignore-revs
+commit -q -m "Ignore the Biome reformat in git blame"
 trap - EXIT
 git log --oneline -2

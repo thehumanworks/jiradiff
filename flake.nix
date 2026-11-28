@@ -83,9 +83,6 @@
                 elif [ "$hooks" != .githooks ]; then
                   echo "note: core.hooksPath is $hooks, so the .githooks hooks are off" >&2
                 fi
-                if [ -f "$top/.git-blame-ignore-revs" ] && [ -z "$(git config blame.ignoreRevsFile 2>/dev/null)" ]; then
-                  git config blame.ignoreRevsFile .git-blame-ignore-revs 2>/dev/null || true
-                fi
               fi
               npm_pw=$(sed -n 's/.*"playwright": *"\([^"]*\)".*/\1/p' package.json 2>/dev/null)
               if [ -n "$npm_pw" ] && [ "$npm_pw" != "$PLAYWRIGHT_NIX_VERSION" ]; then
