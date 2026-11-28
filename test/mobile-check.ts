@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHtml } from "../src/render/html.ts";
 import { H, T0, hist, human, issue, item } from "./helpers.ts";
-import { sampleReport } from "./sample.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 type Page = any;
 
@@ -43,7 +43,8 @@ function sampleHtml(): string {
         hist(T0 + 11 * H, [item("labels", "api", "api a-very-long-label-without-any-spaces-that-could-push-the-layout-sideways-on-a-phone")], human("Bob Ray")),
       ],
     }),
-  ]);
+    stalledIssue(),
+  ], { stalledDays: 5 });
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";
   const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };

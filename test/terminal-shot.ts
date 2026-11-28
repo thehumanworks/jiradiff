@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { Painter } from "../src/render/ansi.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
 import { H, T0, hist, human, issue, item } from "./helpers.ts";
-import { sampleReport } from "./sample.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -40,7 +40,8 @@ const report = sampleReport([
     status: { id: "3", name: "Review", category: "indeterminate" },
     histories: [hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray"))],
   }),
-]);
+  stalledIssue(),
+], { stalledDays: 5 });
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
 const viewer = new Viewer(report, new Painter("truecolor", theme), { split: null, context: 3, maxRows: 400, mode: view as ViewMode, extras });
 
