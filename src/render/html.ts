@@ -395,6 +395,8 @@ h1{font-size:clamp(26px,4vw,40px);line-height:1.1;font-weight:600;letter-spacing
 .win{margin:12px 0 0;font:13px/1.6 var(--mono);color:var(--muted)}
 .lead{margin:12px 0 0;max-width:60ch;font-size:16px;color:var(--muted)}
 .win time{color:var(--fg)}
+.win a.prev{display:inline-flex;align-items:center;min-height:44px;max-width:100%;padding:4px 12px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--fg);font:500 13px/1.4 var(--sans)}
+.win a.prev:hover{border-color:var(--line-strong)}
 nav.tabs{position:sticky;top:0;z-index:10;background:var(--bg);background:color-mix(in srgb,var(--bg) 80%,transparent);-webkit-backdrop-filter:saturate(1.8) blur(12px);backdrop-filter:saturate(1.8) blur(12px);border-block:1px solid var(--line)}
 .tabs-in{display:flex;flex-wrap:wrap;align-items:center;gap:0 20px}
 .tabs label{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-width:44px;min-height:48px;padding:0 2px;cursor:pointer;font-weight:500;color:var(--muted);user-select:none;-webkit-tap-highlight-color:transparent;transition:color .15s}
@@ -554,6 +556,7 @@ details.controls>summary{min-height:44px;display:flex;align-items:center;gap:8px
 .ctl .actions{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .ctl button{min-height:44px;padding:0 18px;font:500 14px var(--sans);color:var(--bg);background:var(--fg);border:1px solid var(--fg);border-radius:6px;cursor:pointer;transition:opacity .15s}
 .ctl button:hover{opacity:.85}
+.ctl button.alt{color:var(--fg);background:transparent;border-color:var(--line-strong)}
 .ctl .actions a{display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--fg);font-weight:500}
 .ctl .actions a:hover{border-color:var(--line-strong)}
 .ctl .hint{font:12px var(--mono);color:var(--muted)}
