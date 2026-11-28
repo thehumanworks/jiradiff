@@ -5,12 +5,12 @@
 // that raised them.
 
 import type { CommentChange, FieldChange, IssueDiff } from "../diff.ts";
-import type { Report } from "../report.ts";
+import { trimStalled, type Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
-import { formatDateTime } from "../time.ts";
+import { formatDateTime, formatElapsed } from "../time.ts";
 import { clip, fit, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
-import { compressPath, plural, when } from "./common.ts";
-import { renderText } from "./text.ts";
+import { columnTimes, compressPath, plural, timedPath, when } from "./common.ts";
+import { renderText, scopeExtras } from "./text.ts";
 
 export type Tone = "ctx" | "del" | "add" | "empty";
 
@@ -31,8 +31,8 @@ export interface Hunk {
   notes: string[];
 }
 
-/** N new issue, M modified, J joined a scope, L left a scope. */
-export type Letter = "N" | "M" | "J" | "L";
+/** N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity, nothing changed). */
+export type Letter = "N" | "M" | "J" | "L" | "S";
 
 export interface IssueView {
   diff: IssueDiff;
@@ -59,13 +59,22 @@ function valueRows(from: string | null, to: string | null): Row[] {
     const { left, right } = wordEmphasis(a, b);
     return [{ kind: "pair", left: { tone: "del", segs: left }, right: { tone: "add", segs: right } }];
   }
-  return [{ kind: "pair", left: a === null ? cell("empty", "(empty)") : cell("del", a), right: b === null ? cell("empty", "(empty)") : cell("add", b) }];
+  return [
+    {
+      kind: "pair",
+      left: a === null ? cell("empty", "(empty)") : cell("del", a),
+      right: b === null ? cell("empty", "(empty)") : cell("add", b),
+    },
+  ];
 }
 
 function cap(rows: Row[], max: number): Row[] {
   if (rows.length <= max) return rows;
   const rest = rows.length - max;
-  return [...rows.slice(0, max), { kind: "meta", text: `⋯ ${plural(rest, "more line")} (raise --text-lines to see more)` }];
+  return [
+    ...rows.slice(0, max),
+    { kind: "meta", text: `⋯ ${plural(rest, "more line")} (raise --text-lines to see more)` },
+  ];
 }
 
 /** Long text: changed lines side by side with line numbers, and a few unchanged lines around them. */
@@ -107,9 +116,17 @@ export function textRows(from: string | null, to: string | null, o: ViewOptions)
       const a = adds[k];
       if (d && a) {
         const { left, right } = wordEmphasis(d.text, a.text);
-        rows.push({ kind: "pair", left: { tone: "del", segs: left, no: d.a }, right: { tone: "add", segs: right, no: a.b } });
+        rows.push({
+          kind: "pair",
+          left: { tone: "del", segs: left, no: d.a },
+          right: { tone: "add", segs: right, no: a.b },
+        });
       } else {
-        rows.push({ kind: "pair", left: d ? cell("del", d.text, d.a) : null, right: a ? cell("add", a.text, a.b) : null });
+        rows.push({
+          kind: "pair",
+          left: d ? cell("del", d.text, d.a) : null,
+          right: a ? cell("add", a.text, a.b) : null,
+        });
       }
     }
   }
@@ -142,16 +159,30 @@ export function fieldHunk(c: FieldChange, r: Report, o: ViewOptions): Hunk {
     rows.push(...textRows(c.from, c.to, o));
   } else {
     if (c.reverted) {
-      rows.push({ kind: "pair", left: cell("ctx", sanitize(c.from ?? "(empty)", true)), right: cell("ctx", sanitize(c.to ?? "(empty)", true)) });
+      rows.push({
+        kind: "pair",
+        left: cell("ctx", sanitize(c.from ?? "(empty)", true)),
+        right: cell("ctx", sanitize(c.to ?? "(empty)", true)),
+      });
       rows.push({ kind: "meta", text: "Changed, then changed back" });
     } else {
       rows.push(...valueRows(c.from, c.to));
     }
     const col = c.column;
     if (col && col.from !== col.to && (col.from !== c.from || col.to !== c.to)) {
-      rows.push({ kind: "pair", left: cell(col.from ? "del" : "empty", `column ${col.from ?? "(off the board)"}`), right: cell(col.to ? "add" : "empty", `column ${col.to ?? "(off the board)"}`) });
+      rows.push({
+        kind: "pair",
+        left: cell(col.from ? "del" : "empty", `column ${col.from ?? "(off the board)"}`),
+        right: cell(col.to ? "add" : "empty", `column ${col.to ?? "(off the board)"}`),
+      });
     }
-    if (c.path) rows.push({ kind: "meta", text: `via ${sanitize(compressPath(c.path), true)}` });
+    if (c.path) rows.push({ kind: "meta", text: `via ${sanitize(timedPath(c) ?? compressPath(c.path), true)}` });
+    // Time spent in the status and the board column left (with several steps, the path above has the statuses).
+    const one = c.steps?.length === 1 && c.steps[0]!.seconds !== null ? c.steps[0]! : null;
+    const times = [one ? `${formatElapsed(one.seconds!)} in ${one.from ?? "(empty)"}` : null, ...columnTimes(c)].filter(
+      Boolean,
+    );
+    if (times.length) rows.push({ kind: "meta", text: sanitize(times.join(" · "), true) });
   }
   return { title: c.field, byline: byline(c.authors, c.lastAt, r, c.count), rows, notes: [] };
 }
@@ -164,7 +195,12 @@ function commentHunk(c: CommentChange, r: Report, o: ViewOptions): Hunk {
     left: k === 0 && c.edited ? cell("empty", "(earlier text not shown)") : null,
     right: cell("add", l),
   }));
-  return { title: c.edited ? "Comment edited" : "Comment", byline: byline([sanitize(c.author, true)], c.edited ? c.updated : c.created, r), rows: cap(rows, o.maxRows), notes: [] };
+  return {
+    title: c.edited ? "Comment edited" : "Comment",
+    byline: byline([sanitize(c.author, true)], c.edited ? c.updated : c.created, r),
+    rows: cap(rows, o.maxRows),
+    notes: [],
+  };
 }
 
 function scopeTitle(id: string, r: Report): string {
@@ -174,11 +210,28 @@ function scopeTitle(id: string, r: Report): string {
 export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
   const hunks: Hunk[] = [];
   if (d.isNew) {
-    hunks.push({ title: "Created", byline: when(d.created, r), rows: [{ kind: "pair", left: cell("empty", "(did not exist)"), right: cell("add", "Created") }], notes: [] });
+    hunks.push({
+      title: "Created",
+      byline: when(d.created, r),
+      rows: [{ kind: "pair", left: cell("empty", "(did not exist)"), right: cell("add", "Created") }],
+      notes: [],
+    });
   }
   const scopeRows: Row[] = [
-    ...d.joinedScopeIds.map((id): Row => ({ kind: "pair", left: cell("empty", "(not in scope)"), right: cell("add", `in ${scopeTitle(id, r)}`) })),
-    ...d.leftScopeIds.map((id): Row => ({ kind: "pair", left: cell("del", `in ${scopeTitle(id, r)}`), right: cell("empty", "(not in scope)") })),
+    ...d.joinedScopeIds.map(
+      (id): Row => ({
+        kind: "pair",
+        left: cell("empty", "(not in scope)"),
+        right: cell("add", `in ${scopeTitle(id, r)}`),
+      }),
+    ),
+    ...d.leftScopeIds.map(
+      (id): Row => ({
+        kind: "pair",
+        left: cell("del", `in ${scopeTitle(id, r)}`),
+        right: cell("empty", "(not in scope)"),
+      }),
+    ),
   ];
   if (scopeRows.length) hunks.push({ title: "Scope", byline: "", rows: scopeRows, notes: [] });
   const fieldHunks = d.changes.map((c) => fieldHunk(c, r, o));
@@ -189,7 +242,15 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
     const h = a.field ? fieldHunks.find((x) => x.title === a.field) : undefined;
     (h ? h.notes : notes).push(sanitize(a.message, true));
   }
-  const letter: Letter = d.isNew ? "N" : d.leftScopeIds.length ? "L" : d.joinedScopeIds.length ? "J" : "M";
+  const letter: Letter = d.unchanged
+    ? "S"
+    : d.isNew
+      ? "N"
+      : d.leftScopeIds.length
+        ? "L"
+        : d.joinedScopeIds.length
+          ? "J"
+          : "M";
   return { diff: d, letter, notes, hunks };
 }
 
@@ -254,10 +315,31 @@ function noteBox(p: Painter, notes: string[], width: number): string[] {
   const w = Math.max(12, width);
   const inner = w - 4;
   const title = " ! Needs attention ";
-  const out = [compose(p, [["╭─", "note"], [title, "noteTitle"], ["─".repeat(Math.max(0, w - 3 - strWidth(title))), "note"], ["╮", "note"]], w)];
+  const out = [
+    compose(
+      p,
+      [
+        ["╭─", "note"],
+        [title, "noteTitle"],
+        ["─".repeat(Math.max(0, w - 3 - strWidth(title))), "note"],
+        ["╮", "note"],
+      ],
+      w,
+    ),
+  ];
   for (const n of notes) {
     for (const segs of wrapSegs([{ text: n }], inner)) {
-      out.push(compose(p, [["│ ", "note"], [fit(segs.map((s) => s.text).join(""), inner), null], [" │", "note"]], w));
+      out.push(
+        compose(
+          p,
+          [
+            ["│ ", "note"],
+            [fit(segs.map((s) => s.text).join(""), inner), null],
+            [" │", "note"],
+          ],
+          w,
+        ),
+      );
     }
   }
   out.push(compose(p, [[`╰${"─".repeat(w - 2)}╯`, "note"]], w));
@@ -285,7 +367,19 @@ function hunkLines(p: Painter, h: Hunk, o: LayoutOptions): string[] {
   const width = o.width;
   const by = h.byline ? ` ${h.byline} ──` : "";
   const ruleW = Math.max(1, width - 4 - strWidth(h.title) - strWidth(by));
-  const out = [compose(p, [["── ", "muted"], [h.title, "hunk"], [" ", null], ["─".repeat(ruleW), "muted"], [by, "muted"]], width)];
+  const out = [
+    compose(
+      p,
+      [
+        ["── ", "muted"],
+        [h.title, "hunk"],
+        [" ", null],
+        ["─".repeat(ruleW), "muted"],
+        [by, "muted"],
+      ],
+      width,
+    ),
+  ];
   const numW = numWidth(h);
   const leftW = Math.floor((width - 1) / 2);
   const rightW = width - 1 - leftW;
@@ -330,25 +424,47 @@ function hunkLines(p: Painter, h: Hunk, o: LayoutOptions): string[] {
   return out;
 }
 
-export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL" };
+export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL", S: "attn" };
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */
 export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[] {
   const d = v.diff;
   const attn = d.attention.length ? `! ${d.attention.length}  ` : "";
-  const count = plural(v.hunks.length, "change");
+  const count = d.unchanged ? "no change" : plural(v.hunks.length, "change");
   const right = `${attn}${count} `;
-  const leftParts: Part[] = [[` ${v.letter} `, LETTER_ROLE[v.letter], "head"], [d.key, "headKey"], ["  ", "head"]];
+  const leftParts: Part[] = [
+    [` ${v.letter} `, LETTER_ROLE[v.letter], "head"],
+    [d.key, "headKey"],
+    ["  ", "head"],
+  ];
   const leftW = strWidth(` ${v.letter} ${d.key}  `);
   const summaryW = Math.max(0, o.width - leftW - strWidth(right) - 1);
   const head = compose(
     p,
-    [...leftParts, [fit(sanitize(d.summary, true), summaryW), "head"], [" ", "head"], [attn, "attn", "head"], [`${count} `, "headMuted"]],
+    [
+      ...leftParts,
+      [fit(sanitize(d.summary, true), summaryW), "head"],
+      [" ", "head"],
+      [attn, "attn", "head"],
+      [`${count} `, "headMuted"],
+    ],
     o.width,
     "head",
   );
-  const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).map((s) => sanitize(s!, true));
-  const out = [head, compose(p, [[`   ${facts.join(" · ")} · `, "muted"], [d.url, "muted"]], o.width)];
+  const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"]
+    .filter(Boolean)
+    .map((s) => sanitize(s!, true));
+  const out = [
+    head,
+    compose(
+      p,
+      [
+        [`   ${facts.join(" · ")} · `, "muted"],
+        [d.url, "muted"],
+      ],
+      o.width,
+    ),
+  ];
   out.push(...placeNotes(p, v.notes, o));
   for (const h of v.hunks) out.push(...hunkLines(p, h, o));
   return out;
@@ -359,17 +475,41 @@ export function columnHeader(p: Painter, r: Report, o: LayoutOptions): string {
   const tz = r.window.timezone;
   const before = `BEFORE · ${formatDateTime(r.window.since, tz)}`;
   const after = `AFTER · ${formatDateTime(r.window.until, tz)}`;
-  if (!o.split) return compose(p, [["- ", "before"], [before, "before"], ["    ", null], ["+ ", "after"], [after, "after"]], o.width);
+  if (!o.split)
+    return compose(
+      p,
+      [
+        ["- ", "before"],
+        [before, "before"],
+        ["    ", null],
+        ["+ ", "after"],
+        [after, "after"],
+      ],
+      o.width,
+    );
   const leftW = Math.floor((o.width - 1) / 2);
-  return compose(p, [[fit(`  ${before}`, leftW + 1), "before"], [`  ${after}`, "after"]], o.width);
+  return compose(
+    p,
+    [
+      [fit(`  ${before}`, leftW + 1), "before"],
+      [`  ${after}`, "after"],
+    ],
+    o.width,
+  );
 }
 
 export function scopeRule(p: Painter, r: Report, scopeId: string, width: number): string {
   const s = r.summary.byScope.find((x) => x.scopeId === scopeId);
   if (!s) return "";
-  const extra = [s.newIssues ? `${s.newIssues} new` : null, s.movedToDone ? `${s.movedToDone} done` : null, s.joinedScope ? `${s.joinedScope} joined` : null, s.leftScope ? `${s.leftScope} left` : null];
-  const label = `━━ ${[sanitize(s.title, true), plural(s.issues, "issue"), ...extra].filter(Boolean).join(" · ")} `;
-  return compose(p, [[label, "scope"], ["━".repeat(Math.max(0, width - strWidth(label))), "scope"]], width);
+  const label = `━━ ${[sanitize(s.title, true), plural(s.issues, "issue"), ...scopeExtras(s)].join(" · ")} `;
+  return compose(
+    p,
+    [
+      [label, "scope"],
+      ["━".repeat(Math.max(0, width - strWidth(label))), "scope"],
+    ],
+    width,
+  );
 }
 
 export interface VisualOptions extends ViewOptions, LayoutOptions {
@@ -377,7 +517,8 @@ export interface VisualOptions extends ViewOptions, LayoutOptions {
 }
 
 /** The whole report as a visual diff, for printing (the interactive viewer is in ../tui.ts). */
-export function renderVisual(r: Report, p: Painter, o: VisualOptions): string {
+export function renderVisual(report: Report, p: Painter, o: VisualOptions): string {
+  const r = trimStalled(report);
   if (r.mode === "log") return renderText(r, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
   const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;

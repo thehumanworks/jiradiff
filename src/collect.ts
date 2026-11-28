@@ -14,6 +14,8 @@ export interface CollectOptions {
   /** Time zone of the API user's Jira profile. JQL dates are read in this zone. */
   jiraTimeZone: string;
   maxIssues: number;
+  /** Also read in-progress issues with no update for this many days before `until` (the stalled rule). 0 or absent: skip. */
+  stalledDays?: number;
 }
 
 export interface Collected {
@@ -25,6 +27,25 @@ interface Candidate {
   raw: RawIssue;
   inScope: Set<string>;
   left: Set<string>;
+  stalled: Set<string>;
+}
+
+/** The scope's JQL as the board shows it: a kanban board's sub-filter applies, a scrum board shows its open sprints. */
+export function boardJql(scope: Scope): string {
+  if (scope.subQuery) return andJql(scope.jql, `(${scope.subQuery})`);
+  if (scope.boardType === "scrum") return andJql(scope.jql, "sprint in openSprints()");
+  return scope.jql;
+}
+
+/**
+ * The read for the stalled rule: issues in the scope, in an In Progress status, whose `updated`
+ * is at least `days` days before `until`. Jira moves `updated` on every change, comment and
+ * edit, so this finds the candidates; the changelog and comments then decide exactly. One
+ * minute of margin, since JQL dates have minute precision. Oldest first, so a cap keeps the longest stalled.
+ */
+export function stalledJql(scope: Scope, until: number, days: number, jiraTimeZone: string): string {
+  const cutoff = until - days * 86_400_000 + 60_000;
+  return `${andJql(boardJql(scope), 'statusCategory = "In Progress"', `updated <= ${quoteJql(formatJqlDate(cutoff, jiraTimeZone))}`)} ORDER BY updated ASC`;
 }
 
 export async function collect(client: JiraClient, scopes: Scope[], opts: CollectOptions): Promise<Collected> {
@@ -32,19 +53,22 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
   // "updated" holds the last change, so every issue changed after `since` matches. One minute of margin.
   const updatedClause = `updated >= ${quoteJql(formatJqlDate(opts.since - 60_000, opts.jiraTimeZone))}`;
   const byId = new Map<string, Candidate>();
-  const add = (raw: RawIssue, scopeId: string, left: boolean): void => {
+  const add = (raw: RawIssue, scopeId: string, left: boolean): Candidate => {
     let c = byId.get(raw.id);
     if (!c) {
-      c = { raw, inScope: new Set(), left: new Set() };
+      c = { raw, inScope: new Set(), left: new Set(), stalled: new Set() };
       byId.set(raw.id, c);
     }
     (left ? c.left : c.inScope).add(scopeId);
+    return c;
   };
 
   for (const scope of scopes) {
     const res = await client.search(andJql(scope.jql, updatedClause), SEARCH_FIELDS, opts.maxIssues);
     if (res.truncated) {
-      warnings.push(`${scope.label}: more than ${opts.maxIssues} issues changed; only the first ${opts.maxIssues} are included. Use --max-issues to raise the limit.`);
+      warnings.push(
+        `${scope.label}: more than ${opts.maxIssues} issues changed; only the first ${opts.maxIssues} are included. Use --max-issues to raise the limit.`,
+      );
     }
     for (const raw of res.issues) add(raw, scope.id, false);
 
@@ -66,6 +90,25 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
         for (const raw of out.issues) add(raw, scope.id, true);
       } catch (err) {
         warnings.push(`${scope.label}: could not look for issues that left the board (${(err as Error).message}).`);
+      }
+    }
+
+    // Stalled work did not change, so the search above misses it: one more read per scope.
+    if (opts.stalledDays) {
+      try {
+        const st = await client.search(
+          stalledJql(scope, opts.until, opts.stalledDays, opts.jiraTimeZone),
+          SEARCH_FIELDS,
+          opts.maxIssues,
+        );
+        if (st.truncated) {
+          warnings.push(
+            `${scope.label}: more than ${opts.maxIssues} in-progress issues had no update for ${opts.stalledDays} days; only the ${opts.maxIssues} with the oldest update were checked for stalled work. Use --max-issues to raise the limit.`,
+          );
+        }
+        for (const raw of st.issues) add(raw, scope.id, false).stalled.add(scope.id);
+      } catch (err) {
+        warnings.push(`${scope.label}: could not look for stalled work (${(err as Error).message}).`);
       }
     }
   }
@@ -98,6 +141,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
       stateNow: stateFromFields(c.raw.id, c.raw.key, f),
       inScopeIds: [...c.inScope],
       leftScopeCandidateIds: [...c.left].filter((id) => !c.inScope.has(id)),
+      ...(c.stalled.size ? { stalledScopeIds: [...c.stalled] } : {}),
     });
   });
 
@@ -131,20 +175,23 @@ export interface BoardExtrasOptions {
   untilIsNow: boolean;
 }
 
-export async function collectBoardExtras(client: JiraClient, scopes: Scope[], opts: BoardExtrasOptions): Promise<BoardExtras> {
+export async function collectBoardExtras(
+  client: JiraClient,
+  scopes: Scope[],
+  opts: BoardExtrasOptions,
+): Promise<BoardExtras> {
   const extras: BoardExtras = { counts: new Map(), cards: new Map(), warnings: [] };
   for (const scope of scopes) {
     // A kanban board hides old done cards with its sub-filter, and a scrum board shows only the
     // open sprints. Counts and unchanged cards follow the board.
-    const jql = scope.subQuery
-      ? andJql(scope.jql, `(${scope.subQuery})`)
-      : scope.boardType === "scrum"
-        ? andJql(scope.jql, "sprint in openSprints()")
-        : scope.jql;
+    const jql = boardJql(scope);
     if (opts.allCards) {
       try {
         const res = await client.search(jql, ["summary", "status", "assignee"], opts.maxIssues);
-        if (res.truncated) extras.warnings.push(`${scope.label}: the board has more than ${opts.maxIssues} cards; only the first ${opts.maxIssues} are shown. Use --max-issues to raise the limit.`);
+        if (res.truncated)
+          extras.warnings.push(
+            `${scope.label}: the board has more than ${opts.maxIssues} cards; only the first ${opts.maxIssues} are shown. Use --max-issues to raise the limit.`,
+          );
         extras.cards.set(
           scope.id,
           res.issues.map((raw) => {

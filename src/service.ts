@@ -16,10 +16,20 @@ import {
   selectableFields,
   unknownFieldTokens,
   type FieldGroup,
+  type FieldSelector,
 } from "./fields.ts";
 import { didYouMean, suggest } from "./suggest.ts";
 import { JiraClient } from "./jira.ts";
-import { boardsListing, filtersListing, projectsListing, rulesListing, statusesListing, usersListing, versionsListing, type Listing } from "./discover.ts";
+import {
+  boardsListing,
+  filtersListing,
+  projectsListing,
+  rulesListing,
+  statusesListing,
+  usersListing,
+  versionsListing,
+  type Listing,
+} from "./discover.ts";
 import { buildReport, type Mode, type Report } from "./report.ts";
 import { resolveScopes, scopeTitle } from "./scope.ts";
 import { assertTimeZone, formatDateTime, parseTime } from "./time.ts";
@@ -46,6 +56,7 @@ export interface DiffArgs {
   log?: boolean;
   display?: string;
   "max-issues"?: string;
+  "stalled-days"?: string;
   "all-cards"?: boolean;
   details?: boolean;
   all?: boolean;
@@ -61,7 +72,17 @@ export function envClient(args: { verbose?: boolean }, log: (s: string) => void)
 
 export type Display = "auto" | "split" | "unified" | "compact" | "board";
 
-export const LOOKUP_COMMANDS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
+export const LOOKUP_COMMANDS = [
+  "boards",
+  "filters",
+  "projects",
+  "versions",
+  "statuses",
+  "users",
+  "fields",
+  "views",
+  "rules",
+];
 
 export { UsageError };
 
@@ -75,16 +96,25 @@ export function parseDisplay(v: string | undefined): Display {
   throw new UsageError(`Unknown --display "${v}". Use split, unified, compact, board or auto.`);
 }
 
-export function positiveInt(v: string | undefined, name: string, dflt: number): number {
+const optString = (v: unknown): string | undefined => (v === undefined || v === null ? undefined : String(v));
+
+export function positiveInt(v: string | undefined, name: string, dflt: number, min = 0): number {
   if (v === undefined) return dflt;
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 0) throw new UsageError(`${name} needs a whole number, got "${v}".`);
+  if (!Number.isInteger(n) || n < min)
+    throw new UsageError(`${name} needs a whole number${min ? ` of at least ${min}` : ""}, got "${v}".`);
   return n;
 }
 
 export interface Settings {
   view: ViewConfig;
-  scopeArgs: { boards: Array<string | number>; filters: Array<string | number>; projects: string[]; jqls: string[]; where?: string };
+  scopeArgs: {
+    boards: Array<string | number>;
+    filters: Array<string | number>;
+    projects: string[];
+    jqls: string[];
+    where?: string;
+  };
   include: string[] | null;
   exclude: string[];
   defaultExclude: string[];
@@ -95,6 +125,31 @@ export interface Settings {
   showReverted: boolean;
   mode: Mode;
   display: Display;
+  /** The stalled rule's days without activity; 0 turns it off. */
+  stalledDays: number;
+}
+
+export const DEFAULT_STALLED_DAYS = 5;
+
+/**
+ * The days the stalled rule checks, or 0 when it is not checked: turned off (0), not selected by
+ * the fields (the pseudo-field `stalled`), or a window that ends in the past, since Jira's
+ * `updated` tells the last activity now, not at --until (a warning says so).
+ */
+export function stalledDaysToCheck(
+  days: number,
+  selector: FieldSelector,
+  untilIsNow: boolean,
+  warnings: string[],
+): number {
+  if (!days || !selector(PSEUDO_FIELDS.stalled)) return 0;
+  if (!untilIsNow) {
+    warnings.push(
+      `Stalled work (no activity for ${days} days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`,
+    );
+    return 0;
+  }
+  return days;
 }
 
 export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: boolean): Settings {
@@ -104,7 +159,8 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
     projects: parseList(args.project),
     jqls: args.jql ?? [],
   };
-  const hasCliScope = cliScope.boards.length + cliScope.filters.length + cliScope.projects.length + cliScope.jqls.length > 0;
+  const hasCliScope =
+    cliScope.boards.length + cliScope.filters.length + cliScope.projects.length + cliScope.jqls.length > 0;
   const viewName = args.view ?? (hasCliScope ? undefined : config.defaultView);
   let view: ViewConfig = {};
   if (viewName) {
@@ -127,14 +183,22 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
         jqls: view.jql === undefined ? [] : Array.isArray(view.jql) ? view.jql : [view.jql],
         where: args.where ?? view.where,
       };
-  if (needScope && !scopeArgs.boards.length && !scopeArgs.filters.length && !scopeArgs.projects.length && !scopeArgs.jqls.length) {
-    throw new UsageError("Choose what to diff: --board, --filter, --project or --jql (or set defaultView in the config file). See jiradiff --help.");
+  if (
+    needScope &&
+    !scopeArgs.boards.length &&
+    !scopeArgs.filters.length &&
+    !scopeArgs.projects.length &&
+    !scopeArgs.jqls.length
+  ) {
+    throw new UsageError(
+      "Choose what to diff: --board, --filter, --project or --jql (or set defaultView in the config file). See jiradiff --help.",
+    );
   }
-  const include = args.fields ? parseList(args.fields) : view.fields ?? null;
+  const include = args.fields ? parseList(args.fields) : (view.fields ?? null);
   return {
     view,
     scopeArgs,
-    include: include && include.length ? include : null,
+    include: include?.length ? include : null,
     exclude: [...(config.exclude ?? []), ...(view.exclude ?? []), ...parseList(args.exclude)],
     defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
     sinceSpec: args.since ?? args.from ?? view.since,
@@ -142,9 +206,19 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
     tz: args.tz ?? config.timezone,
     ignoreBots: Boolean(args["ignore-bots"] ?? view.ignoreBots ?? config.ignoreBots ?? false),
     showReverted: Boolean(args["show-reverted"]),
-    mode: args.log ? "log" : view.mode ?? "net",
+    mode: args.log ? "log" : (view.mode ?? "net"),
     display: parseDisplay(args.display ?? view.display ?? config.display),
+    stalledDays: positiveInt(
+      args["stalled-days"] ?? optString(view.stalledDays ?? config.stalledDays),
+      "--stalled-days",
+      DEFAULT_STALLED_DAYS,
+    ),
   };
+}
+
+/** `--since last-visit`: only the web view knows the last visit (a browser cookie), so it resolves it first. */
+export function isLastVisit(spec: string | undefined): boolean {
+  return spec?.trim().toLowerCase() === "last-visit";
 }
 
 function timeArg(spec: string, base: number, tz: string): number {
@@ -181,8 +255,19 @@ export interface Loaded {
   settings: Settings;
 }
 
-export async function load(args: DiffArgs, config: FileConfig, log: (s: string) => void, makeClient: ClientFactory = envClient(args, log)): Promise<Loaded> {
+export async function load(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient: ClientFactory = envClient(args, log),
+): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
+  positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
+  if (isLastVisit(settings.sinceSpec)) {
+    throw new UsageError(
+      'since "last-visit" works only in the web view of jiradiff serve (the page at /), which remembers each browser\'s last visit. Give a time instead, e.g. 24h or monday.',
+    );
+  }
   const client = makeClient();
   const now = Date.now();
   const me = await client.myself();
@@ -200,14 +285,34 @@ export async function load(args: DiffArgs, config: FileConfig, log: (s: string) 
     log(`Window ${formatDateTime(since, tz)} → ${formatDateTime(until, tz)} (${tz}); Jira profile zone ${me.timeZone}`);
     for (const s of scopes) log(`Scope ${s.id}: ${s.jql}`);
   }
-  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000) });
+  const selector = makeSelector({
+    include: settings.include,
+    exclude: settings.exclude,
+    defaultExclude: settings.defaultExclude,
+  });
+  const untilIsNow = until >= now;
+  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings);
+  const collected = await collect(client, scopes, {
+    since,
+    until,
+    jiraTimeZone: me.timeZone || "UTC",
+    maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1),
+    stalledDays,
+  });
   warnings.push(...collected.warnings);
 
   const fieldsKnown = selectableFields(fieldList);
-  for (const [flag, tokens] of [["--fields", settings.include ?? []], ["--exclude", settings.exclude]] as const) {
+  for (const [flag, tokens] of [
+    ["--fields", settings.include ?? []],
+    ["--exclude", settings.exclude],
+  ] as const) {
     for (const u of unknownFieldTokens([...tokens], fieldsKnown)) {
-      const what = u.token.startsWith("@") ? `is not a field group (groups: ${GROUP_NAMES.map((g) => `@${g}`).join(" ")}).` : "matches no field.";
-      warnings.push(`${flag} "${u.token}" ${what}${didYouMean(u.suggestions)} Search with: jiradiff fields ${u.token.replace(/^@|\*/g, "")}`);
+      const what = u.token.startsWith("@")
+        ? `is not a field group (groups: ${GROUP_NAMES.map((g) => `@${g}`).join(" ")}).`
+        : "matches no field.";
+      warnings.push(
+        `${flag} "${u.token}" ${what}${didYouMean(u.suggestions)} Search with: jiradiff fields ${u.token.replace(/^@|\*/g, "")}`,
+      );
     }
   }
 
@@ -216,14 +321,15 @@ export async function load(args: DiffArgs, config: FileConfig, log: (s: string) 
     until,
     timezone: tz,
     catalog: new FieldCatalog(fieldList),
-    selector: makeSelector({ include: settings.include, exclude: settings.exclude, defaultExclude: settings.defaultExclude }),
+    selector,
     statuses: new Map<string, StatusInfo>(statusList.map((s) => [s.id, s])),
     priorityOrder: priorities.map((p) => p.id),
     scopes,
     ignoreBots: settings.ignoreBots,
     showReverted: settings.showReverted,
-    untilIsNow: until >= now,
+    untilIsNow,
     me: me.accountId,
+    stalledDays,
   };
   return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
 }
@@ -235,7 +341,12 @@ export interface LoadedReport {
   boardExtras: () => Promise<BoardExtras>;
 }
 
-export async function loadReport(args: DiffArgs, config: FileConfig, log: (s: string) => void, makeClient?: ClientFactory): Promise<LoadedReport> {
+export async function loadReport(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+): Promise<LoadedReport> {
   const l = await load(args, config, log, makeClient);
   const report = buildReport({
     site: l.client.baseUrl,
@@ -249,7 +360,7 @@ export async function loadReport(args: DiffArgs, config: FileConfig, log: (s: st
   const boardExtras = async (): Promise<BoardExtras> => {
     const extras = await collectBoardExtras(l.client, l.scopes, {
       allCards: Boolean(args["all-cards"]),
-      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000),
+      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1),
       untilIsNow: l.ctx.untilIsNow,
     });
     report.warnings.push(...extras.warnings);
@@ -258,9 +369,22 @@ export async function loadReport(args: DiffArgs, config: FileConfig, log: (s: st
   return { report, settings: l.settings, boardExtras };
 }
 
-export async function runChangedFields(args: DiffArgs, config: FileConfig, nameFilter: string | undefined, log: (s: string) => void, makeClient?: ClientFactory): Promise<Listing> {
+export async function runChangedFields(
+  args: DiffArgs,
+  config: FileConfig,
+  nameFilter: string | undefined,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+): Promise<Listing> {
   const l = await load(args, config, log, makeClient);
-  type Stat = { field: string; fieldId: string | null; group: FieldGroup; changes: number; issues: number; shown: boolean };
+  type Stat = {
+    field: string;
+    fieldId: string | null;
+    group: FieldGroup;
+    changes: number;
+    issues: number;
+    shown: boolean;
+  };
   const stats = new Map<string, Stat & { issueIds: Set<string> }>();
   for (const issue of l.issues) {
     for (const h of issue.histories) {
@@ -268,25 +392,60 @@ export async function runChangedFields(args: DiffArgs, config: FileConfig, nameF
       if (l.ctx.ignoreBots && h.author.isBot) continue;
       for (const item of h.items) {
         const ref = resolveField(item, l.ctx.catalog);
-        const s = stats.get(ref.key) ?? { field: ref.name, fieldId: ref.fieldId ?? null, group: ref.group, changes: 0, issues: 0, shown: l.ctx.selector(ref), issueIds: new Set<string>() };
+        const s = stats.get(ref.key) ?? {
+          field: ref.name,
+          fieldId: ref.fieldId ?? null,
+          group: ref.group,
+          changes: 0,
+          issues: 0,
+          shown: l.ctx.selector(ref),
+          issueIds: new Set<string>(),
+        };
         s.changes++;
         s.issueIds.add(issue.id);
         stats.set(ref.key, s);
       }
     }
   }
-  const comments = l.issues.flatMap((i) => i.comments.filter((c) => c.created > l.ctx.since && c.created <= l.ctx.until && !(l.ctx.ignoreBots && c.author.isBot)).map(() => i.id));
+  const comments = l.issues.flatMap((i) =>
+    i.comments
+      .filter((c) => c.created > l.ctx.since && c.created <= l.ctx.until && !(l.ctx.ignoreBots && c.author.isBot))
+      .map(() => i.id),
+  );
   const rows: Stat[] = [...stats.values()].map(({ issueIds, ...s }) => ({ ...s, issues: issueIds.size }));
-  if (comments.length) rows.push({ field: "Comment", fieldId: null, group: "content", changes: comments.length, issues: new Set(comments).size, shown: l.ctx.selector(PSEUDO_FIELDS.comment) });
+  if (comments.length)
+    rows.push({
+      field: "Comment",
+      fieldId: null,
+      group: "content",
+      changes: comments.length,
+      issues: new Set(comments).size,
+      shown: l.ctx.selector(PSEUDO_FIELDS.comment),
+    });
   const list = rows
-    .filter((r) => !nameFilter || r.field.toLowerCase().includes(nameFilter.toLowerCase()) || (r.fieldId ?? "").toLowerCase().includes(nameFilter.toLowerCase()))
+    .filter(
+      (r) =>
+        !nameFilter ||
+        r.field.toLowerCase().includes(nameFilter.toLowerCase()) ||
+        (r.fieldId ?? "").toLowerCase().includes(nameFilter.toLowerCase()),
+    )
     .sort((a, b) => b.changes - a.changes);
   return {
     title: `Fields changed ${formatDateTime(l.ctx.since, l.tz)} → ${formatDateTime(l.ctx.until, l.tz)} (${l.tz}) in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}`,
     columns: ["Field", "Id", "Group", "Changes", "Issues", "Shown"],
-    rows: list.map((r) => [r.field, r.fieldId ?? "", `@${r.group}`, String(r.changes), String(r.issues), r.shown ? "yes" : "no"]),
+    rows: list.map((r) => [
+      r.field,
+      r.fieldId ?? "",
+      `@${r.group}`,
+      String(r.changes),
+      String(r.issues),
+      r.shown ? "yes" : "no",
+    ]),
     widths: [44],
-    data: { window: { since: new Date(l.ctx.since).toISOString(), until: new Date(l.ctx.until).toISOString() }, fields: list },
+    data: {
+      window: { since: new Date(l.ctx.since).toISOString(), until: new Date(l.ctx.until).toISOString() },
+      fields: list,
+    },
     empty: "No fields changed in this window.",
     hint: 'Pick fields with --fields, hide them with --exclude. Names, ids and groups work, e.g. --exclude "Date-In*".\nAll Jira fields: jiradiff fields (without a board, filter, project or view).',
   };
@@ -297,7 +456,13 @@ export function hasScopeArgs(args: DiffArgs): boolean {
 }
 
 /** Lookup commands. Returns null when `command` is not one of them. */
-export async function runLookup(command: string, args: DiffArgs, rest: string[], log: (s: string) => void, client: ClientFactory = envClient(args, log)): Promise<Listing | null> {
+export async function runLookup(
+  command: string,
+  args: DiffArgs,
+  rest: string[],
+  log: (s: string) => void,
+  client: ClientFactory = envClient(args, log),
+): Promise<Listing | null> {
   const name = rest.join(" ").trim() || undefined;
   const projects = parseList(args.project);
   switch (command) {
@@ -309,7 +474,10 @@ export async function runLookup(command: string, args: DiffArgs, rest: string[],
     case "projects":
       return projectsListing(client(), { name });
     case "versions":
-      if (!projects.length) throw new UsageError("versions needs a project: jiradiff versions -p <key>. Run jiradiff projects to find keys.");
+      if (!projects.length)
+        throw new UsageError(
+          "versions needs a project: jiradiff versions -p <key>. Run jiradiff projects to find keys.",
+        );
       return versionsListing(client(), { projects, name, all: Boolean(args.all) });
     case "statuses":
       return statusesListing(client(), { projects, name });

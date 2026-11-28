@@ -1,9 +1,9 @@
 // Terminal output, optionally coloured.
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
-import type { Report } from "../report.ts";
+import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, plural, scopeTags, textLines, truncate, when } from "./common.ts";
+import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -39,8 +39,28 @@ export function summaryLine(r: Report): string {
   if (s.joinedScope) parts.push(`${s.joinedScope} joined`);
   if (s.leftScope) parts.push(`${s.leftScope} left`);
   if (s.comments) parts.push(plural(s.comments, "comment"));
+  if (s.stalled) parts.push(`${s.stalled} stalled`);
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
+}
+
+/** "and 12 more stalled" lines for the stalled issues a display copy left out (see trimStalled). */
+export function stalledMoreLines(r: Report): string[] {
+  return Object.entries(r.stalledHidden ?? {}).map(([id, n]) => {
+    const title = r.scopes.length > 1 ? ` in ${r.scopes.find((s) => s.id === id)?.title ?? id}` : "";
+    return `and ${n} more stalled${title} (the ${STALLED_SHOWN} longest are listed; JSON has all)`;
+  });
+}
+
+/** Scope header counts: new, done, joined, left, stalled. */
+export function scopeExtras(s: ScopeSummary): string[] {
+  return [
+    s.newIssues ? `${s.newIssues} new` : "",
+    s.movedToDone ? `${s.movedToDone} done` : "",
+    s.joinedScope ? `${s.joinedScope} joined` : "",
+    s.leftScope ? `${s.leftScope} left` : "",
+    s.stalled ? `${s.stalled} stalled` : "",
+  ].filter(Boolean);
 }
 
 function header(r: Report, p: ReturnType<typeof palette>): string[] {
@@ -50,7 +70,10 @@ function header(r: Report, p: ReturnType<typeof palette>): string[] {
     `${p.dim("Scope")}      ${r.scopes.map((s) => s.title).join(", ")}`,
   ];
   if (r.fields.include || r.fields.exclude.length) {
-    const f = [r.fields.include ? `only ${r.fields.include.join(", ")}` : null, r.fields.exclude.length ? `not ${r.fields.exclude.join(", ")}` : null]
+    const f = [
+      r.fields.include ? `only ${r.fields.include.join(", ")}` : null,
+      r.fields.exclude.length ? `not ${r.fields.exclude.join(", ")}` : null,
+    ]
       .filter(Boolean)
       .join("; ");
     lines.push(`${p.dim("Fields")}     ${f}`);
@@ -59,11 +82,20 @@ function header(r: Report, p: ReturnType<typeof palette>): string[] {
   return lines;
 }
 
-function fieldLine(c: FieldChange, r: Report, opts: TextOptions, p: ReturnType<typeof palette>, nameWidth: number): string[] {
+function fieldLine(
+  c: FieldChange,
+  r: Report,
+  opts: TextOptions,
+  p: ReturnType<typeof palette>,
+  nameWidth: number,
+): string[] {
   const name = truncate(c.field, nameWidth).padEnd(nameWidth);
   let desc = describeChange(c, 50);
   if (c.kind === "set") {
-    desc = [...(c.added ?? []).map((v) => p.green(`+ ${truncate(v, 60)}`)), ...(c.removed ?? []).map((v) => p.red(`− ${truncate(v, 60)}`))].join(", ");
+    desc = [
+      ...(c.added ?? []).map((v) => p.green(`+ ${truncate(v, 60)}`)),
+      ...(c.removed ?? []).map((v) => p.red(`− ${truncate(v, 60)}`)),
+    ].join(", ");
   }
   const col = describeColumn(c);
   const who = `${c.authors.slice(0, 2).join(", ")}${c.authors.length > 2 ? ` +${c.authors.length - 2}` : ""}`;
@@ -75,7 +107,13 @@ function fieldLine(c: FieldChange, r: Report, opts: TextOptions, p: ReturnType<t
   return out;
 }
 
-function issueBlock(d: IssueDiff, r: Report, opts: TextOptions, p: ReturnType<typeof palette>, nameWidth: number): string[] {
+function issueBlock(
+  d: IssueDiff,
+  r: Report,
+  opts: TextOptions,
+  p: ReturnType<typeof palette>,
+  nameWidth: number,
+): string[] {
   const st = scopeTags(d, r);
   const tags = [
     d.isNew ? p.green("[NEW]") : null,
@@ -84,17 +122,24 @@ function issueBlock(d: IssueDiff, r: Report, opts: TextOptions, p: ReturnType<ty
     d.attention.length ? p.red("[!]") : null,
   ].filter(Boolean);
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"].filter(Boolean).join(" · ");
-  const lines = [`  ${p.bold(d.key)}  ${truncate(d.summary, opts.width - d.key.length - 20)}${tags.length ? `  ${tags.join(" ")}` : ""}`];
+  const lines = [
+    `  ${p.bold(d.key)}  ${truncate(d.summary, opts.width - d.key.length - 20)}${tags.length ? `  ${tags.join(" ")}` : ""}`,
+  ];
   lines.push(`    ${p.dim(`${facts} · ${d.url}`)}`);
+  const stalled = d.attention.find((a) => a.code === "stalled");
+  if (stalled) lines.push(`    ${p.cyan("Stalled".padEnd(nameWidth))} ${stalled.message}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
     const label = (c.edited ? "Comment edited" : "Comment").padEnd(nameWidth);
-    lines.push(`    ${p.cyan(label)} ${c.author}: “${truncate(c.body, opts.width - 40)}”  ${p.dim(when(c.edited ? c.updated : c.created, r))}`);
+    lines.push(
+      `    ${p.cyan(label)} ${c.author}: “${truncate(c.body, opts.width - 40)}”  ${p.dim(when(c.edited ? c.updated : c.created, r))}`,
+    );
   }
   return lines;
 }
 
-export function renderText(r: Report, opts: TextOptions): string {
+export function renderText(report: Report, opts: TextOptions): string {
+  const r = trimStalled(report);
   const p = palette(opts.color);
   const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];
 
@@ -104,8 +149,11 @@ export function renderText(r: Report, opts: TextOptions): string {
     out.push("", p.red(p.bold(`NEEDS ATTENTION (${r.attention.length})`)));
     const keyWidth = Math.max(...r.attention.map((a) => a.issueKey.length));
     for (const a of r.attention) {
-      out.push(`  ${p.bold(a.issueKey.padEnd(keyWidth))}  ${a.message}  ${p.dim(`${truncate(a.summary, 50)} · ${a.assignee ?? "Unassigned"}`)}`);
+      out.push(
+        `  ${p.bold(a.issueKey.padEnd(keyWidth))}  ${a.message}  ${p.dim(`${truncate(a.summary, 50)} · ${a.assignee ?? "Unassigned"}`)}`,
+      );
     }
+    for (const l of stalledMoreLines(r)) out.push(`  ${p.dim(l)}`);
   }
 
   if (opts.brief) return out.join("\n");
@@ -124,8 +172,10 @@ export function renderText(r: Report, opts: TextOptions): string {
           ? p.green("created")
           : e.type === "comment"
             ? `${p.cyan(e.field ?? "Comment")}  “${truncate(e.text ?? "", 70)}”`
-            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)} → ${truncate(e.to ?? "—", 40)}`;
-      out.push(`  ${p.dim(formatClock(e.at, r.window.timezone))}  ${p.bold(e.issueKey.padEnd(10))} ${truncate(e.author || "", 18).padEnd(18)} ${what}`);
+            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)}${timeSuffix(e.seconds)} → ${truncate(e.to ?? "—", 40)}`;
+      out.push(
+        `  ${p.dim(formatClock(e.at, r.window.timezone))}  ${p.bold(e.issueKey.padEnd(10))} ${truncate(e.author || "", 18).padEnd(18)} ${what}`,
+      );
     }
     if (!(r.events ?? []).length) out.push(p.dim("No changes in this window."));
     return out.join("\n");
@@ -134,14 +184,7 @@ export function renderText(r: Report, opts: TextOptions): string {
   const nameWidth = Math.min(28, Math.max(14, ...r.issues.flatMap((d) => d.changes.map((c) => c.field.length))));
   for (const s of r.summary.byScope) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.scopeId);
-    const extra = [
-      s.newIssues ? `${s.newIssues} new` : null,
-      s.movedToDone ? `${s.movedToDone} done` : null,
-      s.joinedScope ? `${s.joinedScope} joined` : null,
-      s.leftScope ? `${s.leftScope} left` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    const extra = scopeExtras(s).join(" · ");
     out.push("", p.bold(`━━ ${s.title} · ${plural(s.issues, "issue")}${extra ? ` · ${extra}` : ""}`));
     if (!own.length) out.push(p.dim("  No changes in this window."));
     for (const d of own) out.push(...issueBlock(d, r, opts, p, nameWidth), "");

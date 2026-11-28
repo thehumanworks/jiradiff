@@ -1,0 +1,9 @@
+#!/bin/sh
+# Format check (staged files), lint, typecheck and unit tests: `bun run check`.
+set -eu
+hooks=$(dirname "$0")
+if [ ! -d "$(git rev-parse --show-toplevel)/node_modules" ]; then
+  echo "pre-commit: node_modules missing; run 'bun install' in the dev shell (or commit with --no-verify)" >&2
+  exit 1
+fi
+exec "$hooks/run" bun run check

@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { atom, evaluate, parseJql, projectRefs, stateAt, stateFromFields, tryParseJql, type JqlState } from "../src/jql.ts";
+import {
+  atom,
+  evaluate,
+  parseJql,
+  projectRefs,
+  stateAt,
+  stateFromFields,
+  tryParseJql,
+  type JqlState,
+} from "../src/jql.ts";
 import { STATUSES, T0, hist, item, statusItem } from "./helpers.ts";
 
 const ctx = { statuses: new Map(STATUSES.map((s) => [s.id, s])), me: "acc-me" };
@@ -62,20 +71,34 @@ describe("JQL evaluation", () => {
   });
 
   test("projectRefs reads project = and project in", () => {
-    expect(projectRefs(tryParseJql('project in (SQUAD, "Lead Manager") AND fixVersion = X OR project = 13030'))).toEqual(["SQUAD", "Lead Manager", "13030"]);
+    expect(
+      projectRefs(tryParseJql('project in (SQUAD, "Lead Manager") AND fixVersion = X OR project = 13030')),
+    ).toEqual(["SQUAD", "Lead Manager", "13030"]);
     expect(projectRefs(tryParseJql("fixVersion = X"))).toEqual([]);
   });
 });
 
 describe("state at a time", () => {
   test("undoes later changes: versions, labels, status, assignee, parent", () => {
-    const now = state({ fixVersions: [{ id: "13202", name: "IN_CRM" }], labels: ["api"], status: { id: "4", name: "Done" }, assignee: null, parent: { id: "9", key: "SQUAD-9" } });
+    const now = state({
+      fixVersions: [{ id: "13202", name: "IN_CRM" }],
+      labels: ["api"],
+      status: { id: "4", name: "Done" },
+      assignee: null,
+      parent: { id: "9", key: "SQUAD-9" },
+    });
     const histories = [
-      hist(T0 + 1000, [{ field: "Fix Version", fieldId: "fixVersions", from: "13672", fromText: "AIOUT", to: null, toText: null }]),
-      hist(T0 + 2000, [{ field: "Fix Version", fieldId: "fixVersions", from: null, fromText: null, to: "13202", toText: "IN_CRM" }]),
+      hist(T0 + 1000, [
+        { field: "Fix Version", fieldId: "fixVersions", from: "13672", fromText: "AIOUT", to: null, toText: null },
+      ]),
+      hist(T0 + 2000, [
+        { field: "Fix Version", fieldId: "fixVersions", from: null, fromText: null, to: "13202", toText: "IN_CRM" },
+      ]),
       hist(T0 + 3000, [item("labels", "api quick_win", "api"), statusItem("2", "4")]),
       hist(T0 + 4000, [item("assignee", "acc-me", null, { fromText: "Me Myself" })]),
-      hist(T0 + 5000, [{ field: "IssueParentAssociation", from: "8", fromText: "SQUAD-8", to: "9", toText: "SQUAD-9" }]),
+      hist(T0 + 5000, [
+        { field: "IssueParentAssociation", from: "8", fromText: "SQUAD-8", to: "9", toText: "SQUAD-9" },
+      ]),
     ];
     const before = stateAt(now, histories, T0);
     expect(before.fixVersions).toEqual([atom("13672", "AIOUT")]);

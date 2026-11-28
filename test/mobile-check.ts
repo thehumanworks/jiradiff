@@ -8,13 +8,14 @@
 //   bun run test:mobile -- report.html       # any report made with --format html
 //   bun run test:mobile -- --shots out/      # also save screenshots
 //   bun run test:mobile -- "http://127.0.0.1:8787/?board=42&token=..."   # a page from jiradiff serve
+//   ... --cookie "jiradiff_seen=<key>:<from>:<to>"   # with a cookie, e.g. a remembered visit
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHtml } from "../src/render/html.ts";
 import { H, T0, hist, human, issue, item } from "./helpers.ts";
-import { sampleReport } from "./sample.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 type Page = any;
 
@@ -30,20 +31,34 @@ const WIDTHS = [
 ];
 
 function sampleHtml(): string {
-  const r = sampleReport([
-    issue({
-      id: "105",
-      key: "ABC-105",
-      summary: "Rate-limit the public search API so that one client cannot starve the others during peak hours",
-      url: "https://example.atlassian.net/browse/ABC-105",
-      status: { id: "3", name: "Review", category: "indeterminate" },
-      priority: { id: "2", name: "High" },
-      histories: [
-        hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
-        hist(T0 + 11 * H, [item("labels", "api", "api a-very-long-label-without-any-spaces-that-could-push-the-layout-sideways-on-a-phone")], human("Bob Ray")),
-      ],
-    }),
-  ]);
+  const r = sampleReport(
+    [
+      issue({
+        id: "105",
+        key: "ABC-105",
+        summary: "Rate-limit the public search API so that one client cannot starve the others during peak hours",
+        url: "https://example.atlassian.net/browse/ABC-105",
+        status: { id: "3", name: "Review", category: "indeterminate" },
+        priority: { id: "2", name: "High" },
+        histories: [
+          hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
+          hist(
+            T0 + 11 * H,
+            [
+              item(
+                "labels",
+                "api",
+                "api a-very-long-label-without-any-spaces-that-could-push-the-layout-sideways-on-a-phone",
+              ),
+            ],
+            human("Bob Ray"),
+          ),
+        ],
+      }),
+      stalledIssue(),
+    ],
+    { stalledDays: 5 },
+  );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";
   const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
@@ -63,14 +78,20 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && !el.closest(".vh") && !el.classList.contains("vh");
     };
-    const name = (el: Element): string => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.className && typeof el.className === "string" ? `.${el.className.trim().split(/\s+/).join(".")}` : ""} "${(el.textContent ?? "").trim().slice(0, 30)}"`;
+    const name = (el: Element): string =>
+      `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}${el.className && typeof el.className === "string" ? `.${el.className.trim().split(/\s+/).join(".")}` : ""} "${(el.textContent ?? "").trim().slice(0, 30)}"`;
     for (const el of Array.from(document.querySelectorAll("body *"))) {
       if (!visible(el)) continue;
       const r = el.getBoundingClientRect();
-      if (r.right > vw + 0.5 || r.left < -0.5) out.push(`${name(el)} sticks out: ${Math.round(r.left)}..${Math.round(r.right)} of ${vw}`);
+      if (r.right > vw + 0.5 || r.left < -0.5)
+        out.push(`${name(el)} sticks out: ${Math.round(r.left)}..${Math.round(r.right)} of ${vw}`);
     }
     // Parts of one card, issue header, hunk header, column header or tab bar must not overlap.
-    for (const parent of Array.from(document.querySelectorAll(".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a, .ctl, .ctl .actions"))) {
+    for (const parent of Array.from(
+      document.querySelectorAll(
+        ".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a, .ctl, .ctl .actions",
+      ),
+    )) {
       if (!visible(parent)) continue;
       const kids = Array.from(parent.children).filter(visible);
       for (let i = 0; i < kids.length; i++) {
@@ -84,10 +105,15 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
       }
     }
     if (checkTargets) {
-      for (const el of Array.from(document.querySelectorAll("nav.tabs label, .card, .attn-list a, details.index summary, .index a, details.controls > summary, .ctl input:not([type=checkbox]), .ctl select, .ctl button, .ctl label.check, .ctl .actions a"))) {
+      for (const el of Array.from(
+        document.querySelectorAll(
+          "nav.tabs label, .card, .attn-list a, details.index summary, .index a, details.controls > summary, .ctl input:not([type=checkbox]), .ctl select, .ctl button, .ctl label.check, .ctl .actions a, .win a.prev",
+        ),
+      )) {
         if (!visible(el)) continue;
         const r = el.getBoundingClientRect();
-        if (r.height < 44 || r.width < 44) out.push(`tap target ${name(el)} is ${Math.round(r.width)}×${Math.round(r.height)}px (needs 44×44)`);
+        if (r.height < 44 || r.width < 44)
+          out.push(`tap target ${name(el)} is ${Math.round(r.width)}×${Math.round(r.height)}px (needs 44×44)`);
       }
     }
     return out;
@@ -123,6 +149,8 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const shotsAt = args.indexOf("--shots");
   const shots = shotsAt >= 0 ? resolve(args.splice(shotsAt, 2)[1] ?? "shots") : null;
+  const cookieAt = args.indexOf("--cookie");
+  const cookie = cookieAt >= 0 ? args.splice(cookieAt, 2)[1] : undefined;
   const isUrl = /^https?:\/\//i.test(args[0] ?? "");
   let file = args[0] ? (isUrl ? args[0]! : resolve(args[0])) : "";
   if (!file) {
@@ -141,6 +169,16 @@ async function main(): Promise<void> {
     return;
   }
   const browser = await playwright.chromium.launch();
+  if (cookie && isUrl) {
+    // Every page of the check gets the cookie, e.g. a remembered visit so the page has its "Previous" link.
+    const [name, ...value] = cookie.split("=");
+    const plain = browser.newContext.bind(browser);
+    browser.newContext = async (o: unknown) => {
+      const c = await plain(o);
+      await c.addCookies([{ name, value: value.join("="), url: file }]);
+      return c;
+    };
+  }
   const failures: string[] = [];
   const fail = (where: string, what: string): void => {
     failures.push(`${where}: ${what}`);
@@ -150,7 +188,13 @@ async function main(): Promise<void> {
     for (const v of WIDTHS) {
       for (const scheme of ["light", "dark"] as const) {
         const where = `${v.name} ${scheme}`;
-        const ctx = await browser.newContext({ viewport: { width: v.width, height: v.height }, isMobile: v.mobile, hasTouch: v.mobile, deviceScaleFactor: v.mobile ? 2 : 1, colorScheme: scheme });
+        const ctx = await browser.newContext({
+          viewport: { width: v.width, height: v.height },
+          isMobile: v.mobile,
+          hasTouch: v.mobile,
+          deviceScaleFactor: v.mobile ? 2 : 1,
+          colorScheme: scheme,
+        });
         const page = await ctx.newPage();
         const errors: string[] = [];
         page.on("pageerror", (e: Error) => errors.push(e.message));
@@ -163,7 +207,8 @@ async function main(): Promise<void> {
         if (!(await page.$("nav.tabs"))) {
           // A page without a report (the server's start or error page): layout and the form only.
           for (const p of await layoutProblems(page, v.mobile)) fail(`${where} page`, p);
-          if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-page.png`), fullPage: true });
+          if (shots && scheme === "light")
+            await page.screenshot({ path: join(shots, `${v.name}-page.png`), fullPage: true });
           if (await page.$("details.controls")) {
             const before = await page.evaluate(() => document.querySelector("details.controls")!.hasAttribute("open"));
             await tap("details.controls > summary");
@@ -175,19 +220,27 @@ async function main(): Promise<void> {
           continue;
         }
         for (const p of await layoutProblems(page, v.mobile)) fail(`${where} changes`, p);
-        if (!(await isShown(page, "#changes")) || (await isShown(page, "#board"))) fail(where, "the Changes tab is not the one shown at start");
+        if (!(await isShown(page, "#changes")) || (await isShown(page, "#board")))
+          fail(where, "the Changes tab is not the one shown at start");
         if (v.width < 720 && (await page.$(".rows"))) {
-          const tracks = await page.evaluate(() => getComputedStyle(document.querySelector(".rows")!).gridTemplateColumns.split(" ").length);
+          const tracks = await page.evaluate(
+            () => getComputedStyle(document.querySelector(".rows")!).gridTemplateColumns.split(" ").length,
+          );
           if (tracks !== 1) fail(where, `before/after should stack below 720px, found ${tracks} columns`);
         }
-        const indexOpen = await page.evaluate(() => document.querySelector("details.index")?.hasAttribute("open") ?? false);
+        const indexOpen = await page.evaluate(
+          () => document.querySelector("details.index")?.hasAttribute("open") ?? false,
+        );
         if (indexOpen !== v.width >= 1100) fail(where, `issue list should be ${v.width >= 1100 ? "open" : "closed"}`);
-        if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-changes.png`), fullPage: true });
+        if (shots && scheme === "light")
+          await page.screenshot({ path: join(shots, `${v.name}-changes.png`), fullPage: true });
 
         await tap('label[for="v-board"]');
-        if (!(await isShown(page, "#board")) || (await isShown(page, "#changes"))) fail(where, "tapping Board does not show the board");
+        if (!(await isShown(page, "#board")) || (await isShown(page, "#changes")))
+          fail(where, "tapping Board does not show the board");
         for (const p of await layoutProblems(page, v.mobile)) fail(`${where} board`, p);
-        if (shots && scheme === "light") await page.screenshot({ path: join(shots, `${v.name}-board.png`), fullPage: true });
+        if (shots && scheme === "light")
+          await page.screenshot({ path: join(shots, `${v.name}-board.png`), fullPage: true });
 
         // The first card that links to an issue (in the sample: ABC-103, moved back).
         const card = await page.evaluate(() => {
@@ -197,20 +250,22 @@ async function main(): Promise<void> {
         if (card) {
           await tap(card.card);
           if (!(await isShown(page, "#changes"))) fail(where, "tapping a card does not open the Changes tab");
-          if (!(await inView(page, card.issue))) fail(where, "the tapped card's issue is not on screen below the tab bar");
+          if (!(await inView(page, card.issue)))
+            fail(where, "the tapped card's issue is not on screen below the tab bar");
           await page.goBack();
           await page.waitForTimeout(100);
           if (!(await isShown(page, "#board"))) fail(where, "the back button does not return to the board");
         }
         {
-
           await tap('label[for="v-changes"]');
           await tap('label[for="f-attn"]');
           const counts = await page.evaluate(() => {
-            const shown = (s: string): number => Array.from(document.querySelectorAll(s)).filter((e) => getComputedStyle(e).display !== "none").length;
+            const shown = (s: string): number =>
+              Array.from(document.querySelectorAll(s)).filter((e) => getComputedStyle(e).display !== "none").length;
             return { issues: shown(".issue"), attn: document.querySelectorAll(".issue.attn").length };
           });
-          if (counts.issues !== counts.attn) fail(where, `attention filter shows ${counts.issues} issues, expected ${counts.attn}`);
+          if (counts.issues !== counts.attn)
+            fail(where, `attention filter shows ${counts.issues} issues, expected ${counts.attn}`);
           await tap('label[for="f-attn"]');
 
           const link = await page.evaluate(() => document.querySelector(".attn-list a")?.getAttribute("href") ?? null);
@@ -231,8 +286,54 @@ async function main(): Promise<void> {
       }
     }
 
+    // The attention filter on an aligned board (1440 px, the plain sample) hides the rows where
+    // nothing needs attention (ABC-104's) and the cards that need none; every column keeps a
+    // place on each row left, so the rows still line up.
+    if (!args[0]) {
+      const plain = join(mkdtempSync(join(tmpdir(), "jiradiff-mobile-")), "plain.html");
+      writeFileSync(plain, renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false }));
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      await page.goto(`file://${plain}`);
+      await page.click('label[for="v-board"]');
+      await page.click('label[for="f-attn"]');
+      const problems: string[] = await page.evaluate(() => {
+        const out: string[] = [];
+        const cols = document.querySelector(".cols.n4")!;
+        if (getComputedStyle(cols).getPropertyValue("--keep").trim() !== "block") out.push("the board is not aligned");
+        if (!cols.querySelector("li.q")) out.push("the sample has no row where nothing needs attention");
+        const lists = Array.from(cols.querySelectorAll(".cards")).map((ol) =>
+          Array.from(ol.children).filter((li) => getComputedStyle(li).display !== "none"),
+        );
+        if (lists.flat().some((li) => li.classList.contains("q")))
+          out.push("a row where nothing needs attention is shown");
+        if (
+          lists
+            .flat()
+            .some(
+              (li) =>
+                !li.classList.contains("attn") &&
+                li.querySelector(".card") &&
+                getComputedStyle(li.querySelector(".card")!).visibility !== "hidden",
+            )
+        )
+          out.push("a card that needs no attention is shown");
+        const tops = lists.map((l) => l.map((li) => Math.round(li.getBoundingClientRect().top)).join());
+        if (tops.some((t) => t !== tops[0]))
+          out.push(`the rows left do not line up (tops per column: ${tops.join(" | ")})`);
+        return out;
+      });
+      for (const p of problems) fail("desktop-1440 board, attention filter", p);
+      await ctx.close();
+    }
+
     // Without JavaScript the tabs and the filter still work (CSS only).
-    const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, javaScriptEnabled: false });
+    const ctx = await browser.newContext({
+      viewport: { width: 360, height: 740 },
+      isMobile: true,
+      hasTouch: true,
+      javaScriptEnabled: false,
+    });
     const page = await ctx.newPage();
     await page.goto(isUrl ? file : `file://${file}`);
     if (await page.$("nav.tabs")) {
@@ -241,6 +342,29 @@ async function main(): Promise<void> {
     }
     for (const p of await layoutProblems(page, true)) fail("phone-360 no-js", p);
     await ctx.close();
+
+    // The README's width from which a four-column board is drawn aligned (the sample board has four).
+    if (!args[0]) {
+      const from = Number(
+        /four columns from (\d+) px wide/.exec(readFileSync(new URL("../README.md", import.meta.url), "utf8"))?.[1],
+      );
+      if (!from) fail("README", 'no "four columns from N px wide" in the layout table');
+      for (const width of from ? [from - 1, from] : []) {
+        const c = await browser.newContext({ viewport: { width, height: 900 }, isMobile: true, hasTouch: true });
+        const p = await c.newPage();
+        await p.goto(`file://${file}`);
+        await p.tap('label[for="v-board"]');
+        const tracks = await p.evaluate(
+          () => getComputedStyle(document.querySelector(".cols")!).gridTemplateColumns.split(" ").length,
+        );
+        if ((tracks === 4) !== (width === from))
+          fail(
+            `tablet-${width}`,
+            `the four-column board has ${tracks} columns side by side; README says it is aligned from ${from} px`,
+          );
+        await c.close();
+      }
+    }
   } finally {
     await browser.close();
   }
@@ -249,7 +373,9 @@ async function main(): Promise<void> {
     console.log(`FAIL: ${failures.length} problem(s)\n${failures.map((f) => `  - ${f}`).join("\n")}`);
     process.exitCode = 1;
   } else {
-    console.log(`OK: ${WIDTHS.length} widths × light and dark, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`);
+    console.log(
+      `OK: ${WIDTHS.length} widths × light and dark, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+    );
   }
 }
 

@@ -37,12 +37,12 @@ NEEDS ATTENTION (2)
 ━━ Team Board (board 42) · 9 issues · 2 new · 3 done
   APP-305  Add audit log export
     Story · Medium · Done · Alex Kim · https://example.atlassian.net/browse/APP-305
-    Status      To Do → In Progress → Review → Done  column To Do → Done  Alex Kim, Jo Park, 16:44
+    Status      To Do (6d 2h) → In Progress (5h 10m) → Review (2h 15m) → Done  column To Do → Done  Alex Kim, Jo Park, 16:44
     Assignee    — → Alex Kim  Alex Kim, 08:37
     Comment     Alex Kim: “Released to production”  16:45
 ```
 
-`jiradiff` is read-only. It sends only GET requests and read-only POST queries (JQL search, bulk changelog fetch).
+`jiradiff` is read-only. It sends only GET requests and read-only POST queries (JQL search, issue counts, bulk changelog fetch).
 
 ## Run it
 
@@ -102,11 +102,11 @@ You do not need to know board names, keys or ids. Each value the options accept 
 |---|---|---|
 | `jiradiff boards [name] [-p <key>] [--details]` | Boards: id, type, project, name. `--details` adds each board's saved filter and its JQL. | `--board` |
 | `jiradiff filters [name]` | Saved filters: id, name, owner, JQL | `--filter` |
-| `jiradiff projects [name]` | Projects: key, name, type, lead | `--project` |
+| `jiradiff projects [name]` | Projects: key, name, type, team- or company-managed, lead | `--project` |
 | `jiradiff views` | Saved views in your config file, and where the file is | `--view` |
 | `jiradiff fields [name]` | Every Jira field: name, id, group; changelog-only and pseudo-fields too | `--fields`, `--exclude` |
 | `jiradiff fields -b <board> --since 7d` | Only the fields that changed there, with counts | `--fields`, `--exclude` |
-| `jiradiff versions -p <key> [name] [--all]` | Fix versions (open ones; `--all` adds released and archived) | `--jql`, `--where` |
+| `jiradiff versions -p <key> [name] [--all]` | Fix versions with their state, start and release dates (open ones; `--all` adds released and archived) | `--jql`, `--where` |
 | `jiradiff statuses [-p <key>] [name]` | Statuses and their category | `--jql`, `--where` |
 | `jiradiff users <name>` | Account ids | `--jql`, `--where` |
 | `jiradiff rules` | The "needs attention" rules | reading the output |
@@ -127,10 +127,13 @@ Names also forgive small differences:
 | `compact` | One line per change | Output goes to a pipe or a file |
 | `board` | The board's columns and cards, with the change drawn on it (see below) | Never (choose it) |
 
-- Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`).
+`--display auto`, the default, picks by the last column. With `--log`, `board` falls back to `compact`.
+
+- Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
-- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope.
-- Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected), and `--theme light` for light backgrounds (also `JIRADIFF_THEME`, or `"theme"` in the config file). Without 256 colours, `-`/`+` signs and red/green text carry the difference.
+- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down.
+- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed).
+- Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
 - Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
 
@@ -149,18 +152,20 @@ Names also forgive small differences:
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
+- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note.
+- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in column Review` (in the HTML report, `after 6d 4h` below the move). A card that left its start column more than once shows the time of the first stay. Column times follow the board of the issue's primary scope (the section it is listed in); on other boards the card shows no time.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
 - Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
 
 #### The interactive viewer
 
-`jiradiff ui [scope] [window] [fields]` takes the same options as a diff. It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
+`jiradiff ui [scope] [window] [fields]` takes the same options as a diff, except `--log` (refused) and `--format`, `--brief` and `--width` (ignored). Long text fields show up to 400 lines here (`--text-lines`). It opens in the diff view (or in the board view with `--display board`); `v` switches between them. In the diff view, the list on the left follows the scroll position; `n`/`p` jump between issues.
 
 | Keys | Action |
 |---|---|
 | `↓` `↑` `j` `k`, mouse wheel | Scroll |
-| `Space` `PgDn` / `b` `PgUp`, `Ctrl-d` / `Ctrl-u` | Page, half page |
+| `Space` `PgDn` `Ctrl-f` / `b` `PgUp` `Ctrl-b`, `Ctrl-d` / `Ctrl-u` | Page, half page |
 | `n` `→` `Tab` `]` / `p` `←` `Shift-Tab` `[` | Next / previous issue |
 | `g` `Home` / `G` `End` | First / last issue |
 | Click an issue in the list | Go to it |
@@ -169,27 +174,27 @@ Names also forgive small differences:
 | `a` | Only issues that need attention (again: all) |
 | `o` `Enter` | Open the issue in the browser |
 | `?` | Help |
-| `q` `Esc` | Quit |
+| `q` `Esc` `Ctrl-c` | Quit |
 
 The list is hidden when the terminal is narrower than 100 columns.
 
-`o` opens links with `open` on macOS and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
+`o` opens links with `open` on macOS, `start` on Windows and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
 
-On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `j` `k`, `Space` and `b` scroll.
+On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`) between cards. `Enter`, or a second click on a card, shows that card's changes in the diff view; `v` comes back to the board. `g` `G` select the first and last card, and `o` opens the selected card in the browser. `j` `k`, `Space` and `b` scroll.
 
 #### On a phone or in a browser: the HTML report
 
 `--format html` writes one self-contained page: no server, nothing loaded from the internet, and no credentials in the page. Open it on any device: send it by email or chat, put it on a shared drive, or have a scheduled job publish it.
 
 - **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
-- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
+- **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. On any screen, a board is drawn this way with two columns from 400 px wide, three columns from 598 px wide, four columns from 828 px wide, and five columns from 1026 px wide. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows: one column per row, two side by side from 524 px, three from 808 px. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
   |---|---|
-  | Under 720 px (phones) | Before above after. Board columns stacked, one per row. The issue list folds into a tap-to-open list. |
-  | 720–1099 px (tablets) | Before and after side by side. A board whose columns all fit is drawn aligned, with arrows (four columns from 812 px wide); otherwise as many columns side by side as fit (two at 768 px). |
+  | Under 720 px (phones) | Before above after. The issue list folds into a tap-to-open list. |
+  | 720–1099 px (tablets) | Before and after side by side. |
   | 1100 px and wider | As on tablets, and the issue list stays open as a sidebar. |
 
 - Tap targets are at least 44 × 44 px. Light and dark mode follow the device. The tabs and the filter work without JavaScript; a small inline script adds the jump from a card to its issue and the back button.
@@ -203,8 +208,10 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 
 - `--until` defaults to now.
 - `--since` defaults to 24 hours before `--until`.
-- Times can be: `now`, `24h`, `3d`, `2w`, `90m`, `yesterday`, `today`, `monday` (00:00 of the most recent one), `2026-11-25`, `"2026-11-25 09:00"`, or ISO with an offset (`2026-11-25T09:00:00Z`).
-- Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November.
+- `--from` and `--to` are other names for `--since` and `--until`.
+- Times can be: `now`, `24h`, `3d`, `2w`, `90m` (also `"3 days ago"`), `yesterday`, `today`, a weekday such as `monday` or `mon` (00:00 of the most recent one; today if it is that day), `2026-11-25`, `"2026-11-25 09:00"`, or ISO with an offset (`2026-11-25T09:00:00Z`).
+- Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November. `--since now` is always the current time.
+- An `--until` in the future is cut to now. When `--since` is later than `--until`, the two are swapped, with a warning.
 - Times are read and shown in `--tz`, then the config `timezone`, then the time zone of the API user's Jira profile.
 
 ### Scope
@@ -216,13 +223,14 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 | `-p, --project <key\|name>` | All issues in the project. |
 | `-q, --jql <jql>` | Any JQL. |
 | `-w, --where <jql>` | Extra JQL added to every scope, for example `"assignee = currentUser()"`. |
+| `--view <name>` | A saved view from the config file (see below). |
 
-Repeat an option or separate values with commas. The output has one section per scope. An issue that matches more than one scope shows in the first one only.
+Repeat an option or separate values with commas. `--jql` is never split at commas: repeat it for several scopes. `--where` takes one value (a repeated `--where` replaces the earlier one). The output has one section per scope. An issue that matches more than one scope shows in the first one only.
 
 **Issues that joined or left a scope.** A scope's JQL is evaluated now by Jira. For example, a board filter `fixVersion = "Release 4.2"` stops matching an issue when someone moves the issue to another version. `jiradiff` therefore also searches the scope's projects for changed issues that do *not* match now. It then decides membership at the start and at the end of the window:
 
-1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter and parent.
-2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
+1. It rebuilds the issue's field values at both times from the changelog: project, issue type, status, status category, fix versions, affects versions, components, labels, priority, resolution, assignee, reporter, parent and key.
+2. It evaluates the scope's JQL on those values (`=`, `!=`, `IN`, `NOT IN`, `IS EMPTY`, `IS NOT EMPTY`, `AND`, `OR`, `NOT`, `currentUser()`).
 3. It trusts this result only when the same evaluation on today's values agrees with Jira's own answer.
 
 An issue that was in the scope at the start and not at the end is `[LEFT]`. An existing issue that was not in the scope at the start and is at the end is `[JOINED]` (new issues are `[NEW]` instead). The output names the scope when the report has more than one.
@@ -235,12 +243,12 @@ All fields that Jira keeps in its change history are available. Select them with
 
 - field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
 - globs: `"Date-In*"`;
-- groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`;
-- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) and `scope` (issues that joined or left a scope).
+- groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`, and `@all` for every field;
+- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) `scope` (issues that joined or left a scope) and `stalled` (the `stalled` attention rule, see below).
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
-`jiradiff fields` lists every field that changed in the window, with its id, group and change count, and whether the current selection shows it. Use it to build your `--fields` and `--exclude` lists.
+With a scope, `jiradiff fields` lists every field that changed there in the window (by default the last 24 hours), with its id, group, change and issue counts, and whether the current selection shows it. Without a scope, it lists every Jira field and marks those hidden by default. Use it to build your `--fields` and `--exclude` lists.
 
 **Net change, not a log.** For each field, the output shows the value at the start and at the end of the window. When a value changed more than once, the path shows each step (`To Do → In Progress → Review`). A field that changed and then went back to its start value is hidden (`--show-reverted` shows it). Multi-value fields (links, versions, components, attachments, labels, sprints) show `+ added` and `− removed`. Long text fields (description, text areas) show the changed lines. `--log` lists every single change in time order instead.
 
@@ -260,13 +268,25 @@ These rules mark a change for attention. `jiradiff rules` lists them.
 | `flagged` | Flagged (impediment) |
 | `priority_raised` | Priority went up |
 | `unassigned` | Assignee removed from an issue that is not done |
-| `new_high_priority` | New issue with one of the site's two highest priorities |
+| `new_high_priority` | New issue with one of the site's two highest priorities (on sites with three or more priorities) |
+| `stalled` | In progress with no change and no comment for `--stalled-days` days (default 5) at the end of the window. Checked only when the window ends now |
 
 The rules only look at the fields you selected.
 
+**Stalled work.** The other rules look at what changed; `stalled` finds the cards that did not move. An issue is stalled when, at the end of the window:
+
+- its status category is In Progress. This is the deciding fact on every scope: on a board, a card in a To Do or Done category status is never stalled, whichever column holds it;
+- its last changelog entry (any field, by anyone, bots included), its last comment (written or edited) and its creation are all at least `--stalled-days` days old. A day is 24 hours, weekends included. Exactly 5 days counts. Since any activity counts, a bot that comments on or edits a card regularly keeps it from being flagged.
+
+The message says how long, and since when the issue has been in its status, or on a board in its column: `No activity for 10d · 13d in column In Progress`. Stalled items come after the other attention items, longest first. Stalled issues that did not change in the window are listed too (with no changes), but are not counted in "issues changed"; the summary counts them as `stalled` and in "need attention". Printed output (text, Markdown, split, unified, compact, board) and HTML show the 20 longest per scope and then "and N more"; JSON and the interactive viewer (which scrolls) have all of them.
+
+- `--stalled-days <n>` sets the days; `--stalled-days 0` turns the rule off. Also `stalledDays` in the config file or a view.
+- The rule is the pseudo-field `stalled` (in `@workflow`): `--exclude stalled` hides it, and a `--fields` list hides it unless it names `stalled` or `@workflow`.
+- It is checked only when the window ends now (the default `--until`). For a window in the past, a warning says it was not checked: Jira tells when an issue was last updated, not whether it was updated before `--until`.
+
 ### Config file and saved views
 
-`jiradiff` reads `./jiradiff.json`, then `~/.config/jiradiff/config.json` (or `--config <path>`). See [`jiradiff.example.json`](jiradiff.example.json).
+`jiradiff` reads the first of `./jiradiff.json` and `~/.config/jiradiff/config.json` (`$XDG_CONFIG_HOME/jiradiff/config.json` when that is set) that exists, or `--config <path>`. See [`jiradiff.example.json`](jiradiff.example.json).
 
 ```json
 {
@@ -282,9 +302,19 @@ The rules only look at the fields you selected.
 
 - `jiradiff` with no scope uses `defaultView`.
 - `jiradiff --view weekly` uses that view.
-- Options on the command line override the view.
+- Options on the command line override the view. A scope on the command line replaces the view's boards, filters, projects and JQL, but the view's `where` is kept unless `--where` is given. `exclude` lists add up (top level, view and `--exclude`).
 - Top-level `exclude` applies to every run.
-- `display` (top level or in a view) and `theme` (top level) set defaults for `--display` and `--theme`.
+
+| Key | Where | Same as |
+|---|---|---|
+| `timezone` | top level | `--tz` |
+| `theme` | top level | `--theme` |
+| `defaultView` | top level | the view used when no scope is given |
+| `exclude`, `ignoreBots`, `display` | top level or in a view | `--exclude`, `--ignore-bots`, `--display` |
+| `boards`, `filters`, `projects`, `jql` (one or a list), `where` | in a view | `--board`, `--filter`, `--project`, `--jql`, `--where` |
+| `fields`, `since`, `until` | in a view | `--fields`, `--since`, `--until` |
+| `mode` (`"net"` or `"log"`) | in a view | `--log` |
+| `stalledDays` | top level or in a view | `--stalled-days` |
 
 ## Web view and API: `jiradiff serve`
 
@@ -305,18 +335,19 @@ The rules only look at the fields you selected.
 - **Access token.** Every request needs it, except `/healthz`. Open the printed link once per browser; the server stores the token in an HttpOnly cookie for 30 days and removes it from the address. Scripts and agents send `Authorization: Bearer <token>`. Without `--token` or `JIRADIFF_TOKEN`, a new random token is made at every start; set `JIRADIFF_TOKEN` (16+ characters) to keep links and bookmarks working.
 - **From a phone.** The default address, 127.0.0.1, is reachable from this computer only. To reach it from a phone on the same network or VPN, run `jiradiff serve --host 0.0.0.0` and open `http://<this computer's address>:8787/?token=…` on the phone. Off a trusted network, use HTTPS: `--tls-cert cert.pem --tls-key key.pem`, a reverse proxy, or a VPN such as Tailscale.
 - **Links to share.** The form sends GET parameters, so a report's address can be bookmarked or shared with someone who has the token: `/?board=API2&since=monday&ignoreBots=1`.
-- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`), and at most two reports are computed at a time.
-- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie) and refuses requests from other web origins.
+- **Since my last visit.** `since=last-visit` (the form's "Since my last visit" button, or a bookmark such as `/?board=42&since=last-visit`) shows the changes since the end of the last report you viewed that way, in this browser, for the same board, filter, project, JQL, `where` and view. The scope is matched as written: `board=42` and `board=Team Board`, or `42,7` and `7,42`, are different scopes. Each such report then becomes the new last visit. A reload within 30 minutes shows the same window again, so the changes you just saw stay on the page; reloading does not extend the 30 minutes. The page says when the window starts and links to the window before it ("Previous: Mon 30 Nov 09:00 → Tue 1 Dec 09:00"), so a later reload does not lose the morning's report. The first time for a scope (or when it is no longer remembered), it shows the last 24 hours and says so. Only reports with `since=last-visit` that the browser loads to show move the last visit; other windows, such as `since=7d`, a HEAD request and a prefetch leave it alone. The server keeps it in an HttpOnly cookie (`jiradiff_seen`, 30 days, up to 20 scopes; the one used longest ago is dropped) that holds only a hash of each scope and three times, no Jira data. Changes that Jira indexes late, just before a visit ends, can be missed by the next one. The window runs to now, so `until` must stay empty. `/api/diff`, the command line and MCP have no browser to remember a visit and refuse `last-visit`.
+- **Load on Jira.** The same question within 60 seconds is answered from memory (`--cache <seconds>`; `0` turns it off), and at most two reports are computed at a time.
+- **Safety.** Pages send a strict Content-Security-Policy that allows only their own inline style and script, `X-Frame-Options: DENY`, `Cache-Control: no-store`, and `Referrer-Policy: no-referrer`. All Jira text is escaped. `/mcp` takes only the bearer token (not the cookie), only POST, bodies up to 1 MB, and refuses requests from other web origins.
 
 | Address | Returns |
 |---|---|
 | `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
-| `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1` |
+| `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since`, `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, and `textLines` (HTML only).
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
 ## MCP server for AI agents: `jiradiff mcp`
 
@@ -324,7 +355,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`. `format`: `json` (default), `markdown`, `text` or `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -362,33 +393,51 @@ claude mcp add --transport http jiradiff http://127.0.0.1:8787/mcp --header "Aut
 
 ## For coding agents
 
-Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text and Markdown). The shape is stable (`schemaVersion: 1`):
+Run `jiradiff --format json`. The JSON always holds the full report (`--brief` changes only text, Markdown and HTML). The shape is stable (`schemaVersion: 1`):
 
 ```jsonc
 {
   "schemaVersion": 1,
-  "mode": "net",                       // "log" adds an "events" array
+  "mode": "net",                       // "log" adds an "events" array; status events also have "enteredAt" and "seconds"
+  "site": "https://example.atlassian.net", "generatedAt": "...",
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
-  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
-  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
-  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],
+  "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardId": 42, "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
+  "fields": { "include": null, "exclude": [], "ignoreBots": false, "showReverted": false },  // the field selection
+  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "byScope": [...] },
+  "stalledDays": 5,                    // the stalled rule's days; null when it was not checked (off, not selected, or a window in the past)
+  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],  // stalled items last, longest first
   "issues": [{
-    "key": "APP-305", "url": "...", "summary": "...", "status": "Done", "statusId": "10001", "assignee": "...",  // values at the end of the window
-    "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
+    "key": "APP-305", "id": "10305", "url": "...", "projectKey": "APP", "summary": "...", "issueType": "Story", "priority": "Medium",
+    "status": "Done", "statusId": "10001", "statusCategory": "done", "assignee": "...",  // values at the end of the window
+    "created": "...", "isNew": false, "scopeIds": ["board:42"], "joinedScopeIds": [], "leftScopeIds": [],   // scopeIds: member at the end
+    "primaryScopeId": "board:42", "lastChangeAt": "...",                                   // primaryScopeId: the section it is listed in
     "changes": [{
-      "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",       // kind: scalar | set | text
-      "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001",
-      "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done" },
+      "key": "status", "field": "Status", "fieldId": "status", "group": "workflow", "kind": "scalar",  // kind: scalar | set | text
+      "from": "To Do", "to": "Done", "fromId": "10000", "toId": "10001", "fromCategory": "new", "toCategory": "done",
+      "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done", "fromIndex": 0, "toIndex": 3 },
       "added": [], "removed": [],                                                            // set and list fields
       "text": { "added": ["..."], "removed": ["..."] },                                      // text fields
-      "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false
+      "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false,
+      "steps": [{                                                                            // status only: one per status change in the window
+        "at": "...", "from": "Review", "fromId": "10002", "to": "Done", "toId": "10001",    // when it left "from" for "to"
+        "enteredAt": "...", "seconds": 518400,                                               // when it entered "from"; elapsed whole seconds in it, rounded down (null when unknown)
+        "column": "Review", "columnEnteredAt": "...", "columnSeconds": 518400                // board scopes, columns of the issue's primary scope; the last two only when the step leaves the column
+      }]
     }],
-    "comments": [{ "author": "...", "created": "...", "edited": false, "body": "plain text" }],
-    "attention": [...]
+    "comments": [{ "id": "...", "author": "...", "authorIsBot": false, "created": "...", "updated": "...", "edited": false, "body": "plain text" }],
+    "attention": [...],
+    "stalled": {                                                                             // only on stalled issues
+      "lastActivityAt": "...", "seconds": 864000,                                            // last change, comment or creation; whole seconds since, to the end of the window
+      "status": "In Progress", "statusEnteredAt": "...", "statusSeconds": 1123200,           // time in the current status (null when unknown)
+      "column": "In Progress", "columnEnteredAt": "...", "columnSeconds": 1123200            // board scopes: time in the current column
+    },
+    "unchanged": true                                                                        // only on issues listed just for being stalled: "changes" and "comments" are empty
   }],
   "warnings": []
 }
 ```
+
+`issues[]` also holds stalled issues that did not change (`unchanged: true`, `changes: []`). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
 
 All times are ISO 8601 with the offset of `window.timezone`.
 
@@ -397,6 +446,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 1. Resolve each scope to JQL. A board uses its saved filter, without `ORDER BY`.
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
+   With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -407,6 +457,8 @@ Limits:
 - Joined and left are exact only for the fields listed above; otherwise a fallback decides (see above).
 - For a window far in the past, many issues outside the scope have changed since its start. Only the first `--max-issues` of them are checked for having left the scope, and a warning says so.
 - Issues per scope are capped at 2000 by default (`--max-issues`). A warning says when the cap cuts results.
+- Stalled work is checked only for windows that end now: `updated` is the last update today, so it cannot tell what was quiet at a past `--until`. A change that moves `updated` without a changelog entry or comment (a work log, for example) keeps an issue out of the stalled search even when its changelog is quiet.
+- The stalled search names the category `statusCategory = "In Progress"`, Jira's English name, because Atlassian's JQL documentation does not say whether the category key (`indeterminate`) is accepted. On a site where that name does not match, the search finds nothing or fails with a warning; the other results are not affected.
 - The changelog shows what the API user is allowed to see.
 
 ## Develop
@@ -414,14 +466,23 @@ Limits:
 ```sh
 nix develop        # Bun, Playwright's browsers and screenshot fonts, all from Nix
 jiradiff --help     # run the Nix package built from this checkout; re-enter after source edits
-bun install        # dev dependencies only (TypeScript, Bun types, Playwright)
-bun test           # unit tests, no network
+bun install        # dev dependencies only (TypeScript, Bun types, Playwright, Hegel)
+bun test           # unit tests and property tests, no network
 bun run typecheck
+bun run lint       # Biome lint; `bun run format` / `format:check` format with Biome
+bun run check      # format check, lint, typecheck and unit tests: what the pre-commit hook runs
 bun run build      # dist/jiradiff
 bun run test:mobile  # the HTML report in Chromium at 8 widths
 bun run shot board out.png  # a screenshot of the interactive viewer (board or diff)
-nix flake check    # builds the Nix package; the build runs the unit tests
+nix flake check    # builds the Nix package; the build runs the unit tests (the pre-push hook)
+nix fmt            # formats Nix (nixfmt) and TypeScript and JSON (Biome)
 ```
+
+Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and on Linux the dev shell's `bun` is a wrapper that adds libstdc++ to Bun's library path for Hegel's native part.
+
+The dev shell sets `core.hooksPath` to `.githooks`. The hooks run the tools directly when they are on PATH and through `nix develop -c` otherwise, so they also work from an editor or a plain terminal. Skip them with `--no-verify`.
+
+`.git-blame-ignore-revs` lists whole-tree reformat commits: `git blame --ignore-revs-file .git-blame-ignore-revs <file>` skips them, and GitHub reads the file automatically.
 
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 
@@ -443,6 +504,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
 | `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report (`bun run shot`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
+| `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
 | `src/jira.ts` | Read-only REST client (retries, paging, changelog fallback) |
 | `src/scope.ts` | Boards, filters, projects and JQL to scopes, with name matching |
@@ -451,6 +513,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
+| `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |

@@ -26,11 +26,10 @@ import { renderBoards } from "./render/board.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
-import { newToken, queryFromArgs, serve } from "./server.ts";
+import { newToken, queryFromArgs, serve, startLink } from "./server.ts";
 import { didYouMean, suggest } from "./suggest.ts";
 
 export { VERSION };
-
 
 const HELP = `jiradiff ${VERSION}: what changed in Jira between two points in time.
 
@@ -68,6 +67,7 @@ Scope (repeat or comma-separate; combine freely)
 Window (the diff is from --since to --until)
   -s, --since <time>        Start ("B"). Default: 24h before --until
   -u, --until <time>        End ("A"). Default: now
+                            --from and --to are other names for --since, --until
                             Times: now, 24h, 3d, 2w, yesterday, today, monday,
                             2026-11-25, "2026-11-25 09:00", 2026-11-25T09:00:00Z.
                             Relative --since values count back from --until.
@@ -81,7 +81,9 @@ Fields (names, ids, cf[123], globs like "Date-In*", or groups)
                             (${DEFAULT_EXCLUDE.join(", ")})
       --ignore-bots         Hide changes made by apps (Automation, integrations)
       --show-reverted       Show fields that changed and went back to the start value
-  Groups: ${Object.keys(FIELD_GROUPS).map((g) => `@${g}`).join(" ")}
+  Groups: ${Object.keys(FIELD_GROUPS)
+    .map((g) => `@${g}`)
+    .join(" ")}
   Pseudo-fields: created (new issues), comment, scope (joined / left a scope)
 
 Output
@@ -99,13 +101,18 @@ Output
       --all-cards           Board view: also show unchanged cards (dimmed),
                             not only their count per column
       --color <when>        auto (default), always (for less -R), never
-      --theme <t>           dark (default) or light terminal background
+      --theme <t>           dark or light terminal background (default:
+                            config theme, then JIRADIFF_THEME, then a guess
+                            from COLORFGBG, else dark)
       --width <n>           Line width (default: the terminal width, else 120)
       --log                 Every change in time order, instead of the net change
       --brief               Summary and "needs attention" only
-      --text-lines <n>      Lines shown per long text field (default 4 compact,
-                            30 split / unified)
+      --text-lines <n>      Lines shown per long text field (default 4 compact
+                            and markdown, 30 split / unified, 60 html, 400 ui)
       --max-issues <n>      Issue limit per scope (default 2000)
+      --stalled-days <n>    Needs attention: in-progress issues with no change or
+                            comment for n days (default 5; 0 turns it off;
+                            only when the window ends now)
       --no-color            No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
                             ~/.config/jiradiff/config.json)
@@ -132,7 +139,8 @@ Web view (jiradiff serve)
       --tls-key <file>      ... and this private key
 
 Credentials (environment): ATLASSIAN_BASE_URL, ATLASSIAN_API_USERNAME,
-ATLASSIAN_API_TOKEN (or TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
+ATLASSIAN_API_TOKEN (or JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, or
+TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
   doppler run --project tools --config atlassian -- jiradiff --board 42
 
 Examples
@@ -148,7 +156,6 @@ Examples
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
 `;
-
 
 const OPTIONS = {
   board: { type: "string", short: "b", multiple: true },
@@ -177,6 +184,7 @@ const OPTIONS = {
   brief: { type: "boolean" },
   "text-lines": { type: "string" },
   "max-issues": { type: "string" },
+  "stalled-days": { type: "string" },
   "no-color": { type: "boolean" },
   config: { type: "string" },
   verbose: { type: "boolean", short: "v" },
@@ -196,7 +204,6 @@ type Args = ReturnType<typeof parseArgs<{ options: typeof OPTIONS; allowPosition
 
 type Format = "text" | "markdown" | "json" | "html";
 
-
 function parseColor(args: Args): ColorMode {
   if (args["no-color"]) return "never";
   const c = (args.color ?? "auto").toLowerCase();
@@ -206,7 +213,8 @@ function parseColor(args: Args): ColorMode {
 
 function themeArg(args: Args, config: FileConfig): "dark" | "light" {
   const t = args.theme ?? config.theme;
-  if (t !== undefined && t !== "dark" && t !== "light") throw new UsageError(`Unknown --theme "${t}". Use dark or light.`);
+  if (t !== undefined && t !== "dark" && t !== "light")
+    throw new UsageError(`Unknown --theme "${t}". Use dark or light.`);
   return detectTheme(t);
 }
 
@@ -219,8 +227,12 @@ function parseFormat(v: string | undefined): Format {
   throw new UsageError(`Unknown --format "${v}". Use text, markdown, json or html.`);
 }
 
-
-async function runDiff(args: Args, config: FileConfig, out: (s: string) => void, log: (s: string) => void): Promise<void> {
+async function runDiff(
+  args: Args,
+  config: FileConfig,
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
   const format = parseFormat(args.format);
   parseDisplay(args.display);
   const colorMode = parseColor(args);
@@ -231,28 +243,58 @@ async function runDiff(args: Args, config: FileConfig, out: (s: string) => void,
   if (format === "json") return out(renderJson(report));
   if (format === "html") {
     const extras = brief || report.mode === "log" ? undefined : await boardExtras();
-    return out(renderHtml(report, { context: 2, maxRows: Math.max(1, positiveInt(args["text-lines"], "--text-lines", 60)), brief, extras }));
+    return out(
+      renderHtml(report, {
+        context: 2,
+        maxRows: Math.max(1, positiveInt(args["text-lines"], "--text-lines", 60)),
+        brief,
+        extras,
+      }),
+    );
   }
-  if (format === "markdown") return out(renderMarkdown(report, { brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4) }));
+  if (format === "markdown")
+    return out(renderMarkdown(report, { brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4) }));
 
   const isTTY = Boolean(process.stdout.isTTY);
   const w = width ?? (process.stdout.columns || 120);
-  const display = settings.display === "auto" ? (isTTY ? (w >= 110 ? "split" : "unified") : "compact") : settings.display;
+  const display =
+    settings.display === "auto" ? (isTTY ? (w >= 110 ? "split" : "unified") : "compact") : settings.display;
   const painter = new Painter(detectDepth(colorMode, isTTY), theme);
   if (display === "compact" || (display === "board" && report.mode === "log")) {
-    out(renderText(report, { color: painter.on, brief, textLines: positiveInt(args["text-lines"], "--text-lines", 4), width: w }));
+    out(
+      renderText(report, {
+        color: painter.on,
+        brief,
+        textLines: positiveInt(args["text-lines"], "--text-lines", 4),
+        width: w,
+      }),
+    );
   } else if (display === "board") {
     const extras = brief ? undefined : await boardExtras();
     out(renderBoards(report, painter, { width: w, brief, extras }));
   } else {
     const maxRows = positiveInt(args["text-lines"], "--text-lines", 30);
-    out(renderVisual(report, painter, { width: w, split: display === "split", brief, context: 2, maxRows: Math.max(1, maxRows) }));
+    out(
+      renderVisual(report, painter, {
+        width: w,
+        split: display === "split",
+        brief,
+        context: 2,
+        maxRows: Math.max(1, maxRows),
+      }),
+    );
   }
 }
 
-async function runServe(args: Args, config: FileConfig, configPath: string | null, log: (s: string) => void): Promise<void> {
+async function runServe(
+  args: Args,
+  config: FileConfig,
+  configPath: string | null,
+  log: (s: string) => void,
+): Promise<void> {
   credentialsFromEnv(); // Fail now, not on the first request, when credentials are missing.
-  if (Boolean(args["tls-cert"]) !== Boolean(args["tls-key"])) throw new UsageError("HTTPS needs both --tls-cert and --tls-key.");
+  if (Boolean(args["tls-cert"]) !== Boolean(args["tls-key"]))
+    throw new UsageError("HTTPS needs both --tls-cert and --tls-key.");
   const given = args.token ?? process.env.JIRADIFF_TOKEN;
   if (given !== undefined && given.length < 16) throw new UsageError("The access token needs at least 16 characters.");
   const token = given ?? newToken();
@@ -268,19 +310,29 @@ async function runServe(args: Args, config: FileConfig, configPath: string | nul
     log: args.verbose ? log : (s) => (s.startsWith("serve:") ? log(s) : undefined),
   });
   const exposed = !["127.0.0.1", "localhost", "::1"].includes(host);
-  const query = queryFromArgs(args).toString();
   log(`jiradiff ${VERSION}: web view of Jira (read-only) at ${running.url}. Ctrl-C stops it.`);
-  log(`Open this link in your browser (once per browser; it then keeps the token in a cookie):\n  ${running.url}/?${query ? `${query}&` : ""}token=${token}`);
-  if (!query) log("The page asks for a board (or filter, project, JQL) and a time window. To open one directly, start with them: jiradiff serve -b <board> --since monday");
+  log(
+    `Open this link in your browser (once per browser; it then keeps the token in a cookie):\n  ${startLink(running.url, args, token)}`,
+  );
+  if (!queryFromArgs(args).toString())
+    log(
+      "The page asks for a board (or filter, project, JQL) and a time window. To open one directly, start with them: jiradiff serve -b <board> --since monday",
+    );
   if (exposed) log(`From a phone on the same network, use this computer's address instead of ${host}.`);
-  if (exposed && !args["tls-cert"]) log("Note: plain HTTP. Off a trusted network, put it behind HTTPS (--tls-cert/--tls-key, a reverse proxy or a VPN).");
+  if (exposed && !args["tls-cert"])
+    log(
+      "Note: plain HTTP. Off a trusted network, put it behind HTTPS (--tls-cert/--tls-key, a reverse proxy or a VPN).",
+    );
   log(`MCP over HTTP: POST ${running.url}/mcp with "Authorization: Bearer <token>"`);
-  if (given === undefined) log("The token changes at every start; set JIRADIFF_TOKEN (16+ characters) to keep links working.");
+  if (given === undefined)
+    log("The token changes at every start; set JIRADIFF_TOKEN (16+ characters) to keep links working.");
 }
 
 async function runUi(args: Args, config: FileConfig, log: (s: string) => void): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new UsageError("jiradiff ui needs an interactive terminal. To print the visual diff instead, use --display split (or unified).");
+    throw new UsageError(
+      "jiradiff ui needs an interactive terminal. To print the visual diff instead, use --display split (or unified).",
+    );
   }
   if (args.log) throw new UsageError("jiradiff ui shows the net change per field; --log is not available there.");
   parseDisplay(args.display);
@@ -301,14 +353,28 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-
 const COMMANDS = ["diff", "ui", "serve", "mcp", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
-const COMMAND_WORDS: Record<string, string> = { web: "serve", webview: "serve", browser: "serve", server: "serve", html: "serve", http: "serve", app: "serve", www: "serve", site: "serve", tui: "ui", viewer: "ui", interactive: "ui", terminal: "ui" };
+const COMMAND_WORDS: Record<string, string> = {
+  web: "serve",
+  webview: "serve",
+  browser: "serve",
+  server: "serve",
+  html: "serve",
+  http: "serve",
+  app: "serve",
+  www: "serve",
+  site: "serve",
+  tui: "ui",
+  viewer: "ui",
+  interactive: "ui",
+  terminal: "ui",
+};
 
 function commandHint(command: string): string {
   const word = COMMAND_WORDS[command.toLowerCase().replace(/[^a-z]/g, "")];
-  if (word === "serve") return " For the web view in your browser, run: jiradiff serve (see Web view in jiradiff --help).";
+  if (word === "serve")
+    return " For the web view in your browser, run: jiradiff serve (see Web view in jiradiff --help).";
   if (word === "ui") return " For the interactive viewer in the terminal, run: jiradiff ui.";
   return didYouMean(suggest(command, COMMANDS, (c) => [c], 3));
 }
@@ -321,7 +387,12 @@ export async function main(argv: string[]): Promise<number> {
     process.stderr.write(`${s}\n`);
   };
   try {
-    const { values: args, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true, strict: true });
+    const { values: args, positionals } = parseArgs({
+      args: argv,
+      options: OPTIONS,
+      allowPositionals: true,
+      strict: true,
+    });
     if (args.help) {
       out(HELP);
       return 0;
@@ -349,16 +420,20 @@ export async function main(argv: string[]): Promise<number> {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);
       await runMcpStdio(new McpServer({ config, configPath: path, log: args.verbose ? log : () => {} }));
-    }
-    else if (command === "views") out(renderListing(viewsListing(config, path, args.config), listFormat()));
+    } else if (command === "views") out(renderListing(viewsListing(config, path, args.config), listFormat()));
     else if (command === "fields") {
       const name = rest.join(" ").trim() || undefined;
       const listing = hasScopeArgs(args)
         ? await runChangedFields(args, config, name, log)
-        : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), { name, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE });
+        : await fieldCatalogListing(new JiraClient(credentialsFromEnv(), { log: args.verbose ? log : undefined }), {
+            name,
+            defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
+          });
       out(renderListing(listing, listFormat()));
     } else {
-      throw new UsageError(`Unknown command "${command}".${commandHint(command)} Commands: ${COMMANDS.join(", ")}. See jiradiff --help.`);
+      throw new UsageError(
+        `Unknown command "${command}".${commandHint(command)} Commands: ${COMMANDS.join(", ")}. See jiradiff --help.`,
+      );
     }
     return 0;
   } catch (err) {

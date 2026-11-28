@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { Painter } from "../src/render/ansi.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
 import { H, T0, hist, human, issue, item } from "./helpers.ts";
-import { sampleReport } from "./sample.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -23,7 +23,9 @@ const { values: o, positionals } = parseArgs({
 });
 const [view, out] = positionals;
 if ((view !== "board" && view !== "diff") || !out) {
-  console.error("usage: bun test/terminal-shot.ts board|diff <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]");
+  console.error(
+    "usage: bun test/terminal-shot.ts board|diff <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
+  );
   process.exit(2);
 }
 const width = Number(o.width);
@@ -31,18 +33,30 @@ const height = Number(o.height);
 const theme = o.theme === "light" ? "light" : "dark";
 
 // The sample report, with an issue changed in place (the "~" card on the board).
-const report = sampleReport([
-  issue({
-    id: "105",
-    key: "ABC-105",
-    summary: "Rate-limit the public search API",
-    url: "https://example.atlassian.net/browse/ABC-105",
-    status: { id: "3", name: "Review", category: "indeterminate" },
-    histories: [hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray"))],
-  }),
-]);
+const report = sampleReport(
+  [
+    issue({
+      id: "105",
+      key: "ABC-105",
+      summary: "Rate-limit the public search API",
+      url: "https://example.atlassian.net/browse/ABC-105",
+      status: { id: "3", name: "Review", category: "indeterminate" },
+      histories: [
+        hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
+      ],
+    }),
+    stalledIssue(),
+  ],
+  { stalledDays: 5 },
+);
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
-const viewer = new Viewer(report, new Painter("truecolor", theme), { split: null, context: 3, maxRows: 400, mode: view as ViewMode, extras });
+const viewer = new Viewer(report, new Painter("truecolor", theme), {
+  split: null,
+  context: 3,
+  maxRows: 400,
+  mode: view as ViewMode,
+  extras,
+});
 
 // Step to the selected issue: the status bar's right end names the current one.
 let frame = viewer.frame(width, height);
@@ -50,7 +64,8 @@ for (let i = 0; i < 50 && !frame.at(-1)!.includes(`${o.select} `); i++) {
   viewer.handle({ name: "tab" });
   frame = viewer.frame(width, height);
 }
-if (!frame.at(-1)!.includes(`${o.select} `)) console.error(`warning: ${o.select} is not in the sample report; nothing is selected`);
+if (!frame.at(-1)!.includes(`${o.select} `))
+  console.error(`warning: ${o.select} is not in the sample report; nothing is selected`);
 
 // ANSI SGR (as the Painter writes it) to HTML spans.
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -64,7 +79,9 @@ function toHtml(line: string): string {
   for (const m of line.matchAll(/\x1b\[([0-9;]*)m|([^\x1b]+)/g)) {
     if (m[2] !== undefined) {
       const [f, b] = reverse ? [bg ?? "var(--bg)", fg ?? "var(--fg)"] : [fg, bg];
-      const style = [f && `color:${f}`, b && `background:${b}`, bold && "font-weight:bold", dim && "opacity:.6"].filter(Boolean).join(";");
+      const style = [f && `color:${f}`, b && `background:${b}`, bold && "font-weight:bold", dim && "opacity:.6"]
+        .filter(Boolean)
+        .join(";");
       html += style ? `<span style="${style}">${esc(m[2])}</span>` : esc(m[2]);
       continue;
     }
@@ -105,7 +122,10 @@ try {
 }
 const browser = await playwright.chromium.launch();
 try {
-  const tab = await browser.newPage({ deviceScaleFactor: 2, viewport: { width: width * 10 + 80, height: height * 20 + 80 } });
+  const tab = await browser.newPage({
+    deviceScaleFactor: 2,
+    viewport: { width: width * 10 + 80, height: height * 20 + 80 },
+  });
   await tab.setContent(page);
   await tab.locator("pre").screenshot({ path: out });
   console.log(`Wrote ${out}`);

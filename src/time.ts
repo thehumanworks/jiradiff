@@ -202,6 +202,16 @@ export function formatDuration(ms: number): string {
   return hours ? `${days}d ${hours}h` : `${days}d`;
 }
 
+/** Time spent somewhere, compact: "45m", "3h 20m", "6d 4h". Rounds down, so it never overstates. */
+export function formatElapsed(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  if (m < 1) return "<1m";
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
+  return h % 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${Math.floor(h / 24)}d`;
+}
+
 /** ISO timestamp with the zone's offset, e.g. 2026-11-25T20:56:00+00:00 */
 export function formatIsoInZone(instant: number, tz: string): string {
   const p = zonedParts(instant, tz);

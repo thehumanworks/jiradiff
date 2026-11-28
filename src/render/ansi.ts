@@ -15,7 +15,8 @@ export function detectDepth(mode: ColorMode, isTTY: boolean, env: Env = process.
   if (mode === "auto" && (!isTTY || env.NO_COLOR || env.TERM === "dumb")) return "none";
   const ct = (env.COLORTERM ?? "").toLowerCase();
   if (ct === "truecolor" || ct === "24bit") return "truecolor";
-  if (env.WT_SESSION || ["iTerm.app", "vscode", "WezTerm", "ghostty"].includes(env.TERM_PROGRAM ?? "")) return "truecolor";
+  if (env.WT_SESSION || ["iTerm.app", "vscode", "WezTerm", "ghostty"].includes(env.TERM_PROGRAM ?? ""))
+    return "truecolor";
   if ((env.TERM ?? "").includes("256") || env.TERM_PROGRAM === "Apple_Terminal") return "256";
   return mode === "always" ? "256" : "basic";
 }
@@ -233,7 +234,11 @@ export class Painter {
     if (c === undefined) {
       if (this.depth === "none") c = "";
       else if (this.depth === "basic") c = [BASIC[role], on ? BASIC[on] : undefined].filter(Boolean).join(";");
-      else c = sgr(on ? { ...this.styles[role], bg: this.styles[on].bg ?? this.styles[role].bg } : this.styles[role], this.depth);
+      else
+        c = sgr(
+          on ? { ...this.styles[role], bg: this.styles[on].bg ?? this.styles[role].bg } : this.styles[role],
+          this.depth,
+        );
       this.codes.set(key, c);
     }
     return c;
@@ -262,7 +267,14 @@ export class Painter {
 /** Columns a code point takes in a terminal: 0 for combining marks, 2 for wide CJK and emoji. */
 export function charWidth(cp: number): number {
   if (cp === 0x200b || cp === 0x200c || cp === 0x200d || cp === 0x2060 || cp === 0xfeff) return 0;
-  if ((cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x20d0 && cp <= 0x20ff) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xfe20 && cp <= 0xfe2f)) return 0;
+  if (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f)
+  )
+    return 0;
   if (cp >= 0xe0100 && cp <= 0xe01ef) return 0;
   if (
     (cp >= 0x1100 && cp <= 0x115f) ||

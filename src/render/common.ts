@@ -2,11 +2,12 @@
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
-import { formatClock, formatDateTime } from "../time.ts";
+import { formatClock, formatDateTime, formatElapsed } from "../time.ts";
 
 /** Scope tags for an issue: "joined" and "left", naming the scope when the report has more than one. */
 export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: string[] } {
-  const label = (id: string): string => (r.scopes.length > 1 ? r.scopes.find((s) => s.id === id)?.title.replace(/ \((board|filter) \d+\)$/, "") ?? id : "");
+  const label = (id: string): string =>
+    r.scopes.length > 1 ? (r.scopes.find((s) => s.id === id)?.title.replace(/ \((board|filter) \d+\)$/, "") ?? id) : "";
   return { joined: d.joinedScopeIds.map(label), left: d.leftScopeIds.map(label) };
 }
 
@@ -35,7 +36,10 @@ const dash = (v: string | null | undefined): string => (v === null || v === unde
 /** One-line description of a field change, without the field name. */
 export function describeChange(c: FieldChange, maxValue = 60): string {
   if (c.kind === "set") {
-    const parts = [...(c.added ?? []).map((v) => `+ ${truncate(v, maxValue)}`), ...(c.removed ?? []).map((v) => `− ${truncate(v, maxValue)}`)];
+    const parts = [
+      ...(c.added ?? []).map((v) => `+ ${truncate(v, maxValue)}`),
+      ...(c.removed ?? []).map((v) => `− ${truncate(v, maxValue)}`),
+    ];
     return parts.length ? parts.join(", ") : "no net change";
   }
   if (c.kind === "text") {
@@ -48,7 +52,9 @@ export function describeChange(c: FieldChange, maxValue = 60): string {
   if (c.added?.length || c.removed?.length) {
     return [...(c.added ?? []).map((v) => `+ ${v}`), ...(c.removed ?? []).map((v) => `− ${v}`)].join(", ");
   }
-  const path = c.path && c.path.length > 2 ? compressPath(c.path.map((v) => truncate(v, maxValue))) : null;
+  const path =
+    timedPath(c, maxValue) ??
+    (c.path && c.path.length > 2 ? compressPath(c.path.map((v) => truncate(v, maxValue))) : null);
   const base = path ?? `${truncate(dash(c.from), maxValue)} → ${truncate(dash(c.to), maxValue)}`;
   return c.reverted ? `${base} (reverted)` : base;
 }
@@ -59,17 +65,47 @@ export function compressPath(path: string[], max = 6): string {
   return `${[...path.slice(0, 2), "…", ...path.slice(-2)].join(" → ")} (${path.length - 1} steps)`;
 }
 
+/** " (6d 4h)" after a status, for the time spent in it; empty when unknown. */
+export const timeSuffix = (seconds: number | null | undefined): string =>
+  typeof seconds === "number" ? ` (${formatElapsed(seconds)})` : "";
+
+/**
+ * A status change with the time spent in each status it left: "Review (6d 4h) → Done",
+ * "To Do (2d) → In Progress (3h 20m) → Done". Null when no time is known.
+ */
+export function timedPath(c: FieldChange, maxValue = 60): string | null {
+  const steps = c.steps;
+  if (!steps?.length || steps.every((s) => s.seconds === null)) return null;
+  const parts = steps.map((s) => `${truncate(dash(s.from), maxValue)}${timeSuffix(s.seconds)}`);
+  parts.push(truncate(dash(steps[steps.length - 1]!.to), maxValue));
+  return compressPath(parts);
+}
+
+/** Board columns left with their time, where it differs from the time in the status: "8d in column In Progress". */
+export function columnTimes(c: FieldChange): string[] {
+  return (c.steps ?? [])
+    .filter((s) => s.column && typeof s.columnSeconds === "number" && s.columnEnteredAt !== s.enteredAt)
+    .map((s) => `${formatElapsed(s.columnSeconds!)} in column ${s.column}`);
+}
+
 /** Board column move as a suffix, only when the column changed. */
 export function describeColumn(c: FieldChange): string | null {
   if (!c.column) return null;
   if (c.column.from === c.column.to) return null;
-  return `column ${dash(c.column.from ?? "off board")} → ${dash(c.column.to ?? "off board")}`;
+  const left = (c.steps ?? []).find(
+    (s) => s.column === c.column!.from && typeof s.columnSeconds === "number" && s.columnEnteredAt !== s.enteredAt,
+  );
+  const time = typeof left?.columnSeconds === "number" ? ` after ${formatElapsed(left.columnSeconds)}` : "";
+  return `column ${dash(c.column.from ?? "off board")} → ${dash(c.column.to ?? "off board")}${time}`;
 }
 
 /** Changed lines of a text field, at most `max` lines. */
 export function textLines(c: FieldChange, max: number, width = 100): string[] {
   if (c.kind !== "text" || !c.text) return [];
-  const lines = [...c.text.removed.map((l) => `− ${truncate(l, width)}`), ...c.text.added.map((l) => `+ ${truncate(l, width)}`)];
+  const lines = [
+    ...c.text.removed.map((l) => `− ${truncate(l, width)}`),
+    ...c.text.added.map((l) => `+ ${truncate(l, width)}`),
+  ];
   if (lines.length > max) return [...lines.slice(0, max), `… ${lines.length - max} more lines`];
   return lines;
 }

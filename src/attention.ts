@@ -3,8 +3,9 @@
 
 import type { FieldChange, IssueDiff } from "./diff.ts";
 import { norm } from "./fields.ts";
-import { daysBetween } from "./time.ts";
-import type { StatusCategory } from "./types.ts";
+import { daysBetween, formatElapsed } from "./time.ts";
+import { statusSteps } from "./timeinstatus.ts";
+import type { BoardColumn, IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
 
 export const ATTENTION_RULES = {
   due_date_slipped: "A due date (or target end / deadline) moved later",
@@ -16,6 +17,8 @@ export const ATTENTION_RULES = {
   priority_raised: "Priority went up",
   unassigned: "Assignee removed from an issue that is not done",
   new_high_priority: "New issue with one of the two highest priorities",
+  stalled:
+    "In progress (status category In Progress) with no change or comment for --stalled-days days (default 5); checked only when the window ends now",
 } as const;
 
 export type AttentionCode = keyof typeof ATTENTION_RULES;
@@ -55,7 +58,11 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
       } else {
         const days = daysBetween(c.fromId, c.toId);
         if (days !== null && days > 0) {
-          push({ code: "due_date_slipped", field: c.field, message: `${c.field} slipped ${c.from} → ${c.to} (+${days}d)` });
+          push({
+            code: "due_date_slipped",
+            field: c.field,
+            message: `${c.field} slipped ${c.from} → ${c.to} (+${days}d)`,
+          });
         }
       }
     }
@@ -68,7 +75,12 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
         if (col.toIndex < col.fromIndex) {
           push({ code: "moved_back", field: c.field, message: `Moved back: ${col.from} → ${col.to}` });
         }
-      } else if (c.fromCategory && c.toCategory && CATEGORY_RANK[c.toCategory] >= 0 && CATEGORY_RANK[c.fromCategory] >= 0) {
+      } else if (
+        c.fromCategory &&
+        c.toCategory &&
+        CATEGORY_RANK[c.toCategory] >= 0 &&
+        CATEGORY_RANK[c.fromCategory] >= 0
+      ) {
         if (CATEGORY_RANK[c.toCategory] < CATEGORY_RANK[c.fromCategory]) {
           push({ code: "moved_back", field: c.field, message: `Moved back: ${c.from} → ${c.to}` });
         }
@@ -89,7 +101,8 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
     if (c.fieldId === "priority" && c.fromId && c.toId) {
       const fi = ctx.priorityOrder.indexOf(c.fromId);
       const ti = ctx.priorityOrder.indexOf(c.toId);
-      if (fi >= 0 && ti >= 0 && ti < fi) push({ code: "priority_raised", field: c.field, message: `Priority raised: ${c.from} → ${c.to}` });
+      if (fi >= 0 && ti >= 0 && ti < fi)
+        push({ code: "priority_raised", field: c.field, message: `Priority raised: ${c.from} → ${c.to}` });
     }
 
     if (c.fieldId === "assignee" && c.fromId && !c.toId && d.statusCategory !== "done") {
@@ -104,7 +117,111 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
 
   if (d.isNew && ctx.priorityIdAtEnd && ctx.priorityOrder.length >= 3) {
     const i = ctx.priorityOrder.indexOf(ctx.priorityIdAtEnd);
-    if (i >= 0 && i <= 1) push({ code: "new_high_priority", message: `New ${d.priority} priority ${d.issueType ?? "issue"}` });
+    if (i >= 0 && i <= 1)
+      push({ code: "new_high_priority", message: `New ${d.priority} priority ${d.issueType ?? "issue"}` });
   }
   return out;
+}
+
+export const DAY_MS = 86_400_000;
+
+/** Why an issue counts as stalled at the end of the window. Times in epoch ms, durations in whole seconds. */
+export interface StalledInfo {
+  /** The last changelog entry or comment (created or edited), or the issue's creation. */
+  lastActivityAt: number;
+  /** From the last activity to the end of the window. */
+  seconds: number;
+  status: string | null;
+  /** When the issue entered its current status, and the time in it; null when the changelog cannot tell. */
+  statusEnteredAt: number | null;
+  statusSeconds: number | null;
+  /** Board scopes: the current column, when the issue entered it, and the time in it (null when unknown). */
+  column?: string | null;
+  columnEnteredAt?: number | null;
+  columnSeconds?: number | null;
+}
+
+export interface StalledOptions {
+  /** End of the window (epoch ms). */
+  until: number;
+  /** No activity for at least this many days (of 24 hours). */
+  days: number;
+  statuses: Map<string, StatusInfo>;
+  /** Columns of the board the issue is listed on, for the time in its column. */
+  columns?: BoardColumn[];
+}
+
+/**
+ * The `stalled` rule: the issue's status category is In Progress at the end of the window, and
+ * its last changelog entry or comment (or its creation) is at least `days` days old then.
+ * Every changelog entry counts as activity, bots' too. Null when the issue is not stalled.
+ */
+export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: StalledInfo; attention: Attention } | null {
+  if (!(o.days > 0)) return null;
+  const statusId = issue.status?.id ?? null;
+  const category = (statusId ? o.statuses.get(statusId)?.category : undefined) ?? issue.status?.category;
+  if (category !== "indeterminate") return null;
+  const times = [
+    issue.created,
+    ...issue.histories.map((h) => h.at),
+    ...issue.comments.flatMap((c) => [c.created, c.updated]),
+  ].filter((t) => Number.isFinite(t) && t > 0 && t <= o.until);
+  // No known time at all (no creation time, no history): the changelog cannot tell, so nothing is shown.
+  if (!times.length) return null;
+  const last = Math.max(...times);
+  if (o.until - last < o.days * DAY_MS) return null;
+
+  const secs = (from: number | null): number | null =>
+    from !== null && from > 0 && from <= o.until ? Math.floor((o.until - from) / 1000) : null;
+  const steps = statusSteps(issue.histories, issue.created, o.columns);
+  const lastStep = steps[steps.length - 1];
+  // The current status was entered by the last status change, or at creation when there is none.
+  const statusEnteredAt = lastStep
+    ? lastStep.toId === statusId
+      ? lastStep.at
+      : null
+    : issue.created > 0
+      ? issue.created
+      : null;
+  const info: StalledInfo = {
+    lastActivityAt: last,
+    seconds: Math.floor((o.until - last) / 1000),
+    status: issue.status?.name ?? null,
+    statusEnteredAt,
+    statusSeconds: secs(statusEnteredAt),
+  };
+  let where = `in ${info.status ?? "an in-progress status"}`;
+  let held = info.statusSeconds;
+  if (o.columns?.length) {
+    const columnOf = (id: string | null): string | null =>
+      id ? (o.columns!.find((c) => c.statusIds.includes(id))?.name ?? null) : null;
+    const column = columnOf(statusId);
+    // Walk back through the status changes while they stay in the current column.
+    let entered: number | null = null;
+    if (column !== null && statusEnteredAt !== null) {
+      let expect = statusId;
+      entered = issue.created > 0 ? issue.created : null;
+      for (let i = steps.length - 1; i >= 0; i--) {
+        const s = steps[i]!;
+        if (s.toId !== expect) {
+          entered = null; // A gap in the changelog.
+          break;
+        }
+        if (columnOf(s.fromId) !== column) {
+          entered = s.at;
+          break;
+        }
+        expect = s.fromId;
+      }
+    }
+    info.column = column;
+    info.columnEnteredAt = entered;
+    info.columnSeconds = secs(entered);
+    if (column !== null) {
+      where = `in column ${column}`;
+      held = info.columnSeconds;
+    }
+  }
+  const message = `No activity for ${formatElapsed(info.seconds)}${held === null ? ` ${where}` : ` · ${formatElapsed(held)} ${where}`}`;
+  return { info, attention: { code: "stalled", message } };
 }

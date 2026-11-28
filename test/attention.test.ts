@@ -1,20 +1,40 @@
 import { describe, expect, test } from "bun:test";
+import { stalledFor } from "../src/attention.ts";
 import { diffIssue } from "../src/diff.ts";
-import { H, T0, context, hist, issue, item, statusItem } from "./helpers.ts";
+import { makeSelector, type FieldSelection } from "../src/fields.ts";
+import { trimStalled } from "../src/report.ts";
+import { stalledDaysToCheck } from "../src/service.ts";
+import type { IssueRecord } from "../src/types.ts";
+import { BOARD, H, STATUSES, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
+import { sampleReport, stalledIssue } from "./sample.ts";
 
 const at = (h: number): number => T0 + h * H;
-const codes = (rec: ReturnType<typeof issue>, ctx = context()): string[] => diffIssue(rec, ctx)!.attention.map((a) => a.code);
+const codes = (rec: ReturnType<typeof issue>, ctx = context()): string[] =>
+  diffIssue(rec, ctx)!.attention.map((a) => a.code);
 
 describe("attention rules", () => {
   test("due date moved later, and due date removed", () => {
-    const slipped = diffIssue(issue({ histories: [hist(at(1), [item("duedate", "2026-12-01", "2026-12-08")])] }), context())!;
-    expect(slipped.attention).toEqual([{ code: "due_date_slipped", field: "Due date", message: "Due date slipped 2026-12-01 → 2026-12-08 (+7d)" }]);
-    expect(codes(issue({ histories: [hist(at(1), [item("duedate", "2026-12-01", null)])] }))).toEqual(["due_date_removed"]);
+    const slipped = diffIssue(
+      issue({ histories: [hist(at(1), [item("duedate", "2026-12-01", "2026-12-08")])] }),
+      context(),
+    )!;
+    expect(slipped.attention).toEqual([
+      { code: "due_date_slipped", field: "Due date", message: "Due date slipped 2026-12-01 → 2026-12-08 (+7d)" },
+    ]);
+    expect(codes(issue({ histories: [hist(at(1), [item("duedate", "2026-12-01", null)])] }))).toEqual([
+      "due_date_removed",
+    ]);
     expect(codes(issue({ histories: [hist(at(1), [item("duedate", "2026-12-08", "2026-12-01")])] }))).toEqual([]);
   });
 
   test("a start date moving later is not a slip", () => {
-    expect(codes(issue({ histories: [hist(at(1), [item("Start date", "2026-12-01", "2026-12-08", { fieldId: "customfield_11113" })])] }))).toEqual([]);
+    expect(
+      codes(
+        issue({
+          histories: [hist(at(1), [item("Start date", "2026-12-01", "2026-12-08", { fieldId: "customfield_11113" })])],
+        }),
+      ),
+    ).toEqual([]);
   });
 
   test("reopened: out of a done status", () => {
@@ -24,7 +44,18 @@ describe("attention rules", () => {
   test("moved back uses board columns when known, else status categories", () => {
     expect(codes(issue({ histories: [hist(at(1), [statusItem("3", "2")])] }))).toEqual(["moved_back"]);
     expect(codes(issue({ histories: [hist(at(1), [statusItem("2", "3")])] }))).toEqual([]);
-    const noBoard = context({ scopes: [{ id: "project:ABC", kind: "project", label: "ABC", jql: "project = ABC", baseJql: "project = ABC", projectKeys: ["ABC"] }] });
+    const noBoard = context({
+      scopes: [
+        {
+          id: "project:ABC",
+          kind: "project",
+          label: "ABC",
+          jql: "project = ABC",
+          baseJql: "project = ABC",
+          projectKeys: ["ABC"],
+        },
+      ],
+    });
     const rec = issue({ inScopeIds: ["project:ABC"], histories: [hist(at(1), [statusItem("2", "1")])] });
     expect(codes(rec, noBoard)).toEqual(["moved_back"]);
   });
@@ -36,16 +67,117 @@ describe("attention rules", () => {
   });
 
   test("flagged, priority raised, unassigned", () => {
-    expect(codes(issue({ histories: [hist(at(1), [item("Flagged", null, "Impediment", { fieldId: "customfield_10003" })])] }))).toEqual(["flagged"]);
+    expect(
+      codes(
+        issue({ histories: [hist(at(1), [item("Flagged", null, "Impediment", { fieldId: "customfield_10003" })])] }),
+      ),
+    ).toEqual(["flagged"]);
     const prio = item("priority", "3", "1", { fromText: "Medium", toText: "Highest" });
     expect(codes(issue({ histories: [hist(at(1), [prio])] }))).toEqual(["priority_raised"]);
     const unassign = item("assignee", "ann", null, { fromText: "Ann", toText: null });
     expect(codes(issue({ assignee: null, histories: [hist(at(1), [unassign])] }))).toEqual(["unassigned"]);
-    expect(codes(issue({ assignee: null, status: { id: "4", name: "Done", category: "done" }, histories: [hist(at(1), [unassign])] }))).toEqual([]);
+    expect(
+      codes(
+        issue({
+          assignee: null,
+          status: { id: "4", name: "Done", category: "done" },
+          histories: [hist(at(1), [unassign])],
+        }),
+      ),
+    ).toEqual([]);
   });
 
   test("new issue with a top-two priority", () => {
     expect(codes(issue({ created: at(2), priority: { id: "2", name: "High" } }))).toEqual(["new_high_priority"]);
     expect(codes(issue({ created: at(2), priority: { id: "3", name: "Medium" } }))).toEqual([]);
+  });
+});
+
+describe("stalled", () => {
+  const until = at(24);
+  const DAY = 24 * H;
+  const opts = { until, days: 5, statuses: new Map(STATUSES.map((s) => [s.id, s])), columns: BOARD.columns };
+  // In Progress for 8 days (entered from To Do), last activity at `lastAt`.
+  const rec = (lastAt: number, over: Partial<IssueRecord> = {}): IssueRecord =>
+    issue({
+      created: until - 20 * DAY,
+      histories: [hist(until - 8 * DAY, [statusItem("1", "2")]), hist(lastAt, [item("labels", null, "x")])],
+      ...over,
+    });
+
+  test("in progress with no change or comment for at least N days; the boundary is exact", () => {
+    expect(stalledFor(rec(until - 5 * DAY), opts)?.attention).toEqual({
+      code: "stalled",
+      message: "No activity for 5d · 8d in column In Progress",
+    });
+    expect(stalledFor(rec(until - 5 * DAY + 1000), opts)).toBeNull();
+    const comment = { id: "c", author: human(), created: until - 6 * DAY, updated: until - 2 * DAY, body: "edited" };
+    expect(stalledFor(rec(until - 6 * DAY, { comments: [comment] }), opts)).toBeNull(); // An edited comment is activity.
+    expect(stalledFor(rec(until - 5 * DAY), { ...opts, days: 0 })).toBeNull();
+    // A creation time of 0 is unknown, not 1970: no time at all shows nothing, else the changelog decides.
+    expect(stalledFor(issue({ created: 0, histories: [] }), opts)).toBeNull();
+    expect(stalledFor(rec(until - 6 * DAY, { created: 0 }), opts)?.attention.message).toBe(
+      "No activity for 6d · 8d in column In Progress",
+    );
+  });
+
+  test("to do and done issues are not stalled; the column time spans its statuses", () => {
+    expect(stalledFor(rec(until - 9 * DAY, { status: STATUSES[0] }), opts)).toBeNull();
+    expect(stalledFor(rec(until - 9 * DAY, { status: STATUSES[3] }), opts)).toBeNull();
+    // In Progress → Blocked stays in the column In Progress: 8d in the column, 6d in Blocked.
+    const blocked = rec(until - 6 * DAY, {
+      status: STATUSES[4],
+      histories: [hist(until - 8 * DAY, [statusItem("1", "2")]), hist(until - 6 * DAY, [statusItem("2", "5")])],
+    });
+    const s = stalledFor(blocked, opts)!;
+    expect(s.info).toMatchObject({
+      seconds: 6 * 24 * 3600,
+      statusSeconds: 6 * 24 * 3600,
+      column: "In Progress",
+      columnSeconds: 8 * 24 * 3600,
+    });
+    expect(stalledFor(blocked, { ...opts, columns: undefined })!.attention.message).toBe(
+      "No activity for 6d · 6d in Blocked",
+    );
+  });
+
+  test("checked only when on, selected and the window ends now", () => {
+    const warnings: string[] = [];
+    const sel = (s: Partial<FieldSelection>) => makeSelector({ include: null, exclude: [], defaultExclude: [], ...s });
+    expect(stalledDaysToCheck(5, sel({}), true, warnings)).toBe(5);
+    expect(stalledDaysToCheck(0, sel({}), true, warnings)).toBe(0);
+    expect(stalledDaysToCheck(5, sel({ exclude: ["stalled"] }), true, warnings)).toBe(0);
+    expect(stalledDaysToCheck(5, sel({ include: ["status"] }), true, warnings)).toBe(0);
+    expect(stalledDaysToCheck(5, sel({ include: ["@workflow"] }), true, warnings)).toBe(5);
+    expect(warnings).toEqual([]);
+    expect(stalledDaysToCheck(5, sel({}), false, warnings)).toBe(0);
+    expect(warnings[0]).toContain("checked only when the window ends now");
+  });
+
+  test("the report lists unchanged stalled issues after the changes, not as changed", () => {
+    const old = stalledIssue({
+      id: "107",
+      key: "ABC-107",
+      histories: [hist(T0 - 30 * 24 * H, [statusItem("1", "2")])],
+      comments: [],
+    });
+    const r = sampleReport([stalledIssue(), old], { stalledDays: 5 });
+    expect(r.summary).toMatchObject({ issues: 4, stalled: 2, attention: 5 });
+    expect(r.stalledDays).toBe(5);
+    expect(r.attention.slice(-2).map((a) => [a.issueKey, a.code])).toEqual([
+      ["ABC-107", "stalled"],
+      ["ABC-106", "stalled"],
+    ]);
+    expect(r.issues.slice(-2).map((d) => [d.key, d.unchanged, d.changes.length])).toEqual([
+      ["ABC-107", true, 0],
+      ["ABC-106", true, 0],
+    ]);
+    // Without the rule (off, not selected or a past window) nothing is added.
+    expect(sampleReport([stalledIssue()]).summary).toMatchObject({ issues: 4, stalled: 0, attention: 3 });
+    // Display copies keep the longest stalled per scope and count the rest.
+    const trimmed = trimStalled(r, 1);
+    expect(trimmed.issues.map((d) => d.key)).not.toContain("ABC-106");
+    expect(trimmed.stalledHidden).toEqual({ "board:1": 1 });
+    expect(trimStalled(trimmed, 1)).toBe(trimmed);
   });
 });

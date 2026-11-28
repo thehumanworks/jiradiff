@@ -19,7 +19,8 @@ stdenvNoCC.mkDerivation {
     inherit root;
     fileset = lib.fileset.unions [
       ../src
-      ../test
+      # The property tests need @hegeldev/hegel from node_modules, which the sandbox does not have.
+      (lib.fileset.difference ../test ../test/property)
       ../package.json
       ../tsconfig.json
     ];

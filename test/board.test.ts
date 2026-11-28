@@ -9,8 +9,14 @@ import { sampleReport } from "./sample.ts";
 
 const plain = new Painter("none");
 const visible = (s: string): number => strWidth(s.replace(/\x1b\[[0-9;]*m/g, ""));
-const extras = (over: Partial<BoardExtras> = {}): BoardExtras => ({ counts: new Map([["board:1", [5, 7, 3, 12]]]), cards: new Map(), warnings: [], ...over });
-const cardsOf = (b: ReturnType<typeof buildBoard>, name: string): string[] => b.columns.find((c) => c.name === name)!.cards.map((c) => `${c.kind} ${c.key} ${c.note}`);
+const extras = (over: Partial<BoardExtras> = {}): BoardExtras => ({
+  counts: new Map([["board:1", [5, 7, 3, 12]]]),
+  cards: new Map(),
+  warnings: [],
+  ...over,
+});
+const cardsOf = (b: ReturnType<typeof buildBoard>, name: string): string[] =>
+  b.columns.find((c) => c.name === name)!.cards.map((c) => `${c.kind} ${c.key} ${c.note}`);
 
 describe("board model", () => {
   test("cards go to their column at the end; moves leave a ghost where the card was", () => {
@@ -18,11 +24,14 @@ describe("board model", () => {
     expect(b.columns.map((c) => c.name)).toEqual(["To Do", "In Progress", "Review", "Done"]);
     expect(cardsOf(b, "To Do")).toEqual(["added ABC-102 new · Cara Diaz"]);
     expect(cardsOf(b, "In Progress")).toEqual([
-      "moved ABC-103 from Review · Assignee, Fix versions, Story Points",
+      "moved ABC-103 6d 4h in column Review · Assignee, Fix versions, Story Points",
       "gone ABC-101 moved to Review",
       "gone ABC-104 left the board · now Closed",
     ]);
-    expect(cardsOf(b, "Review")).toEqual(["moved ABC-101 from In Progress · Due date, Labels, Description · 1 comment", "gone ABC-103 moved to In Progress"]);
+    expect(cardsOf(b, "Review")).toEqual([
+      "moved ABC-101 3d 6h in column In Progress · Due date, Labels, Description · 1 comment",
+      "gone ABC-103 moved to In Progress",
+    ]);
     expect(cardsOf(b, "Done")).toEqual([]);
     const moved = b.columns[1]!.cards[0]!;
     expect(moved.back).toBe(true);
@@ -41,7 +50,22 @@ describe("board model", () => {
   });
 
   test("--all-cards adds unchanged cards in their column, and counts what is shown", () => {
-    const cards = new Map([["board:1", [{ key: "ABC-200", summary: "Old work", url: "u", statusId: "4", status: "Done", statusCategory: "done" as const, assignee: null }]]]);
+    const cards = new Map([
+      [
+        "board:1",
+        [
+          {
+            key: "ABC-200",
+            summary: "Old work",
+            url: "u",
+            statusId: "4",
+            status: "Done",
+            statusCategory: "done" as const,
+            assignee: null,
+          },
+        ],
+      ],
+    ]);
     const b = buildBoard(sampleReport(), "board:1", { extras: extras({ cards }) });
     expect(cardsOf(b, "Done")).toEqual(["same ABC-200 Unassigned"]);
     expect(b.allCards).toBe(true);
@@ -55,6 +79,10 @@ describe("board model", () => {
     expect(b.byStatus).toBe(true);
     expect(b.note).toBe("Not a board: one column per status.");
     expect(b.columns.map((c) => c.name)).toEqual(["To Do", "In Progress", "Review"]);
+    // A moved card shows how long it was in its start status before it first left it (not the board column's 3d 6h).
+    expect(cardsOf(b, "Review")[0]).toBe(
+      "moved ABC-101 3d 4h in status In Progress · Due date, Labels, Description · 1 comment",
+    );
   });
 
   test("scrum boards say what their counts cover", () => {
@@ -115,14 +143,34 @@ describe("board layout", () => {
     // A column the moves leave free takes its next card on the same row.
     expect(pos("ABC-102", "added").line).toBe(pos("ABC-103", "moved").line);
     // Cards come column by column, top to bottom.
-    expect(cards.map((c) => `${c.column} ${c.key} ${c.kind}`)).toEqual(["0 ABC-102 added", "1 ABC-103 moved", "1 ABC-101 gone", "1 ABC-104 gone", "2 ABC-103 gone", "2 ABC-101 moved"]);
+    expect(cards.map((c) => `${c.column} ${c.key} ${c.kind}`)).toEqual([
+      "0 ABC-102 added",
+      "1 ABC-103 moved",
+      "1 ABC-101 gone",
+      "1 ABC-104 gone",
+      "2 ABC-103 gone",
+      "2 ABC-101 moved",
+    ]);
   });
 
   test("long moves run through the columns between; moves that share no column share a row", () => {
     const mv = (n: number, from: string, to: string): IssueRecord =>
-      issue({ id: String(n), key: `ABC-${n}`, summary: `Move ${n}`, url: `u${n}`, status: STATUSES.find((s) => s.id === to)!, histories: [hist(T0 + H, [statusItem(from, to)], human("Ann"))] });
+      issue({
+        id: String(n),
+        key: `ABC-${n}`,
+        summary: `Move ${n}`,
+        url: `u${n}`,
+        status: STATUSES.find((s) => s.id === to)!,
+        histories: [hist(T0 + H, [statusItem(from, to)], human("Ann"))],
+      });
     // ABC-120 goes to Closed, a status on no column: the arrow ends in "Not on the board".
-    const r = sampleReport([mv(110, "1", "4"), mv(111, "1", "2"), mv(112, "3", "4"), mv(113, "4", "1"), mv(120, "2", "6")]);
+    const r = sampleReport([
+      mv(110, "1", "4"),
+      mv(111, "1", "2"),
+      mv(112, "3", "4"),
+      mv(113, "4", "1"),
+      mv(120, "2", "6"),
+    ]);
     const b = buildBoard(r, "board:1", { extras: extras() });
     const { lines, cards } = layoutBoard(plain, b, { width: 120 });
     const line = (key: string): string => lines[cards.find((c) => c.key === key && c.kind === "moved")!.line]!;
@@ -131,8 +179,13 @@ describe("board layout", () => {
     expect(line("ABC-111")).toBe(line("ABC-112"));
     expect(line("ABC-111")).toMatch(/^│− ABC-111 +──▶│→ ABC-111 +│− ABC-112 +──▶│→ ABC-112 *$/);
     const wide = layoutBoard(plain, b, { width: 150 });
-    expect(wide.lines[wide.cards.find((c) => c.key === "ABC-120" && c.kind === "moved")!.line]).toMatch(/│− ABC-120 +─{30,}▶│→ ABC-120 *$/);
-    expect(b.columns.at(-1)!.cards.find((c) => c.key === "ABC-120")!.move).toEqual({ from: "In Progress", to: "Not on the board" });
+    expect(wide.lines[wide.cards.find((c) => c.key === "ABC-120" && c.kind === "moved")!.line]).toMatch(
+      /│− ABC-120 +─{30,}▶│→ ABC-120 *$/,
+    );
+    expect(b.columns.at(-1)!.cards.find((c) => c.key === "ABC-120")!.move).toEqual({
+      from: "In Progress",
+      to: "Not on the board",
+    });
     for (const w of [60, 90, 120, 200]) {
       for (const l of layoutBoard(new Painter("truecolor"), b, { width: w }).lines) expect(visible(l)).toBe(w);
     }
@@ -150,14 +203,17 @@ describe("board layout", () => {
 
   test("renderBoards prints the legend and one board per scope", () => {
     const out = renderBoards(sampleReport(), plain, { width: 120, brief: false, extras: extras() });
-    expect(out).toContain("+ new or joined  → moved here  ← moved back  ~ changed  − was here: moved away or left  ─▶ move  !n needs attention");
+    expect(out).toContain(
+      "+ new or joined  → moved here  ← moved back  ~ changed  − was here: moved away or left  ─▶ move  !n needs attention",
+    );
     expect(out).toContain("━━ Team board (board 1)");
     expect(out).not.toContain("\x1b");
   });
 });
 
 describe("board view in the viewer", () => {
-  const viewer = (): Viewer => new Viewer(sampleReport(), plain, { split: null, context: 3, maxRows: 400, mode: "board", extras: extras() });
+  const viewer = (): Viewer =>
+    new Viewer(sampleReport(), plain, { split: null, context: 3, maxRows: 400, mode: "board", extras: extras() });
 
   test("arrows move between columns and cards; Enter shows the card in the diff view; v goes back", () => {
     const v = viewer();

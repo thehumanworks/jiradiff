@@ -7,7 +7,10 @@ import { didYouMean, sameName, suggest } from "./suggest.ts";
 import type { Scope } from "./types.ts";
 
 export function stripOrderBy(jql: string): string {
-  return jql.replace(/\s+order\s+by\s+[\s\S]*$/i, "").replace(/^\s*order\s+by\s+[\s\S]*$/i, "").trim();
+  return jql
+    .replace(/\s+order\s+by\s+[\s\S]*$/i, "")
+    .replace(/^\s*order\s+by\s+[\s\S]*$/i, "")
+    .trim();
 }
 
 export function andJql(...parts: Array<string | undefined>): string {
@@ -64,13 +67,20 @@ async function pickByName<T>(
     const same = sameName(token, candidates, names);
     if (same.length === 1) return same[0]!;
     const more = candidates.length > 10 ? `\n  ... and ${candidates.length - 10} more` : "";
-    throw new UsageError(`More than one ${kind} matches "${token}". Use the id:\n${candidates.slice(0, 10).map((c) => `  ${describe(c)}`).join("\n")}${more}`);
+    throw new UsageError(
+      `More than one ${kind} matches "${token}". Use the id:\n${candidates
+        .slice(0, 10)
+        .map((c) => `  ${describe(c)}`)
+        .join("\n")}${more}`,
+    );
   }
   const everything = await all();
   const same = sameName(token, everything, names);
   if (same.length === 1) return same[0]!;
   const hints = suggest(token, everything, names).map(short);
-  throw new UsageError(`No ${kind} matches "${token}".${didYouMean(hints)} Run "jiradiff ${listCommand}" to list them.`);
+  throw new UsageError(
+    `No ${kind} matches "${token}".${didYouMean(hints)} Run "jiradiff ${listCommand}" to list them.`,
+  );
 }
 
 async function resolveBoardId(client: JiraClient, token: string | number): Promise<number> {
@@ -89,7 +99,10 @@ async function resolveBoardId(client: JiraClient, token: string | number): Promi
   return board.id;
 }
 
-async function resolveFilter(client: JiraClient, token: string | number): Promise<{ id: string; name: string; jql: string }> {
+async function resolveFilter(
+  client: JiraClient,
+  token: string | number,
+): Promise<{ id: string; name: string; jql: string }> {
   const raw = String(token).trim();
   if (/^\d+$/.test(raw)) {
     const f = await client.filterJql(raw);

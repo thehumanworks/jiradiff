@@ -12,7 +12,16 @@ import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
-import { UsageError, envClient, hasScopeArgs, loadReport, runChangedFields, runLookup, type ClientFactory, type DiffArgs } from "./service.ts";
+import {
+  UsageError,
+  envClient,
+  hasScopeArgs,
+  loadReport,
+  runChangedFields,
+  runLookup,
+  type ClientFactory,
+  type DiffArgs,
+} from "./service.ts";
 import { VERSION } from "./version.ts";
 
 /** Protocol versions this server speaks, newest first. */
@@ -45,13 +54,17 @@ const SCOPE: Json = {
 };
 
 const WINDOW: Json = {
-  since: str('Start of the window ("B"). Examples: "24h", "7d", "yesterday", "monday", "2026-11-01", "2026-11-01 09:00", ISO 8601. Default: 24 hours before `until`.'),
+  since: str(
+    'Start of the window ("B"). Examples: "24h", "7d", "yesterday", "monday", "2026-11-01", "2026-11-01 09:00", ISO 8601. Default: 24 hours before `until`.',
+  ),
   until: str('End of the window ("A"). Same formats. Default: now.'),
   timezone: str("IANA time zone for reading and showing times. Default: the config file's, else the Jira user's."),
 };
 
 const FIELDS: Json = {
-  fields: strs('Only these fields: names, ids, globs ("Date-In*") or groups (@workflow, @people, @dates, @content, @planning, @links, @time, @other). See list_fields.'),
+  fields: strs(
+    'Only these fields: names, ids, globs ("Date-In*") or groups (@workflow, @people, @dates, @content, @planning, @links, @time, @other). See list_fields.',
+  ),
   exclude: strs("Hide these fields (same forms as `fields`)."),
   all_fields: bool("Also show fields hidden by default (Rank and similar noise)."),
   ignore_bots: bool("Hide fields that only apps (Automation, integrations) changed."),
@@ -75,7 +88,7 @@ export const TOOLS: Tool[] = [
     description:
       "What changed in Jira between two times for boards, saved filters, projects or JQL: per issue, the net change of each field " +
       "(status and board column, assignee, due dates, description, ...), issues that are new, joined or left the scope, comments, " +
-      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, ...). Read-only. Default window: the last 24 hours. " +
+      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, ...). Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
       "Use brief=true on large scopes to get only the summary and the attention list.",
     inputSchema: {
@@ -84,11 +97,25 @@ export const TOOLS: Tool[] = [
         ...SCOPE,
         ...WINDOW,
         ...FIELDS,
-        mode: { type: "string", enum: ["net", "log"], description: "net (default): the net change per field. log: every change in time order." },
-        format: { type: "string", enum: ["json", "markdown", "text", "board"], description: "Output format. Default json." },
+        mode: {
+          type: "string",
+          enum: ["net", "log"],
+          description: "net (default): the net change per field. log: every change in time order.",
+        },
+        format: {
+          type: "string",
+          enum: ["json", "markdown", "text", "board"],
+          description: "Output format. Default json.",
+        },
         brief: bool("Only the summary and the 'needs attention' list."),
         all_cards: bool("format=board: also list unchanged cards, not only their count per column."),
         max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Needs attention 'stalled': in-progress issues with no change or comment for this many days (default 5, 0 turns it off). Checked only when the window ends now.",
+        },
       },
       additionalProperties: false,
     },
@@ -97,8 +124,17 @@ export const TOOLS: Tool[] = [
   {
     name: "list_boards",
     title: "List boards",
-    description: "Jira boards (id, type, project, name), for the `boards` argument of jira_diff. details=true adds each board's filter and JQL.",
-    inputSchema: { type: "object", properties: { name: str("Part of the board name."), project: str("Only boards of this project key."), details: bool("Add each board's saved filter and JQL (slower).") }, additionalProperties: false },
+    description:
+      "Jira boards (id, type, project, name), for the `boards` argument of jira_diff. details=true adds each board's filter and JQL.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: str("Part of the board name."),
+        project: str("Only boards of this project key."),
+        details: bool("Add each board's saved filter and JQL (slower)."),
+      },
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
@@ -112,7 +148,11 @@ export const TOOLS: Tool[] = [
     name: "list_projects",
     title: "List projects",
     description: "Projects (key, name, type, lead), for the `projects` argument of jira_diff.",
-    inputSchema: { type: "object", properties: { name: str("Part of the project key or name.") }, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: { name: str("Part of the project key or name.") },
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
@@ -121,28 +161,51 @@ export const TOOLS: Tool[] = [
     description:
       "Every Jira field (name, id, group), for the `fields` and `exclude` arguments of jira_diff. " +
       "With a scope (boards, filters, projects, jql or view) and a window, lists only the fields that changed there, with counts.",
-    inputSchema: { type: "object", properties: { name: str("Part of the field name or id."), ...SCOPE, ...WINDOW, all_fields: FIELDS.all_fields }, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: { name: str("Part of the field name or id."), ...SCOPE, ...WINDOW, all_fields: FIELDS.all_fields },
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
     name: "list_versions",
     title: "List fix versions",
-    description: "Fix versions of a project (open ones; all=true adds released and archived), for JQL in `jql` or `where`.",
-    inputSchema: { type: "object", properties: { project: str("Project key."), name: str("Part of the version name."), all: bool("Include released and archived versions.") }, required: ["project"], additionalProperties: false },
+    description:
+      "Fix versions of a project (open ones; all=true adds released and archived), for JQL in `jql` or `where`.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: str("Project key."),
+        name: str("Part of the version name."),
+        all: bool("Include released and archived versions."),
+      },
+      required: ["project"],
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
     name: "list_statuses",
     title: "List statuses",
     description: "Statuses and their category, for JQL in `jql` or `where`.",
-    inputSchema: { type: "object", properties: { project: str("Only the statuses of this project key."), name: str("Part of the status name.") }, additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: { project: str("Only the statuses of this project key."), name: str("Part of the status name.") },
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
     name: "list_users",
     title: "Find users",
     description: "Users matching a name, with their account ids, for JQL in `jql` or `where`.",
-    inputSchema: { type: "object", properties: { name: str("Part of the user's name or email.") }, required: ["name"], additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: { name: str("Part of the user's name or email.") },
+      required: ["name"],
+      additionalProperties: false,
+    },
     annotations: READ_ONLY,
   },
   {
@@ -155,7 +218,8 @@ export const TOOLS: Tool[] = [
   {
     name: "attention_rules",
     title: "Needs-attention rules",
-    description: "The rules that mark a change as needing attention, with their codes (as used in jira_diff's attention list).",
+    description:
+      "The rules that mark a change as needing attention, with their codes (as used in jira_diff's attention list).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { ...READ_ONLY, openWorldHint: false },
   },
@@ -167,12 +231,17 @@ const list = (v: unknown): string[] | undefined => {
   return arr.map((x) => String(x)).filter((x) => x.trim() !== "");
 };
 const text = (v: unknown): string | undefined => (v === undefined || v === null || v === "" ? undefined : String(v));
-const flag = (v: unknown): boolean | undefined => (v === undefined || v === null ? undefined : v === true || v === "true" || v === 1);
+const flag = (v: unknown): boolean | undefined =>
+  v === undefined || v === null ? undefined : v === true || v === "true" || v === 1;
 
 /** Tool arguments (snake_case, JSON types) to the options of a diff. */
 export function diffArgsFrom(a: Json): DiffArgs {
   const max = a.max_issues;
-  if (max !== undefined && (!Number.isInteger(Number(max)) || Number(max) < 1)) throw new UsageError("max_issues needs a whole number of at least 1.");
+  if (max !== undefined && (!Number.isInteger(Number(max)) || Number(max) < 1))
+    throw new UsageError("max_issues needs a whole number of at least 1.");
+  const stalled = a.stalled_days;
+  if (stalled !== undefined && (!Number.isInteger(Number(stalled)) || Number(stalled) < 0))
+    throw new UsageError("stalled_days needs a whole number of at least 0.");
   return {
     board: list(a.boards),
     filter: list(a.filters),
@@ -191,6 +260,7 @@ export function diffArgsFrom(a: Json): DiffArgs {
     log: a.mode === "log" ? true : undefined,
     "all-cards": flag(a.all_cards),
     "max-issues": max === undefined ? undefined : String(max),
+    "stalled-days": stalled === undefined ? undefined : String(stalled),
   };
 }
 
@@ -259,7 +329,10 @@ export class McpServer {
         case "tools/list":
           return this.result(id, { tools: TOOLS });
         case "tools/call":
-          return this.result(id, await this.call(String(params.name ?? ""), isObj(params.arguments) ? params.arguments : {}));
+          return this.result(
+            id,
+            await this.call(String(params.name ?? ""), isObj(params.arguments) ? params.arguments : {}),
+          );
         default:
           return this.error(id, -32601, `Method not found: ${m.method}`);
       }
@@ -283,8 +356,12 @@ export class McpServer {
     try {
       return { content: [{ type: "text", text: await this.run(name, args) }] };
     } catch (err) {
-      if (err instanceof UsageError || err instanceof JiraError) return { content: [{ type: "text", text: err.message }], isError: true };
-      return { content: [{ type: "text", text: `jiradiff error: ${(err as Error).message ?? String(err)}` }], isError: true };
+      if (err instanceof UsageError || err instanceof JiraError)
+        return { content: [{ type: "text", text: err.message }], isError: true };
+      return {
+        content: [{ type: "text", text: `jiradiff error: ${(err as Error).message ?? String(err)}` }],
+        isError: true,
+      };
     }
   }
 
@@ -298,7 +375,8 @@ export class McpServer {
       case "jira_diff": {
         const args = diffArgsFrom(a);
         const format = text(a.format) ?? "json";
-        if (!["json", "markdown", "text", "board"].includes(format)) throw new UsageError(`Unknown format "${format}". Use json, markdown, text or board.`);
+        if (!["json", "markdown", "text", "board"].includes(format))
+          throw new UsageError(`Unknown format "${format}". Use json, markdown, text or board.`);
         const brief = Boolean(flag(a.brief));
         const { report, boardExtras } = await loadReport(args, config, this.log, this.makeClient);
         if (format === "markdown") return renderMarkdown(report, { brief, textLines: 8 });
@@ -310,7 +388,21 @@ export class McpServer {
         const json = renderJson(report);
         if (!brief) return json;
         const full = JSON.parse(json) as Json;
-        return JSON.stringify({ schemaVersion: full.schemaVersion, mode: full.mode, site: full.site, window: full.window, scopes: full.scopes, summary: full.summary, attention: full.attention, warnings: full.warnings }, null, 2);
+        return JSON.stringify(
+          {
+            schemaVersion: full.schemaVersion,
+            mode: full.mode,
+            site: full.site,
+            window: full.window,
+            scopes: full.scopes,
+            summary: full.summary,
+            stalledDays: full.stalledDays,
+            attention: full.attention,
+            warnings: full.warnings,
+          },
+          null,
+          2,
+        );
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);
@@ -327,8 +419,14 @@ export class McpServer {
       case "list_fields": {
         const args = diffArgsFrom(a);
         const nameFilter = text(a.name);
-        if (hasScopeArgs(args)) return listingText(await runChangedFields(args, config, nameFilter, this.log, this.makeClient));
-        return listingText(await fieldCatalogListing(this.makeClient(), { name: nameFilter, defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE }));
+        if (hasScopeArgs(args))
+          return listingText(await runChangedFields(args, config, nameFilter, this.log, this.makeClient));
+        return listingText(
+          await fieldCatalogListing(this.makeClient(), {
+            name: nameFilter,
+            defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
+          }),
+        );
       }
       case "list_views":
         return listingText(viewsListing(config, this.o.configPath));

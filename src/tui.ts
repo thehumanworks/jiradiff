@@ -8,7 +8,17 @@ import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
 import { boardLegend, buildBoard, layoutBoard, type CardPos } from "./render/board.ts";
-import { LETTER_ROLE, columnHeader, compose, issueView, layoutIssue, scopeRule, type IssueView, type Part, type ViewOptions } from "./render/visual.ts";
+import {
+  LETTER_ROLE,
+  columnHeader,
+  compose,
+  issueView,
+  layoutIssue,
+  scopeRule,
+  type IssueView,
+  type Part,
+  type ViewOptions,
+} from "./render/visual.ts";
 import { formatDateTime, formatDuration } from "./time.ts";
 
 export type Key = { name: string } | { mouse: "wheelup" | "wheeldown" | "click"; x: number; y: number };
@@ -157,12 +167,13 @@ export class Viewer {
   readonly o: ViewerOptions;
 
   constructor(report: Report, p: Painter, o: ViewerOptions) {
+    // Not trimmed for stalled work (see trimStalled): the viewer scrolls, and its counts match the summary.
     this.report = report;
     this.p = p;
     this.o = o;
     this.split = o.split;
     this.mode = o.mode ?? "diff";
-    this.all = report.issues.map((d) => issueView(d, report, o));
+    this.all = this.report.issues.map((d) => issueView(d, this.report, o));
   }
 
   // -------------------------------------------------------------------------------------------
@@ -252,7 +263,9 @@ export class Viewer {
       else if (key.mouse === "wheeldown") this.boardScroll(3);
       else {
         const line = this.boardTop + key.y - 2;
-        const hit = nav.findIndex((c) => line >= c.line && line < c.line + c.height && key.x >= c.x && key.x < c.x + c.width);
+        const hit = nav.findIndex(
+          (c) => line >= c.line && line < c.line + c.height && key.x >= c.x && key.x < c.x + c.width,
+        );
         if (hit >= 0 && hit === i) this.showDetails(cur);
         else if (hit >= 0) this.selectCard(hit);
       }
@@ -360,7 +373,10 @@ export class Viewer {
       }
     }
     if (!views.length) {
-      lines.push("", this.attentionOnly ? "  No issue needs attention. Press a to show all issues." : "  No changes in this window.");
+      lines.push(
+        "",
+        this.attentionOnly ? "  No issue needs attention. Press a to show all issues." : "  No changes in this window.",
+      );
     }
     this.cache = { key, lines, starts };
     return this.cache;
@@ -499,13 +515,14 @@ export class Viewer {
         break;
       case "a": {
         this.attentionOnly = !this.attentionOnly;
-        const n = this.visible().length;
         this.index = 0;
         this.top = 0;
         this.cardId = null;
         this.boardTop = 0;
         if (this.mode === "board") this.selectCard(0);
-        this.message = this.attentionOnly ? `${plural(n, "issue")} need${n === 1 ? "s" : ""} attention` : "All issues";
+        this.message = this.attentionOnly
+          ? `${plural(this.report.summary.attention, "issue")} need${this.report.summary.attention === 1 ? "s" : ""} attention`
+          : "All issues";
         break;
       }
       case "o":
@@ -531,11 +548,21 @@ export class Viewer {
     const scopes = r.scopes.map((s) => s.title).join(", ");
     const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)})`;
     const right = ` ${plural(r.summary.issues, "issue")} · ${r.summary.attention} need attention `;
-    const tab = (name: string, mode: ViewMode): Part => (this.mode === mode ? [`[${name}]`, "selKey"] : [` ${name} `, "bar"]);
-    const left: Part[] = [[" jiradiff ", "barBold"], tab("Diff", "diff"), tab("Board", "board"), ["  ", "bar"], [window, "bar"], ["  ", "bar"], [sanitize(scopes, true), "bar"]];
+    const tab = (name: string, mode: ViewMode): Part =>
+      this.mode === mode ? [`[${name}]`, "selKey"] : [` ${name} `, "bar"];
+    const left: Part[] = [
+      [" jiradiff ", "barBold"],
+      tab("Diff", "diff"),
+      tab("Board", "board"),
+      ["  ", "bar"],
+      [window, "bar"],
+      ["  ", "bar"],
+      [sanitize(scopes, true), "bar"],
+    ];
     const leftW = left.reduce((n, [t]) => n + strWidth(t), 0);
     const room = this.width - strWidth(right);
-    if (leftW > room) return compose(this.p, [...left.slice(0, 5), ["", "bar"]], room, "bar") + this.p.paint(right, "bar");
+    if (leftW > room)
+      return compose(this.p, [...left.slice(0, 5), ["", "bar"]], room, "bar") + this.p.paint(right, "bar");
     return compose(this.p, left, room, "bar") + this.p.paint(right, "bar");
   }
 
@@ -552,7 +579,8 @@ export class Viewer {
     const v = views[this.index];
     const s = this.stream();
     const g = this.geometry();
-    const pct = s.lines.length <= g.streamH ? 100 : Math.min(100, Math.round(((this.top + g.streamH) / s.lines.length) * 100));
+    const pct =
+      s.lines.length <= g.streamH ? 100 : Math.min(100, Math.round(((this.top + g.streamH) / s.lines.length) * 100));
     const pos = v ? ` ${v.diff.key}  ${this.index + 1}/${views.length}  ${pct}% ` : " ";
     const hint = " ↓↑ scroll  n/p issue  s layout  a attention  o open  ? help  q quit";
     const left: Part = this.message ? [` ${this.message}`, "warn"] : [hint, "muted"];
@@ -606,10 +634,32 @@ export class Viewer {
     const lines = [
       compose(this.p, [["  Keys", "bold"]], width),
       "",
-      ...HELP.map(([k, d]) => compose(this.p, [[`  ${k}`.padEnd(keyW), "hunk"], [d, null]], width)),
+      ...HELP.map(([k, d]) =>
+        compose(
+          this.p,
+          [
+            [`  ${k}`.padEnd(keyW), "hunk"],
+            [d, null],
+          ],
+          width,
+        ),
+      ),
       "",
-      compose(this.p, [["  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · !n needs attention", "muted"]], width),
-      compose(this.p, [["  Left side: value at the start of the window (before). Right side: value at the end (after).", "muted"]], width),
+      compose(
+        this.p,
+        [
+          [
+            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · !n needs attention",
+            "muted",
+          ],
+        ],
+        width,
+      ),
+      compose(
+        this.p,
+        [["  Left side: value at the start of the window (before). Right side: value at the end (after).", "muted"]],
+        width,
+      ),
     ];
     return Array.from({ length: rows }, (_, k) => lines[k] ?? " ".repeat(width));
   }
@@ -624,7 +674,10 @@ export class Viewer {
       this.boardScroll(0);
       const body = this.help
         ? this.helpLines(h + 1, width)
-        : [boardLegend(this.p, width), ...Array.from({ length: h }, (_, k) => s.lines[this.boardTop + k] || " ".repeat(width))];
+        : [
+            boardLegend(this.p, width),
+            ...Array.from({ length: h }, (_, k) => s.lines[this.boardTop + k] || " ".repeat(width)),
+          ];
       return [this.topBar(), ...body, this.footer()];
     }
     const g = this.geometry();
@@ -632,9 +685,10 @@ export class Viewer {
     this.top = Math.min(this.top, this.maxTop());
     const main = this.help
       ? this.helpLines(g.bodyH, g.mainW)
-      : [columnHeader(this.p, this.report, { width: g.mainW, split: g.split }), ...Array.from({ length: g.streamH }, (_, k) => s.lines[this.top + k] ?? " ".repeat(g.mainW))].map(
-          (l) => (l === "" ? " ".repeat(g.mainW) : l),
-        );
+      : [
+          columnHeader(this.p, this.report, { width: g.mainW, split: g.split }),
+          ...Array.from({ length: g.streamH }, (_, k) => s.lines[this.top + k] ?? " ".repeat(g.mainW)),
+        ].map((l) => (l === "" ? " ".repeat(g.mainW) : l));
     const side = g.sideW ? this.sideLines(g.bodyH, g.sideW) : [];
     const divider = this.p.paint("│", "muted");
     const body = main.map((l, k) => (g.sideW ? `${side[k]}${divider}${l}` : l));
@@ -652,7 +706,11 @@ export function isWsl(release: string = osRelease(), env: NodeJS.ProcessEnv = pr
  * browser is rarely set up, so the link goes to the Windows browser: through wslview (wslu) if present,
  * else through explorer.exe, also by its full path for when the Windows PATH is not appended.
  */
-export function browserCommands(url: string, platform: NodeJS.Platform = process.platform, wsl: boolean = isWsl()): [string, string[]][] {
+export function browserCommands(
+  url: string,
+  platform: NodeJS.Platform = process.platform,
+  wsl: boolean = isWsl(),
+): [string, string[]][] {
   if (platform === "darwin") return [["open", [url]]];
   if (platform === "win32") return [["cmd", ["/c", "start", "", url]]];
   const xdg: [string, string[]] = ["xdg-open", [url]];
@@ -663,7 +721,10 @@ export function browserCommands(url: string, platform: NodeJS.Platform = process
 /** Open a link with the first browser opener that starts; `onError` runs if none does. */
 export function openUrl(url: string, onError: () => void, commands: [string, string[]][] = browserCommands(url)): void {
   const [first, ...rest] = commands;
-  if (!first) return onError();
+  if (!first) {
+    onError();
+    return;
+  }
   const next = (): void => openUrl(url, onError, rest);
   try {
     const child = spawn(first[0], first[1], { stdio: "ignore", detached: true });

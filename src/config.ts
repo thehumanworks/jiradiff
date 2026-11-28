@@ -17,8 +17,10 @@ export interface ViewConfig {
   until?: string;
   ignoreBots?: boolean;
   mode?: "net" | "log";
-  /** split, unified, compact or auto (see --display). */
+  /** split, unified, compact, board or auto (see --display). */
   display?: string;
+  /** Days without activity for the stalled rule (see --stalled-days); 0 turns it off. */
+  stalledDays?: number;
 }
 
 export interface FileConfig {
@@ -27,10 +29,12 @@ export interface FileConfig {
   /** Added to the built-in default exclusions for every run. */
   exclude?: string[];
   ignoreBots?: boolean;
-  /** Default for --display: split, unified, compact or auto. */
+  /** Default for --display: split, unified, compact, board or auto. */
   display?: string;
   /** dark or light terminal background. */
   theme?: string;
+  /** Default for --stalled-days. */
+  stalledDays?: number;
   /** View used when no --board, --project, --jql or --view is given. */
   defaultView?: string;
   views?: Record<string, ViewConfig>;
@@ -66,7 +70,11 @@ export function credentialsFromEnv(env: Record<string, string | undefined> = pro
   let baseUrl = pick("ATLASSIAN_BASE_URL", "JIRA_BASE_URL", "TWG_SITE");
   const email = pick("ATLASSIAN_API_USERNAME", "JIRA_EMAIL", "TWG_USER");
   const token = pick("ATLASSIAN_API_TOKEN", "JIRA_API_TOKEN", "TWG_TOKEN");
-  const missing = [!baseUrl && "ATLASSIAN_BASE_URL", !email && "ATLASSIAN_API_USERNAME", !token && "ATLASSIAN_API_TOKEN"].filter(Boolean);
+  const missing = [
+    !baseUrl && "ATLASSIAN_BASE_URL",
+    !email && "ATLASSIAN_API_USERNAME",
+    !token && "ATLASSIAN_API_TOKEN",
+  ].filter(Boolean);
   if (missing.length) {
     throw new Error(
       `Missing Jira credentials: ${missing.join(", ")}.\n` +
