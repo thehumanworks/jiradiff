@@ -26,7 +26,7 @@ import { renderBoards } from "./render/board.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
-import { newToken, queryFromArgs, serve } from "./server.ts";
+import { newToken, queryFromArgs, serve, startLink } from "./server.ts";
 import { didYouMean, suggest } from "./suggest.ts";
 
 export { VERSION };
@@ -68,6 +68,7 @@ Scope (repeat or comma-separate; combine freely)
 Window (the diff is from --since to --until)
   -s, --since <time>        Start ("B"). Default: 24h before --until
   -u, --until <time>        End ("A"). Default: now
+                            --from and --to are other names for --since, --until
                             Times: now, 24h, 3d, 2w, yesterday, today, monday,
                             2026-11-25, "2026-11-25 09:00", 2026-11-25T09:00:00Z.
                             Relative --since values count back from --until.
@@ -99,12 +100,14 @@ Output
       --all-cards           Board view: also show unchanged cards (dimmed),
                             not only their count per column
       --color <when>        auto (default), always (for less -R), never
-      --theme <t>           dark (default) or light terminal background
+      --theme <t>           dark or light terminal background (default:
+                            config theme, then JIRADIFF_THEME, then a guess
+                            from COLORFGBG, else dark)
       --width <n>           Line width (default: the terminal width, else 120)
       --log                 Every change in time order, instead of the net change
       --brief               Summary and "needs attention" only
-      --text-lines <n>      Lines shown per long text field (default 4 compact,
-                            30 split / unified)
+      --text-lines <n>      Lines shown per long text field (default 4 compact
+                            and markdown, 30 split / unified, 60 html, 400 ui)
       --max-issues <n>      Issue limit per scope (default 2000)
       --no-color            No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
@@ -132,7 +135,8 @@ Web view (jiradiff serve)
       --tls-key <file>      ... and this private key
 
 Credentials (environment): ATLASSIAN_BASE_URL, ATLASSIAN_API_USERNAME,
-ATLASSIAN_API_TOKEN (or TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
+ATLASSIAN_API_TOKEN (or JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN, or
+TWG_SITE, TWG_USER, TWG_TOKEN). With Doppler:
   doppler run --project tools --config atlassian -- jiradiff --board 42
 
 Examples
@@ -268,10 +272,9 @@ async function runServe(args: Args, config: FileConfig, configPath: string | nul
     log: args.verbose ? log : (s) => (s.startsWith("serve:") ? log(s) : undefined),
   });
   const exposed = !["127.0.0.1", "localhost", "::1"].includes(host);
-  const query = queryFromArgs(args).toString();
   log(`jiradiff ${VERSION}: web view of Jira (read-only) at ${running.url}. Ctrl-C stops it.`);
-  log(`Open this link in your browser (once per browser; it then keeps the token in a cookie):\n  ${running.url}/?${query ? `${query}&` : ""}token=${token}`);
-  if (!query) log("The page asks for a board (or filter, project, JQL) and a time window. To open one directly, start with them: jiradiff serve -b <board> --since monday");
+  log(`Open this link in your browser (once per browser; it then keeps the token in a cookie):\n  ${startLink(running.url, args, token)}`);
+  if (!queryFromArgs(args).toString()) log("The page asks for a board (or filter, project, JQL) and a time window. To open one directly, start with them: jiradiff serve -b <board> --since monday");
   if (exposed) log(`From a phone on the same network, use this computer's address instead of ${host}.`);
   if (exposed && !args["tls-cert"]) log("Note: plain HTTP. Off a trusted network, put it behind HTTPS (--tls-cert/--tls-key, a reverse proxy or a VPN).");
   log(`MCP over HTTP: POST ${running.url}/mcp with "Authorization: Bearer <token>"`);

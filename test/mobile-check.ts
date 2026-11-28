@@ -9,7 +9,7 @@
 //   bun run test:mobile -- --shots out/      # also save screenshots
 //   bun run test:mobile -- "http://127.0.0.1:8787/?board=42&token=..."   # a page from jiradiff serve
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHtml } from "../src/render/html.ts";
@@ -241,6 +241,21 @@ async function main(): Promise<void> {
     }
     for (const p of await layoutProblems(page, true)) fail("phone-360 no-js", p);
     await ctx.close();
+
+    // The README's width from which a four-column board is drawn aligned (the sample board has four).
+    if (!args[0]) {
+      const from = Number(/four columns from (\d+) px wide/.exec(readFileSync(new URL("../README.md", import.meta.url), "utf8"))?.[1]);
+      if (!from) fail("README", 'no "four columns from N px wide" in the layout table');
+      for (const width of from ? [from - 1, from] : []) {
+        const c = await browser.newContext({ viewport: { width, height: 900 }, isMobile: true, hasTouch: true });
+        const p = await c.newPage();
+        await p.goto(`file://${file}`);
+        await p.tap('label[for="v-board"]');
+        const tracks = await p.evaluate(() => getComputedStyle(document.querySelector(".cols")!).gridTemplateColumns.split(" ").length);
+        if ((tracks === 4) !== (width === from)) fail(`tablet-${width}`, `the four-column board has ${tracks} columns side by side; README says it is aligned from ${from} px`);
+        await c.close();
+      }
+    }
   } finally {
     await browser.close();
   }

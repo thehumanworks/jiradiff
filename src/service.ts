@@ -75,10 +75,10 @@ export function parseDisplay(v: string | undefined): Display {
   throw new UsageError(`Unknown --display "${v}". Use split, unified, compact, board or auto.`);
 }
 
-export function positiveInt(v: string | undefined, name: string, dflt: number): number {
+export function positiveInt(v: string | undefined, name: string, dflt: number, min = 0): number {
   if (v === undefined) return dflt;
   const n = Number(v);
-  if (!Number.isInteger(n) || n < 0) throw new UsageError(`${name} needs a whole number, got "${v}".`);
+  if (!Number.isInteger(n) || n < min) throw new UsageError(`${name} needs a whole number${min ? ` of at least ${min}` : ""}, got "${v}".`);
   return n;
 }
 
@@ -183,6 +183,7 @@ export interface Loaded {
 
 export async function load(args: DiffArgs, config: FileConfig, log: (s: string) => void, makeClient: ClientFactory = envClient(args, log)): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
+  positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
   const client = makeClient();
   const now = Date.now();
   const me = await client.myself();
@@ -200,7 +201,7 @@ export async function load(args: DiffArgs, config: FileConfig, log: (s: string) 
     log(`Window ${formatDateTime(since, tz)} → ${formatDateTime(until, tz)} (${tz}); Jira profile zone ${me.timeZone}`);
     for (const s of scopes) log(`Scope ${s.id}: ${s.jql}`);
   }
-  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000) });
+  const collected = await collect(client, scopes, { since, until, jiraTimeZone: me.timeZone || "UTC", maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1) });
   warnings.push(...collected.warnings);
 
   const fieldsKnown = selectableFields(fieldList);
@@ -249,7 +250,7 @@ export async function loadReport(args: DiffArgs, config: FileConfig, log: (s: st
   const boardExtras = async (): Promise<BoardExtras> => {
     const extras = await collectBoardExtras(l.client, l.scopes, {
       allCards: Boolean(args["all-cards"]),
-      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000),
+      maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1),
       untilIsNow: l.ctx.untilIsNow,
     });
     report.warnings.push(...extras.warnings);
