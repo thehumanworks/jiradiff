@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs a project command for a git hook: directly when the dev shell's tools are on PATH,
+# otherwise through `nix develop -c`, so hooks also work when git is called outside the shell.
+# Skip a hook with `git commit --no-verify` / `git push --no-verify`.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+if command -v bun >/dev/null 2>&1 && command -v biome >/dev/null 2>&1; then
+  "$@"
+elif command -v nix >/dev/null 2>&1; then
+  echo "git hook: bun or biome not on PATH; running through nix develop" >&2
+  nix develop --quiet -c "$@"
+else
+  echo "git hook: needs bun and biome (from 'nix develop') or nix itself; skip with --no-verify" >&2
+  exit 1
+fi

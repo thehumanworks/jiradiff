@@ -1,0 +1,40 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  // Code and JSON only: Markdown stays as written.
+  "files": { "includes": ["**/*.ts", "**/*.js", "**/*.json", "**/*.jsonc"] },
+  // Matches the existing code: 2 spaces, double quotes, semicolons, trailing commas.
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always"
+    }
+  },
+  // Sorting imports would rewrite most files' headers.
+  "assist": { "actions": { "source": { "organizeImports": "off" } } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        // `!` marks a value the code has already checked (mostly indexes under noUncheckedIndexedAccess).
+        "noNonNullAssertion": "off",
+        // Style only: concatenation and template strings are both fine.
+        "useTemplate": "off"
+      },
+      "suspicious": {
+        // Jira's REST responses and the test fakes are untyped JSON, read through `any`.
+        "noExplicitAny": "off",
+        // The ANSI and control-character handling matches those characters on purpose.
+        "noControlCharactersInRegex": "off"
+      },
+      "complexity": {
+        // Style only: tests index records by name, and some names need brackets.
+        "useLiteralKeys": "off"
+      }
+    }
+  }
+}

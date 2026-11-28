@@ -3,7 +3,7 @@
 
 import { attentionFor, type Attention, type StalledInfo } from "./attention.ts";
 import {
-  FieldCatalog,
+  type FieldCatalog,
   PSEUDO_FIELDS,
   isDateField,
   jqlFieldTokens,

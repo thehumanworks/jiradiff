@@ -41,7 +41,7 @@ describe("JiraClient", () => {
   });
 
   test("bulk changelog falls back to per-issue requests when unavailable", async () => {
-    const { client, calls } = fakeJira((m, p) => {
+    const { client, calls } = fakeJira((_m, p) => {
       if (p.startsWith("/rest/api/3/changelog/bulkfetch")) return { status: 404, json: { errorMessages: ["nope"] } };
       return { json: { values: [{ id: "9", created: "2026-11-25T13:00:00.000+0000", author: { displayName: "Ann" }, items: [{ field: "status", fieldId: "status", from: "1", fromString: "To Do", to: "2", toString: "In Progress" }] }], isLast: true } };
     });
@@ -68,7 +68,7 @@ describe("collect", () => {
       project: { key: "ABC" },
       comment: { comments: [], total: 2 },
     });
-    const { client, calls } = fakeJira((m, p, body) => {
+    const { client, calls } = fakeJira((_m, p, body) => {
       if (p === "/rest/api/3/search/jql" && body.jql.includes("NOT (")) return { json: { issues: [{ id: "2", key: "ABC-2", fields: issueFields("ABC-2", "2026-01-01T00:00:00.000+0000") }], isLast: true } };
       if (p === "/rest/api/3/search/jql")
         return {

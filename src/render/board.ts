@@ -98,7 +98,11 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       seen.set(name, { cat: prev?.cat && prev.cat !== "unknown" ? prev.cat : cat ?? "unknown", id: Math.min(prev?.id ?? Infinity, Number.isNaN(n) ? Infinity : n) });
     };
     for (const { d } of issues) {
-      for (const c of d.changes) if (c.fieldId === "status") see(c.from, c.fromId, c.fromCategory), see(c.to, c.toId, c.toCategory);
+      for (const c of d.changes) {
+        if (c.fieldId !== "status") continue;
+        see(c.from, c.fromId, c.fromCategory);
+        see(c.to, c.toId, c.toCategory);
+      }
       see(d.status, d.statusId, d.statusCategory);
     }
     for (const c of plain) see(c.status, c.statusId, c.statusCategory);

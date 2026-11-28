@@ -202,7 +202,14 @@ describe("opening links", () => {
   const failed = (commands: [string, string[]][]): Promise<boolean> =>
     new Promise((resolve) => {
       const timer = setTimeout(() => resolve(false), 500);
-      openUrl(url, () => (clearTimeout(timer), resolve(true)), commands);
+      openUrl(
+        url,
+        () => {
+          clearTimeout(timer);
+          resolve(true);
+        },
+        commands,
+      );
     });
 
   test("WSL is told by the kernel release or WSL_DISTRO_NAME", () => {
