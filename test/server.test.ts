@@ -160,6 +160,10 @@ describe("query and form", () => {
     expect(queryFromArgs(args).toString()).toBe("board=Team+Board%2C42&jql=project+%3D+A%2C+B&since=monday&ignoreBots=1&mode=log");
     expect(argsFromQuery(queryFromArgs(args))).toMatchObject(args);
     expect(queryFromArgs({}).toString()).toBe("");
+    // Every other option comes back the same; --from and --to as since and until.
+    const rest = { where: "assignee = currentUser()", view: "daily", from: "2026-11-01", to: "2026-11-08", tz: "Europe/Berlin", fields: ["Due date", "labels"], exclude: ["Rank"], "all-cards": true, "show-reverted": true, "all-fields": true, "max-issues": "50" };
+    const { from, to, ...same } = rest;
+    expect(argsFromQuery(queryFromArgs(rest))).toMatchObject({ ...same, since: from, until: to });
   });
 
   test("form values are escaped", () => {

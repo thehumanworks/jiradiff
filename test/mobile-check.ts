@@ -231,6 +231,33 @@ async function main(): Promise<void> {
       }
     }
 
+    // The attention filter on an aligned board (1440 px, the plain sample) hides the rows where
+    // nothing needs attention (ABC-104's) and the cards that need none; every column keeps a
+    // place on each row left, so the rows still line up.
+    if (!args[0]) {
+      const plain = join(mkdtempSync(join(tmpdir(), "jiradiff-mobile-")), "plain.html");
+      writeFileSync(plain, renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false }));
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await ctx.newPage();
+      await page.goto(`file://${plain}`);
+      await page.click('label[for="v-board"]');
+      await page.click('label[for="f-attn"]');
+      const problems: string[] = await page.evaluate(() => {
+        const out: string[] = [];
+        const cols = document.querySelector(".cols.n4")!;
+        if (getComputedStyle(cols).getPropertyValue("--keep").trim() !== "block") out.push("the board is not aligned");
+        if (!cols.querySelector("li.q")) out.push("the sample has no row where nothing needs attention");
+        const lists = Array.from(cols.querySelectorAll(".cards")).map((ol) => Array.from(ol.children).filter((li) => getComputedStyle(li).display !== "none"));
+        if (lists.flat().some((li) => li.classList.contains("q"))) out.push("a row where nothing needs attention is shown");
+        if (lists.flat().some((li) => !li.classList.contains("attn") && li.querySelector(".card") && getComputedStyle(li.querySelector(".card")!).visibility !== "hidden")) out.push("a card that needs no attention is shown");
+        const tops = lists.map((l) => l.map((li) => Math.round(li.getBoundingClientRect().top)).join());
+        if (tops.some((t) => t !== tops[0])) out.push(`the rows left do not line up (tops per column: ${tops.join(" | ")})`);
+        return out;
+      });
+      for (const p of problems) fail("desktop-1440 board, attention filter", p);
+      await ctx.close();
+    }
+
     // Without JavaScript the tabs and the filter still work (CSS only).
     const ctx = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, javaScriptEnabled: false });
     const page = await ctx.newPage();
