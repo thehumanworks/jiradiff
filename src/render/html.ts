@@ -103,7 +103,7 @@ function moveChip(m: { from: string; to: string }): string {
 function card(c: Card, scope: number, ownsId: boolean): string {
   const mark = c.kind === "moved" && c.back ? "←" : MARK[c.kind];
   // A moved card and its ghost both show the move; the moved card's note is then its time in the column it left and what else changed.
-  const note = c.move ? (c.kind === "moved" ? [c.time, c.detail].filter(Boolean).join(" · ") : "") : c.note;
+  const note = c.move ? (c.kind === "moved" ? [c.time && `after ${c.time}`, c.detail].filter(Boolean).join(" · ") : "") : c.note;
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,

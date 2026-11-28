@@ -150,7 +150,7 @@ Names also forgive small differences:
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
-- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in Review`.
+- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in Review` (in the HTML report, `after 6d 4h` below the move).
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
 - Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
