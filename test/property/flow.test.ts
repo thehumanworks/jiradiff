@@ -114,6 +114,7 @@ test("column stats: percentiles are ordered and within the range; a longer time 
       visits: 1,
       complete: true,
       open: true,
+      firstEnteredAt: T0 - sec * 1000,
       enteredAt: T0 - sec * 1000,
       leftAt: null,
       final: false,
