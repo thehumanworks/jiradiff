@@ -322,15 +322,28 @@ export function columnTimes(stays: Stay[], fromMs?: number): ColumnTime[] {
   });
 }
 
-/** Moves into a done status (from one that is not), and moves out of one, oldest first. */
+/**
+ * A done counts (as a cycle boundary, and as a completion for samples and toDone) only when the
+ * card stayed done at least this long, or is still done at `until`: a card dragged to Done for a
+ * minute and back never left its flow.
+ */
+export const MIN_DONE_MS = 24 * 3_600_000;
+
+/**
+ * The moves into a done status (from one that is not) that count, oldest first, each with the
+ * reopening (the next move out of done) that followed it by `until`, if any; see MIN_DONE_MS.
+ */
 function doneMoves(issue: IssueRecord, until: number, statuses: Map<string, StatusInfo>) {
   const isDone = (id: string | null): boolean => !!id && statuses.get(id)?.category === "done";
   const all = statusSteps(issue.histories, issue.created);
   const steps = all.filter((s) => s.at <= until);
+  const reopens = steps.filter((s) => isDone(s.fromId) && !isDone(s.toId)).map((s) => s.at);
+  const done = steps
+    .filter((s) => isDone(s.toId) && !isDone(s.fromId))
+    .map((s) => ({ at: s.at, reopenedAt: reopens.find((r) => r >= s.at) }))
+    .filter((d) => d.reopenedAt === undefined || d.reopenedAt - d.at >= MIN_DONE_MS);
   return {
-    steps,
-    done: steps.filter((s) => isDone(s.toId) && !isDone(s.fromId)).map((s) => s.at),
-    reopened: steps.filter((s) => isDone(s.fromId) && !isDone(s.toId)).map((s) => s.at),
+    done,
     /** Done at `until`: after the last change by then, or before the first one (now, without changes). */
     doneAtEnd: isDone(steps.length ? steps[steps.length - 1]!.toId : (all[0]?.fromId ?? issue.status?.id ?? null)),
   };
@@ -338,14 +351,15 @@ function doneMoves(issue: IssueRecord, until: number, statuses: Map<string, Stat
 
 /**
  * The start of a card's current cycle at `until`: its last move into done that a reopening
- * followed, or undefined for a card never reopened (its whole life is one cycle). A card done at
- * `until` is in the cycle that its last done ended, so it is still judged on that work.
+ * followed, or undefined for a card never reopened (its whole life is one cycle). Only a done that
+ * lasted at least MIN_DONE_MS counts: after a shorter one the cycle goes on, and the minutes in
+ * done are simply no column time. A card done at `until` is in the cycle that its last done
+ * ended, so it is still judged on that work.
  */
 export function cycleStart(issue: IssueRecord, until: number, statuses: Map<string, StatusInfo>): number | undefined {
-  const { done, reopened } = doneMoves(issue, until, statuses);
-  const lastReopen = reopened[reopened.length - 1];
-  if (lastReopen === undefined) return undefined;
-  return done.filter((t) => t <= lastReopen).pop();
+  return doneMoves(issue, until, statuses)
+    .done.filter((d) => d.reopenedAt !== undefined)
+    .pop()?.at;
 }
 
 /**
@@ -367,10 +381,13 @@ export function cardColumnTimes(
   return hasGap(issue, until, from) ? times.map((t) => ({ ...t, complete: false })) : times;
 }
 
-/** The changelog has a gap (a change leaves a status the previous change did not enter) in [fromMs, until]. */
+/**
+ * The changelog has a gap (a change leaves a status the previous change did not enter) after
+ * `fromMs`, by `until`. The move into done at a cycle's start belongs to the cycle before.
+ */
 export function hasGap(issue: IssueRecord, until: number, fromMs = Number.NEGATIVE_INFINITY): boolean {
   return statusSteps(issue.histories, issue.created).some(
-    (s, i) => i > 0 && s.seconds === null && s.at >= fromMs && s.at <= until,
+    (s, i) => i > 0 && s.seconds === null && s.at > fromMs && s.at <= until,
   );
 }
 
@@ -390,9 +407,9 @@ export interface BaselineOptions {
  * `inScopeIds`). A column without a board is a status. All times follow the cycle rule of
  * `cardColumnTimes`, and nothing is guessed: a column time that is not complete is left out.
  *
- * Samples: one per card and column, for cards with a move into done in (since, until]: the card's
- * total time in the column, over all visits, in the cycle that ends at its first done in
- * (since, until] (from its previous done that a reopening followed, or its creation). Cards not
+ * Samples: one per card and column, for cards with a move into done in (since, until] that lasted
+ * (see MIN_DONE_MS): the card's total time in the column, over all visits, in the cycle that ends
+ * at its first such done in (since, until] (from its previous done that a reopening followed, or its creation). Cards not
  * done by `until` are no samples: their times are still growing.
  *
  * `toDone`: one entry per card, column and cycle, for the cycle ending at that first done in the
@@ -418,7 +435,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     const { done, doneAtEnd } = doneMoves(issue, until, statuses);
     const seconds = (from: number, to: number): number => Math.floor((to - from) / 1000);
 
-    const doneInWindow = done.find((t) => t > since);
+    const doneInWindow = done.find((d) => d.at > since)?.at;
     if (doneInWindow !== undefined) {
       for (const t of cardColumnTimes(issue, scope.columns, doneInWindow, statuses)) {
         if (!progress.has(t.column) || !t.complete) continue;
