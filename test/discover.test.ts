@@ -141,6 +141,20 @@ describe("cli usage errors", () => {
     }
   });
 
+  test("each word people try for the web view or the terminal viewer points to serve or ui", async () => {
+    const words: Record<string, string> = { web: "serve", webview: "serve", "Web-View": "serve", browser: "serve", server: "serve", html: "serve", http: "serve", app: "serve", www: "serve", site: "serve", tui: "ui", viewer: "ui", interactive: "ui", terminal: "ui" };
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      for (const [word, command] of Object.entries(words)) {
+        err.mockClear();
+        expect(await main([word])).toBe(2);
+        expect([word, err.mock.calls.join("")]).toEqual([word, expect.stringContaining(`run: jiradiff ${command}${command === "ui" ? "." : " "}`)]);
+      }
+    } finally {
+      err.mockRestore();
+    }
+  });
+
   test("views reads the config file given with --config", async () => {
     const dir = mkdtempSync(join(tmpdir(), "jiradiff-"));
     const path = join(dir, "c.json");
