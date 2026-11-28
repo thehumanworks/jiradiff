@@ -339,7 +339,12 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
     const value = limit(() => backend.report(args));
     cache.set(key, { at: Date.now(), value });
     value.catch(() => cache.delete(key));
-    if (cache.size > 100) for (const [k, v] of cache) if (Date.now() - v.at >= ttl) cache.delete(k);
+    if (cache.size > 100) {
+      for (const [k, v] of cache) {
+        const a = Date.now() - v.at;
+        if (a < 0 || a >= ttl) cache.delete(k);
+      }
+    }
     return value;
   };
   const pickers = async (): Promise<Pickers | null> => {

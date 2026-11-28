@@ -475,7 +475,7 @@ bun run shot board out.png  # a screenshot of the interactive viewer (board or d
 nix flake check    # builds the Nix package; the build runs the unit tests
 ```
 
-Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and the dev shell sets `LD_LIBRARY_PATH` so Hegel's native part finds libstdc++.
+Property tests in `test/property/` use [Hegel](https://hegel.dev/) (`@hegeldev/hegel`, a dev dependency with a native library) and run in `bun test` with a fixed seed, in about 1.5 s; `JIRADIFF_PROPERTY=long bun run test:prop` runs 50 times as many random cases (about 1.5 minutes) and keeps failures in `.hegel/` to replay. The Nix build leaves them out because its sandbox has no `node_modules`, and on Linux the dev shell's `bun` is a wrapper that adds libstdc++ to Bun's library path for Hegel's native part.
 
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).
 

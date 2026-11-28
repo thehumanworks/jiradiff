@@ -102,6 +102,7 @@ test("net change per field: the values at the start and the end of the window", 
     if (link) {
       expect(sorted(link.added!)).toEqual(sorted([...end.links].filter((k) => !start.links.has(k)).map(linkText)));
       expect(sorted(link.removed!)).toEqual(sorted([...start.links].filter((k) => !end.links.has(k)).map(linkText)));
+      expect(link.reverted).toBe(sorted(start.links).join() === sorted(end.links).join());
     }
   }, settings(300)));
 

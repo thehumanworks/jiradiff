@@ -52,15 +52,26 @@
             project = "tools";
             config = "atlassian";
           };
+          # The property tests' engine (@hegeldev/hegel) loads its native library through koffi,
+          # whose prebuilt binary needs libstdc++, which Nix's Bun does not bring along. Only Bun
+          # gets it on its library path, ahead of any value the caller has.
+          bunWithLibstdcxx = pkgs.writeShellScriptBin "bun" ''
+            export LD_LIBRARY_PATH=${
+              pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]
+            }''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            exec ${pkgs.lib.getExe pkgs.bun} "$@"
+          '';
         in
         {
           default = pkgs.mkShellNoCC {
-            packages = with pkgs; [
-              bun
-              doppler
-              self.packages.${system}.jiradiff
-              self.formatter.${system}
-            ];
+            packages =
+              pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux bunWithLibstdcxx
+              ++ (with pkgs; [
+                bun
+                doppler
+                self.packages.${system}.jiradiff
+                self.formatter.${system}
+              ]);
 
             # Browsers for `bun run test:mobile` and `bun run shot`. They come from Nix, so the
             # npm `playwright` package in package.json must stay at playwright-driver's version.
@@ -69,11 +80,6 @@
             PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
             PLAYWRIGHT_NIX_VERSION = pkgs.playwright-driver.version;
             FONTCONFIG_FILE = import ./nix/fonts.nix { inherit pkgs; };
-            # The property tests' engine (@hegeldev/hegel) loads its native library through koffi,
-            # whose prebuilt binary needs libstdc++, which Nix's Bun does not bring along.
-            LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
-              pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]
-            );
 
             shellHook = ''
               eval "$(${pkgs.lib.getExe atlassianSecrets})"
