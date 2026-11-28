@@ -663,7 +663,10 @@ export function browserCommands(url: string, platform: NodeJS.Platform = process
 /** Open a link with the first browser opener that starts; `onError` runs if none does. */
 export function openUrl(url: string, onError: () => void, commands: [string, string[]][] = browserCommands(url)): void {
   const [first, ...rest] = commands;
-  if (!first) return onError();
+  if (!first) {
+    onError();
+    return;
+  }
   const next = (): void => openUrl(url, onError, rest);
   try {
     const child = spawn(first[0], first[1], { stdio: "ignore", detached: true });

@@ -1,0 +1,28 @@
+#!/bin/sh
+# Format check for the staged versions of staged files, used by `bun run check` until the
+# one-off reformat commit lands. A file that is new, or already formatted at HEAD, must stay
+# formatted; a file that was unformatted at HEAD is skipped, so no commit has to reformat it.
+# After the reformat, `bun run check` uses `bun run format:check` and this script goes away.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+
+formatted() { # $1: path, for Biome's settings; stdin: content
+  in=$(cat; echo .)
+  out=$(printf %s "${in%.}" | biome format --stdin-file-path="$1" 2>/dev/null; echo .)
+  [ "$in" = "$out" ]
+}
+
+status=0
+skipped=0
+for f in $(git diff --cached --name-only --diff-filter=ACMR -- '*.ts' '*.js' '*.json' '*.jsonc'); do
+  if git cat-file -e "HEAD:$f" 2>/dev/null && ! git show "HEAD:$f" | formatted "$f"; then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  if ! git show ":$f" | formatted "$f"; then
+    echo "not formatted: $f (run: biome format --write $f)" >&2
+    status=1
+  fi
+done
+[ "$skipped" -eq 0 ] || echo "format check: skipped $skipped staged file(s) not yet formatted at HEAD" >&2
+exit $status

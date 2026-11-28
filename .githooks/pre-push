@@ -1,0 +1,9 @@
+#!/bin/sh
+# Builds the Nix package, which runs the unit tests: `nix flake check`.
+set -eu
+if ! command -v nix >/dev/null 2>&1; then
+  echo "pre-push: nix not found; install Nix or push with --no-verify" >&2
+  exit 1
+fi
+cd "$(git rev-parse --show-toplevel)"
+exec nix flake check

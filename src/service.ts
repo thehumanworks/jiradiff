@@ -156,7 +156,7 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
   return {
     view,
     scopeArgs,
-    include: include && include.length ? include : null,
+    include: include?.length ? include : null,
     exclude: [...(config.exclude ?? []), ...(view.exclude ?? []), ...parseList(args.exclude)],
     defaultExclude: args["all-fields"] ? [] : DEFAULT_EXCLUDE,
     sinceSpec: args.since ?? args.from ?? view.since,

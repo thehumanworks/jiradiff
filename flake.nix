@@ -56,6 +56,7 @@
         {
           default = pkgs.mkShellNoCC {
             packages = with pkgs; [
+              biome
               bun
               doppler
               self.packages.${system}.jiradiff
@@ -72,6 +73,10 @@
 
             shellHook = ''
               eval "$(${pkgs.lib.getExe atlassianSecrets})"
+              # Versioned git hooks (.githooks): format, lint, typecheck and tests before a commit.
+              if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+                [ "$(git config core.hooksPath)" = .githooks ] || git config core.hooksPath .githooks 2>/dev/null || true
+              fi
               npm_pw=$(sed -n 's/.*"playwright": *"\([^"]*\)".*/\1/p' package.json 2>/dev/null)
               if [ -n "$npm_pw" ] && [ "$npm_pw" != "$PLAYWRIGHT_NIX_VERSION" ]; then
                 echo "warning: package.json has playwright $npm_pw, Nix has $PLAYWRIGHT_NIX_VERSION; run: bun add -d playwright@$PLAYWRIGHT_NIX_VERSION" >&2
@@ -81,6 +86,26 @@
         }
       );
 
-      formatter = forEachSupportedSystem ({ pkgs, ... }: pkgs.nixfmt-tree);
+      # `nix fmt`: nixfmt for Nix files, Biome (settings in biome.jsonc) for TypeScript and JSON.
+      formatter = forEachSupportedSystem (
+        { pkgs, ... }:
+        pkgs.nixfmt-tree.override {
+          runtimeInputs = [ pkgs.biome ];
+          settings.formatter.biome = {
+            command = "biome";
+            options = [
+              "format"
+              "--write"
+              "--no-errors-on-unmatched"
+            ];
+            includes = [
+              "*.ts"
+              "*.js"
+              "*.json"
+              "*.jsonc"
+            ];
+          };
+        }
+      );
     };
 }

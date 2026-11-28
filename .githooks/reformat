@@ -1,0 +1,30 @@
+#!/bin/sh
+# One-off: reformat the whole tree with Biome, then switch `bun run check` to the full format
+# check. Run it once, after the open branches are merged, from a clean tree in the dev shell:
+#   nix develop -c sh .githooks/reformat
+# It makes two commits: "Reformat with Biome", then .git-blame-ignore-revs naming that commit.
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+[ -z "$(git status --porcelain)" ] || { echo "reformat: commit or stash your changes first" >&2; exit 1; }
+
+biome format --write .
+bun -e '
+const fs = require("node:fs");
+const edit = (file, from, to) => {
+  const s = fs.readFileSync(file, "utf8");
+  if (!s.includes(from)) throw new Error(`${file}: text not found: ${from}`);
+  fs.writeFileSync(file, s.replace(from, to));
+};
+edit("package.json", "    \"format:staged\": \"sh .githooks/format-staged\",\n", "");
+edit("package.json", "bun run format:staged &&", "bun run format:check &&");
+edit("AGENTS.md", "`nix fmt -- --ci -f nixfmt`", "`nix fmt -- --ci`");
+edit("AGENTS.md", " Until the one-off reformat commit lands, do not run `bun run format` or bare `nix fmt`: they reformat files other branches are editing. Format only the files you create, with `biome format --write <file>`; the commit check enforces this for new files and for files already formatted.", " Run `bun run format` (or `nix fmt`) before committing.");
+'
+git rm -q .githooks/format-staged .githooks/reformat
+bun run check
+git commit -q -a -m "Reformat with Biome"
+printf '# Whole-tree reformat with Biome; `git blame` skips it.\n%s\n' "$(git rev-parse HEAD)" > .git-blame-ignore-revs
+git add .git-blame-ignore-revs
+git commit -q -m "Ignore the Biome reformat in git blame"
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+git log --oneline -2

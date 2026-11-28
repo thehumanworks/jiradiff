@@ -123,7 +123,7 @@ export function toStatus(raw: any): StatusInfo | null {
 function toItem(raw: any): ChangeItem {
   // Read own keys only: a missing "toString" key must not pick up Object.prototype.toString.
   const s = (key: string): string | null => {
-    if (!Object.prototype.hasOwnProperty.call(raw, key)) return null;
+    if (!Object.hasOwn(raw, key)) return null;
     const v = raw[key];
     return v === undefined || v === null ? null : String(v);
   };
