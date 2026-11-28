@@ -41,7 +41,7 @@ describe("renderers", () => {
     expect(out).toContain("2 issues changed · 1 new · 1 done · 1 comment · 2 need attention");
     expect(out).toContain("NEEDS ATTENTION (2)");
     expect(out).toContain("Due date slipped 2026-12-01 → 2026-12-08 (+7d)");
-    expect(out).toMatch(/Status\s+In Progress → Done\s+column In Progress → Done/);
+    expect(out).toMatch(/Status\s+In Progress \(30d 2h\) → Done\s+column In Progress → Done/);
     expect(out).toContain("Bob: “Looks good to me”");
     expect(out).not.toContain("\x1b[");
     const brief = renderText(sample(), { color: false, brief: true, textLines: 4, width: 120 });
@@ -52,7 +52,7 @@ describe("renderers", () => {
     const out = renderMarkdown(sample(), { brief: false, textLines: 4 });
     expect(out).toContain("## Needs attention");
     expect(out).toContain("### [ABC-1](https://example.atlassian.net/browse/ABC-1) Make the thing");
-    expect(out).toContain("- **Status:** In Progress → Done (column In Progress → Done)");
+    expect(out).toContain("- **Status:** In Progress (30d 2h) → Done (column In Progress → Done)");
   });
 
   test("log mode lists events in time order", () => {
@@ -63,7 +63,11 @@ describe("renderers", () => {
       ["ABC-1", "change", "Due date"],
       ["ABC-1", "comment", "Comment"],
     ]);
-    expect(renderText(r, { color: false, brief: false, textLines: 4, width: 120 })).toContain("Wed 25 Nov");
+    expect(r.events![1]).toMatchObject({ enteredAt: T0 - 30 * 24 * H, seconds: (30 * 24 + 2) * 3600 });
+    const text = renderText(r, { color: false, brief: false, textLines: 4, width: 120 });
+    expect(text).toContain("Wed 25 Nov");
+    expect(text).toMatch(/Status\s+In Progress \(30d 2h\) → Done/);
+    expect(renderMarkdown(r, { brief: false, textLines: 4 })).toContain("Status: In Progress (30d 2h) → Done");
   });
 
   test("json uses ISO times and a stable shape", () => {
@@ -72,6 +76,21 @@ describe("renderers", () => {
     expect(j.window.since).toBe("2026-11-25T12:00:00+00:00");
     const abc1 = j.issues.find((i: { key: string }) => i.key === "ABC-1");
     expect(abc1.changes[0]).toMatchObject({ field: "Status", fieldId: "status", from: "In Progress", to: "Done", lastAt: "2026-11-25T14:00:00+00:00" });
+    // Time in the status and column left: whole seconds, entry times in ISO.
+    expect(abc1.changes[0].steps).toEqual([
+      {
+        at: "2026-11-25T14:00:00+00:00",
+        from: "In Progress",
+        fromId: "2",
+        to: "Done",
+        toId: "4",
+        enteredAt: "2026-10-26T12:00:00+00:00",
+        seconds: 2599200,
+        column: "In Progress",
+        columnEnteredAt: "2026-10-26T12:00:00+00:00",
+        columnSeconds: 2599200,
+      },
+    ]);
     expect(j.attention[1]).toMatchObject({ issueKey: "ABC-1", code: "due_date_slipped" });
   });
 });

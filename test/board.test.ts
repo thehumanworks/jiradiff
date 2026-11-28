@@ -18,11 +18,11 @@ describe("board model", () => {
     expect(b.columns.map((c) => c.name)).toEqual(["To Do", "In Progress", "Review", "Done"]);
     expect(cardsOf(b, "To Do")).toEqual(["added ABC-102 new · Cara Diaz"]);
     expect(cardsOf(b, "In Progress")).toEqual([
-      "moved ABC-103 from Review · Assignee, Fix versions, Story Points",
+      "moved ABC-103 6d 4h in column Review · Assignee, Fix versions, Story Points",
       "gone ABC-101 moved to Review",
       "gone ABC-104 left the board · now Closed",
     ]);
-    expect(cardsOf(b, "Review")).toEqual(["moved ABC-101 from In Progress · Due date, Labels, Description · 1 comment", "gone ABC-103 moved to In Progress"]);
+    expect(cardsOf(b, "Review")).toEqual(["moved ABC-101 3d 6h in column In Progress · Due date, Labels, Description · 1 comment", "gone ABC-103 moved to In Progress"]);
     expect(cardsOf(b, "Done")).toEqual([]);
     const moved = b.columns[1]!.cards[0]!;
     expect(moved.back).toBe(true);
@@ -55,6 +55,8 @@ describe("board model", () => {
     expect(b.byStatus).toBe(true);
     expect(b.note).toBe("Not a board: one column per status.");
     expect(b.columns.map((c) => c.name)).toEqual(["To Do", "In Progress", "Review"]);
+    // A moved card shows how long it was in its start status before it first left it (not the board column's 3d 6h).
+    expect(cardsOf(b, "Review")[0]).toBe("moved ABC-101 3d 4h in status In Progress · Due date, Labels, Description · 1 comment");
   });
 
   test("scrum boards say what their counts cover", () => {

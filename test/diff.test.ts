@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { diffIssue } from "../src/diff.ts";
+import { describeChange } from "../src/render/common.ts";
 import { stateFromFields } from "../src/jql.ts";
 import { BOARD, H, T0, bot, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 
@@ -178,6 +179,81 @@ describe("new issues, comments and bots", () => {
     )!;
     expect(d.changes.map((c) => c.fieldId)).toEqual(["status"]);
     expect(d.changes[0]!.to).toBe("Done");
+    // The bot's step keeps its time in status, and the human step before it is where Review began.
+    expect(d.changes[0]!.steps!.map((s) => [s.from, s.seconds])).toEqual([
+      ["In Progress", 30 * 24 * 3600 + 3600],
+      ["Review", 3600],
+    ]);
+  });
+});
+
+describe("time in status and column", () => {
+  const S = (h: number): number => h * 3600;
+  const steps = (d: ReturnType<typeof diffIssue>): Array<[string | null, number | null, number | null | undefined]> =>
+    d!.changes.find((c) => c.fieldId === "status")!.steps!.map((s) => [s.from, s.seconds, s.columnSeconds]);
+
+  test("each step counts from the previous status change, also before the window; columns span their statuses", () => {
+    const rec = issue({
+      created: inWindow(-100),
+      status: { id: "4", name: "Done", category: "done" },
+      histories: [
+        hist(inWindow(-50), [statusItem("1", "2")]),
+        hist(inWindow(2), [statusItem("2", "5")]),
+        hist(inWindow(3), [statusItem("5", "3")]),
+        hist(inWindow(9), [statusItem("3", "4")]),
+        hist(inWindow(30), [statusItem("4", "2")]), // After --until: neither shown nor counted.
+      ],
+    });
+    const d = diffIssue(rec, context());
+    // In Progress and Blocked share a column: the column was left after 53h, not 52h or 1h.
+    expect(steps(d)).toEqual([
+      ["In Progress", S(52), undefined],
+      ["Blocked", S(1), S(53)],
+      ["Review", S(6), S(6)],
+    ]);
+    const s = d!.changes[0]!.steps!;
+    expect(s[0]).toMatchObject({ at: inWindow(2), enteredAt: inWindow(-50), column: "In Progress" });
+    expect(s[1]).toMatchObject({ columnEnteredAt: inWindow(-50) });
+    // Without a board there are no column times.
+    expect(steps(diffIssue(rec, context({ scopes: [{ ...BOARD, columns: undefined }] })))).toEqual([
+      ["In Progress", S(52), undefined],
+      ["Blocked", S(1), undefined],
+      ["Review", S(6), undefined],
+    ]);
+  });
+
+  test("the first status counts from creation, for old and new issues", () => {
+    expect(steps(diffIssue(issue({ created: inWindow(-30), histories: [hist(inWindow(2), [statusItem("1", "2")])] }), context()))).toEqual([["To Do", S(32), S(32)]]);
+    expect(steps(diffIssue(issue({ created: inWindow(1), histories: [hist(inWindow(1.75), [statusItem("1", "2")])] }), context()))).toEqual([["To Do", 45 * 60, 45 * 60]]);
+  });
+
+  test("a move back counts the time in the status it left; a reverted change keeps its steps", () => {
+    const back = issue({ histories: [hist(inWindow(-48), [statusItem("2", "3")]), hist(inWindow(4), [statusItem("3", "2")])] });
+    expect(steps(diffIssue(back, context()))).toEqual([["Review", S(52), S(52)]]);
+    const reverted = issue({ created: inWindow(-10), histories: [hist(inWindow(1), [statusItem("2", "3")]), hist(inWindow(3), [statusItem("3", "2")])] });
+    expect(diffIssue(reverted, context())).toBeNull();
+    expect(steps(diffIssue(reverted, context({ showReverted: true })))).toEqual([
+      ["In Progress", S(11), S(11)],
+      ["Review", S(2), S(2)],
+    ]);
+  });
+
+  test("an unknown creation time or a gap in the changelog gives no time, not a wrong one", () => {
+    const noCreated = diffIssue(issue({ created: Number.NaN, histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("2", "3")])] }), context());
+    const s = noCreated!.changes[0]!;
+    expect(s.steps!.map((x) => [x.seconds, x.enteredAt])).toEqual([[S(7), inWindow(-5)]]);
+    const first = diffIssue(issue({ created: Number.NaN, histories: [hist(inWindow(2), [statusItem("1", "2")])] }), context())!.changes[0]!;
+    expect(first.steps!.map((x) => [x.seconds, x.enteredAt, x.columnSeconds])).toEqual([[null, null, null]]);
+    expect(describeChange(first)).toBe("To Do → In Progress");
+    // The second change leaves Review, but the first one entered In Progress: something is missing.
+    const gap = diffIssue(issue({ histories: [hist(inWindow(-5), [statusItem("1", "2")]), hist(inWindow(2), [statusItem("3", "4")])] }), context());
+    expect(steps(gap)).toEqual([["Review", null, null]]);
+    // A creation time after the first change: that stay is unknown, and so is the column it began.
+    const late = diffIssue(issue({ created: inWindow(2), histories: [hist(inWindow(1), [statusItem("2", "5")]), hist(inWindow(3), [statusItem("5", "3")])] }), context());
+    expect(steps(late)).toEqual([
+      ["In Progress", null, undefined],
+      ["Blocked", S(2), null],
+    ]);
   });
 });
 

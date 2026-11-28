@@ -43,7 +43,7 @@ describe("html report", () => {
     // Both show the move, red (before) to green (after); the moved card keeps what else changed.
     const move = '<span class="mv"><span class="from">In Progress</span><span class="arr" aria-hidden="true">→</span><span class="vh"> to </span><span class="to">Review</span></span>';
     expect(html.match(new RegExp(move, "g"))).toHaveLength(2);
-    expect(html).toContain(`${move}<span class="nt">Due date, Labels, Description · 1 comment</span>`);
+    expect(html).toContain(`${move}<span class="nt">after 3d 6h · Due date, Labels, Description · 1 comment</span>`);
     // A card that left the board is not a move.
     expect(html).toContain('<a class="card gone" id="card-0-ABC-104" href="#issue-ABC-104">');
     expect(html).toMatch(/<div class="c del l"><span class="vh">Before: <\/span><span class="sg" aria-hidden="true">−<\/span><span class="t">2026-12-<mark>01<\/mark><\/span><\/div>/);
@@ -86,8 +86,56 @@ describe("html report", () => {
     });
     const html = renderHtml(r, opts);
     expect(html).toContain("Every change, in time order");
-    expect(html).toContain("<b>Status</b> In Progress → Done");
+    expect(html).toContain("<b>Status</b> In Progress (30d 2h) → Done");
     expect(html).not.toContain('id="v-board"');
+  });
+
+  // The aligned board's row that holds a move, column by column: "from" (ghost), "thru" (the
+  // arrow passing an empty place) or "to" (card), with the direction and the filter's marks.
+  const rowOf = (html: string, key: string): string[] => {
+    const cols = html.split('<section class="col">').slice(1).map((c) => [...c.matchAll(/<li class="cell k\d+ ?([^"]*)"(?: data-move="([^"]+)")?/g)]);
+    const i = cols[0]!.findIndex((_, i) => cols.some((c) => c[i]?.[2] === key));
+    return cols.map((c) => c[i]![1]!);
+  };
+  const moveTo = (n: number, from: string, to: string) =>
+    issue({ id: String(n), key: `ABC-${n}`, summary: `Move ${n}`, url: `u${n}`, status: { id: to, name: ["", "To Do", "In Progress", "Review", "Done"][Number(to)]!, category: to === "1" ? "new" : to === "4" ? "done" : "indeterminate" }, histories: [hist(T0 + H, [statusItem(from, to)])] });
+
+  test("aligned board: a long move runs its arrow through the columns between, forwards and backwards", () => {
+    const html = renderHtml(sampleReport([moveTo(110, "1", "4"), moveTo(113, "4", "1")]), opts);
+    expect(rowOf(html, "ABC-110")).toEqual(["from fwd q", "ph thru fwd q", "ph thru fwd q", "to fwd q"]);
+    // Backwards (and so needing attention): the card on the left, the ghost on the right.
+    expect(rowOf(html, "ABC-113")).toEqual(["to bwd attn", "ph thru bwd attn", "ph thru bwd attn", "from bwd attn"]);
+    expect(html).toContain(".cell.thru.bwd::after{right:0;");
+    expect(html).toContain(".cell.to.bwd::before{right:");
+  });
+
+  test("the attention filter keeps no place for an unchanged card or for a move that needs no attention", () => {
+    const cards = new Map([["board:1", [{ key: "ABC-200", summary: "Old work", url: "https://example.atlassian.net/browse/ABC-200", statusId: "4", status: "Done", statusCategory: "done" as const, assignee: null }]]]);
+    const html = renderHtml(sampleReport([moveTo(110, "1", "2")]), { ...opts, extras: { ...extras, cards } });
+    // The ghost of ABC-110 (its issue needs no attention) and its card, on a row of their own.
+    expect(rowOf(html, "ABC-110")).toEqual(["from fwd q", "to fwd q", "ph q", "ph q"]);
+    // The unchanged card links to Jira and is never marked for the filter.
+    expect(/<li class="([^"]*)"><a class="card same" href="https:\/\/example.atlassian.net\/browse\/ABC-200"/.exec(html)?.[1]).toBe("cell k3");
+  });
+
+  test("boards of 1 column, of 12 and more, and without cards render; only 2 to 12 columns are aligned", () => {
+    const withColumns = (n: number, issues = true) => {
+      const r = issues ? sampleReport() : buildReport({ site: "https://example.atlassian.net", mode: "net", ctx: context(), now: T0 + 24 * H, warnings: [], fields: { include: null, exclude: [] }, issues: [] });
+      r.scopes[0]!.columns = Array.from({ length: n }, (_, k) => ({ name: `C${k}`, statusIds: n === 1 ? ["1", "2", "3", "4", "5", "6"] : [String(k + 1)] }));
+      return renderHtml(r, opts);
+    };
+    const layout = (html: string) => [/<div class="cols([^"]*)">/.exec(html)?.[1], html.split('<section class="col">').length - 1, (html.match(/<li class="cell /g) ?? []).length];
+    // [aligned class, columns, places: one per column on each row]
+    expect(layout(withColumns(1))).toEqual(["", 1, 4]);
+    expect(layout(withColumns(12))).toEqual([" n12", 12, 36]);
+    expect(layout(withColumns(13))).toEqual(["", 13, 39]);
+    expect(withColumns(13)).toContain(".cols.n12{");
+    expect(withColumns(13)).not.toContain(".cols.n13");
+    // No changed issue: the columns with their counts, and no rows.
+    const empty = withColumns(4, false);
+    expect(layout(empty)).toEqual([" n4", 4, 0]);
+    expect(empty).not.toContain('<ol class="cards">');
+    expect(empty).toContain('<div class="cell foot k3"><p class="unchanged">· 12 unchanged</p></div>');
   });
 });
 

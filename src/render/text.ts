@@ -3,7 +3,7 @@
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, plural, scopeTags, textLines, truncate, when } from "./common.ts";
+import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -124,7 +124,7 @@ export function renderText(r: Report, opts: TextOptions): string {
           ? p.green("created")
           : e.type === "comment"
             ? `${p.cyan(e.field ?? "Comment")}  “${truncate(e.text ?? "", 70)}”`
-            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)} → ${truncate(e.to ?? "—", 40)}`;
+            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)}${timeSuffix(e.seconds)} → ${truncate(e.to ?? "—", 40)}`;
       out.push(`  ${p.dim(formatClock(e.at, r.window.timezone))}  ${p.bold(e.issueKey.padEnd(10))} ${truncate(e.author || "", 18).padEnd(18)} ${what}`);
     }
     if (!(r.events ?? []).length) out.push(p.dim("No changes in this window."));

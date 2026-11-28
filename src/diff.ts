@@ -19,6 +19,7 @@ import {
 import { evaluate, stateAt, tryParseJql, type Node } from "./jql.ts";
 import { lineDiff, type TextDiff } from "./textdiff.ts";
 import { formatDateTime, zonedParts } from "./time.ts";
+import { statusSteps, type StatusStep } from "./timeinstatus.ts";
 import type { Author, ChangeItem, IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
 
 export interface ColumnMove {
@@ -52,6 +53,8 @@ export interface FieldChange {
   fromCategory?: StatusCategory;
   toCategory?: StatusCategory;
   column?: ColumnMove;
+  /** Status only: each status change in the window, with the time spent in the status (and board column) it left. */
+  steps?: StatusStep[];
   /** Number of changelog items for this field in the window. */
   count: number;
   authors: string[];
@@ -113,6 +116,9 @@ export interface LogEvent {
   from?: string | null;
   to?: string | null;
   text?: string;
+  /** Status changes: when the issue entered the status it left, and whole seconds in it (null when unknown). */
+  enteredAt?: number | null;
+  seconds?: number | null;
 }
 
 export interface DiffContext {
@@ -304,11 +310,14 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
     groups.set(t.ref.key, list);
   }
   const changes: FieldChange[] = [];
+  const inWindowSteps = (): StatusStep[] =>
+    statusSteps(issue.histories, issue.created, primaryScope?.columns?.length ? primaryScope.columns : undefined).filter((s) => s.at > ctx.since && s.at <= ctx.until);
   for (const items of groups.values()) {
     const ref = items[0]!.ref;
     const botsOnly = items.every((t) => t.author.isBot);
     if (ctx.ignoreBots && botsOnly && ref.fieldId !== "status" && ref.fieldId !== "resolution") continue;
     const change = buildChange(ref, items, ctx, primaryScope);
+    if (ref.fieldId === "status") change.steps = inWindowSteps();
     if (!change.reverted || ctx.showReverted) changes.push(change);
   }
 
@@ -434,6 +443,7 @@ export function buildLog(issues: IssueRecord[], diffs: Map<string, IssueDiff>, c
     if (d.isNew && ctx.selector(PSEUDO_FIELDS.created)) {
       events.push({ at: issue.created, issueKey: issue.key, summary: d.summary, author: "", authorIsBot: false, type: "created" });
     }
+    const steps = statusSteps(issue.histories, issue.created);
     for (const t of timedItems(issue, ctx.catalog)) {
       if (t.at <= ctx.since || t.at > ctx.until) continue;
       if (ctx.ignoreBots && t.author.isBot) continue;
@@ -452,6 +462,10 @@ export function buildLog(issues: IssueRecord[], diffs: Map<string, IssueDiff>, c
         from: kind === "text" ? blank(t.item.fromText) : formatValue(blank(t.item.from), blank(t.item.fromText), t.ref, ctx.timezone, ctx.until),
         to: kind === "text" ? blank(t.item.toText) : formatValue(blank(t.item.to), blank(t.item.toText), t.ref, ctx.timezone, ctx.until),
       });
+      if (t.ref.fieldId === "status") {
+        const step = steps.find((s) => s.at === t.at && s.fromId === blank(t.item.from) && s.toId === blank(t.item.to));
+        if (step) Object.assign(events[events.length - 1]!, { enteredAt: step.enteredAt, seconds: step.seconds });
+      }
     }
     for (const c of d.comments) {
       events.push({

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { daysBetween, formatIsoInZone, formatJqlDate, parseTime, zonedToInstant } from "../src/time.ts";
+import { daysBetween, formatElapsed, formatIsoInZone, formatJqlDate, parseTime, zonedToInstant } from "../src/time.ts";
 
 // Thursday 26 Nov 2026, 20:56 UTC
 const NOW = Date.parse("2026-11-26T20:56:00Z");
@@ -47,6 +47,10 @@ describe("zones and formats", () => {
   test("ISO with offset", () => {
     expect(formatIsoInZone(Date.parse("2026-07-01T08:30:00Z"), "Europe/London")).toBe("2026-07-01T09:30:00+01:00");
     expect(formatIsoInZone(Date.parse("2026-07-01T08:30:00Z"), "America/New_York")).toBe("2026-07-01T04:30:00-04:00");
+  });
+
+  test("formatElapsed rounds down and drops zero parts", () => {
+    expect([0, 59, 45 * 60, 3600, 12_000, 86_400, 6 * 86_400 + 4 * 3600 + 3599].map(formatElapsed)).toEqual(["<1m", "<1m", "45m", "1h", "3h 20m", "1d", "6d 4h"]);
   });
 
   test("daysBetween", () => {

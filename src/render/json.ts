@@ -3,7 +3,7 @@
 import type { Report } from "../report.ts";
 import { formatIsoInZone } from "../time.ts";
 
-const TIME_KEYS = new Set(["since", "until", "generatedAt", "created", "updated", "firstAt", "lastAt", "lastChangeAt", "at"]);
+const TIME_KEYS = new Set(["since", "until", "generatedAt", "created", "updated", "firstAt", "lastAt", "lastChangeAt", "at", "enteredAt", "columnEnteredAt"]);
 
 export function renderJson(report: Report): string {
   const tz = report.window.timezone;

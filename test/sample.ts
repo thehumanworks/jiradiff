@@ -46,7 +46,11 @@ export function sampleReport(extra: IssueRecord[] = []): Report {
         summary: "Checkout page times out for large carts",
         url: "https://example.atlassian.net/browse/ABC-101",
         status: { id: "3", name: "Review", category: "indeterminate" },
+        // Status history before the window counts for the time in each status and column.
         histories: [
+          hist(T0 - 76 * H, [statusItem("1", "2")], ann),
+          hist(T0 + 0.5 * H, [statusItem("2", "5")], ann),
+          hist(T0 + 1.5 * H, [statusItem("5", "2")], bob),
           hist(T0 + 2 * H, [statusItem("2", "3")], ann),
           hist(T0 + 3 * H, [item("duedate", "2026-12-01", "2026-12-08")], bob),
           hist(T0 + 4 * H, [item("description", DESCRIPTION_BEFORE, DESCRIPTION_AFTER)], ann),
@@ -72,6 +76,8 @@ export function sampleReport(extra: IssueRecord[] = []): Report {
         url: "https://example.atlassian.net/browse/ABC-103",
         assignee: null,
         histories: [
+          hist(T0 - 240 * H, [statusItem("1", "2")], bob),
+          hist(T0 - 141 * H, [statusItem("2", "3")], bob),
           hist(T0 + 7 * H, [statusItem("3", "2")], bob),
           hist(T0 + 7 * H, [item("fixVersions", "10", null, { fromText: "Release 4.2", toText: null }), item("fixVersions", null, "11", { fromText: null, toText: "Release 4.3" })], bob),
           hist(T0 + 8 * H, [item("assignee", "dan", null, { fromText: "Dan Moss", toText: null })], bob),
@@ -86,7 +92,7 @@ export function sampleReport(extra: IssueRecord[] = []): Report {
         status: { id: "6", name: "Closed", category: "done" },
         inScopeIds: [],
         leftScopeCandidateIds: ["board:1"],
-        histories: [hist(T0 + 9 * H, [statusItem("2", "6")], ann)],
+        histories: [hist(T0 - 39 * H, [statusItem("1", "2")], ann), hist(T0 + 9 * H, [statusItem("2", "6")], ann)],
       }),
       ...extra,
     ],
