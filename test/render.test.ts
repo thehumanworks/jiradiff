@@ -141,5 +141,12 @@ describe("renderers", () => {
     expect(out).not.toContain("ABC-200 ");
     expect(out).toContain("and 2 more stalled (the 20 longest are listed; JSON has all)");
     expect(JSON.parse(renderJson(big)).attention.filter((a: { code: string }) => a.code === "stalled")).toHaveLength(22);
+    // The viewer scrolls, so it keeps all of them, and its counts agree with the summary.
+    const all = new Viewer(big, plain, { split: null, context: 3, maxRows: 400, mode: "board" });
+    expect(all.frame(120, 40)[0]).toContain("4 issues · 25 need attention");
+    all.handle({ name: "a" });
+    expect(all.frame(120, 40).at(-1)).toContain("25 issues need attention");
+    all.handle({ name: "G" });
+    expect(all.frame(120, 40).at(-1)).toContain("25/25"); // Every card that needs attention: 3 changed and all 22 stalled.
   });
 });

@@ -127,7 +127,7 @@ function addStalled(issues: IssueRecord[], byIssueId: Map<string, IssueDiff>, ct
   }
 }
 
-/** Stalled issues shown per scope in text outputs (text, Markdown, terminal views, HTML). JSON has all. */
+/** Stalled issues shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
 export const STALLED_SHOWN = 20;
 
 /**

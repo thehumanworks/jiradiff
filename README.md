@@ -276,9 +276,9 @@ The rules only look at the fields you selected.
 **Stalled work.** The other rules look at what changed; `stalled` finds the cards that did not move. An issue is stalled when, at the end of the window:
 
 - its status category is In Progress. This is the deciding fact on every scope: on a board, a card in a To Do or Done category status is never stalled, whichever column holds it;
-- its last changelog entry (any field, by anyone, bots included), its last comment (written or edited) and its creation are all at least `--stalled-days` days old. A day is 24 hours, weekends included. Exactly 5 days counts.
+- its last changelog entry (any field, by anyone, bots included), its last comment (written or edited) and its creation are all at least `--stalled-days` days old. A day is 24 hours, weekends included. Exactly 5 days counts. Since any activity counts, a bot that comments on or edits a card regularly keeps it from being flagged.
 
-The message says how long, and since when the issue has been in its status, or on a board in its column: `No activity for 10d · 13d in column In Progress`. Stalled items come after the other attention items, longest first. Stalled issues that did not change in the window are listed too (with no changes), but are not counted in "issues changed"; the summary counts them as `stalled` and in "need attention". Text, Markdown, the terminal views and HTML show the 20 longest per scope and then "and N more"; JSON has all of them.
+The message says how long, and since when the issue has been in its status, or on a board in its column: `No activity for 10d · 13d in column In Progress`. Stalled items come after the other attention items, longest first. Stalled issues that did not change in the window are listed too (with no changes), but are not counted in "issues changed"; the summary counts them as `stalled` and in "need attention". Printed output (text, Markdown, split, unified, compact, board) and HTML show the 20 longest per scope and then "and N more"; JSON and the interactive viewer (which scrolls) have all of them.
 
 - `--stalled-days <n>` sets the days; `--stalled-days 0` turns the rule off. Also `stalledDays` in the config file or a view.
 - The rule is the pseudo-field `stalled` (in `@workflow`): `--exclude stalled` hides it, and a `--fields` list hides it unless it names `stalled` or `@workflow`.
@@ -436,7 +436,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
 }
 ```
 
-`summary.issues` counts the issues that changed, so it leaves out the issues that are only `unchanged` and stalled.
+`issues[]` also holds stalled issues that did not change (`unchanged: true`, `changes: []`). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
 
 All times are ISO 8601 with the offset of `window.timezone`.
 
@@ -445,7 +445,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 1. Resolve each scope to JQL. A board uses its saved filter, without `ORDER BY`.
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
-   With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so this misses no stalled issue; their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
+   With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -457,6 +457,7 @@ Limits:
 - For a window far in the past, many issues outside the scope have changed since its start. Only the first `--max-issues` of them are checked for having left the scope, and a warning says so.
 - Issues per scope are capped at 2000 by default (`--max-issues`). A warning says when the cap cuts results.
 - Stalled work is checked only for windows that end now: `updated` is the last update today, so it cannot tell what was quiet at a past `--until`. A change that moves `updated` without a changelog entry or comment (a work log, for example) keeps an issue out of the stalled search even when its changelog is quiet.
+- The stalled search names the category `statusCategory = "In Progress"`, Jira's English name, because Atlassian's JQL documentation does not say whether the category key (`indeterminate`) is accepted. On a site where that name does not match, the search finds nothing or fails with a warning; the other results are not affected.
 - The changelog shows what the API user is allowed to see.
 
 ## Develop

@@ -112,7 +112,7 @@ Output
       --stalled-days <n>    Needs attention: in-progress issues with no change or
                             comment for n days (default 5; 0 turns it off;
                             only when the window ends now)
-      --no-color           No ANSI colours (also NO_COLOR=1)
+      --no-color            No ANSI colours (also NO_COLOR=1)
       --config <path>       Config file (default ./jiradiff.json, then
                             ~/.config/jiradiff/config.json)
   -v, --verbose             Log API requests to stderr

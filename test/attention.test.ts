@@ -70,6 +70,9 @@ describe("stalled", () => {
     const comment = { id: "c", author: human(), created: until - 6 * DAY, updated: until - 2 * DAY, body: "edited" };
     expect(stalledFor(rec(until - 6 * DAY, { comments: [comment] }), opts)).toBeNull(); // An edited comment is activity.
     expect(stalledFor(rec(until - 5 * DAY), { ...opts, days: 0 })).toBeNull();
+    // A creation time of 0 is unknown, not 1970: no time at all shows nothing, else the changelog decides.
+    expect(stalledFor(issue({ created: 0, histories: [] }), opts)).toBeNull();
+    expect(stalledFor(rec(until - 6 * DAY, { created: 0 }), opts)?.attention.message).toBe("No activity for 6d · 8d in column In Progress");
   });
 
   test("to do and done issues are not stalled; the column time spans its statuses", () => {

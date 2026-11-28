@@ -3,7 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { release as osRelease } from "node:os";
-import { trimStalled, type Report } from "./report.ts";
+import type { Report } from "./report.ts";
 import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
@@ -157,7 +157,8 @@ export class Viewer {
   readonly o: ViewerOptions;
 
   constructor(report: Report, p: Painter, o: ViewerOptions) {
-    this.report = trimStalled(report);
+    // Not trimmed for stalled work (see trimStalled): the viewer scrolls, and its counts match the summary.
+    this.report = report;
     this.p = p;
     this.o = o;
     this.split = o.split;
@@ -499,13 +500,12 @@ export class Viewer {
         break;
       case "a": {
         this.attentionOnly = !this.attentionOnly;
-        const n = this.visible().length;
         this.index = 0;
         this.top = 0;
         this.cardId = null;
         this.boardTop = 0;
         if (this.mode === "board") this.selectCard(0);
-        this.message = this.attentionOnly ? `${plural(n, "issue")} need${n === 1 ? "s" : ""} attention` : "All issues";
+        this.message = this.attentionOnly ? `${plural(this.report.summary.attention, "issue")} need${this.report.summary.attention === 1 ? "s" : ""} attention` : "All issues";
         break;
       }
       case "o":

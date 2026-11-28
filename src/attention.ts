@@ -149,8 +149,10 @@ export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: Stall
   const statusId = issue.status?.id ?? null;
   const category = (statusId ? o.statuses.get(statusId)?.category : undefined) ?? issue.status?.category;
   if (category !== "indeterminate") return null;
-  const times = [issue.created, ...issue.histories.map((h) => h.at), ...issue.comments.flatMap((c) => [c.created, c.updated])].filter((t) => Number.isFinite(t) && t <= o.until);
-  const last = Math.max(0, ...times);
+  const times = [issue.created, ...issue.histories.map((h) => h.at), ...issue.comments.flatMap((c) => [c.created, c.updated])].filter((t) => Number.isFinite(t) && t > 0 && t <= o.until);
+  // No known time at all (no creation time, no history): the changelog cannot tell, so nothing is shown.
+  if (!times.length) return null;
+  const last = Math.max(...times);
   if (o.until - last < o.days * DAY_MS) return null;
 
   const secs = (from: number | null): number | null => (from !== null && from > 0 && from <= o.until ? Math.floor((o.until - from) / 1000) : null);
