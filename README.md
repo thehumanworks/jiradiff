@@ -478,6 +478,8 @@ nix flake check    # builds the Nix package; the build runs the unit tests (the 
 nix fmt            # formats Nix (nixfmt) and TypeScript and JSON (Biome)
 ```
 
+Until the one-off reformat commit lands, run `nix fmt -- -f nixfmt` and `biome format --write <your files>` instead of bare `nix fmt` or `bun run format`, so other branches' files are left alone.
+
 The dev shell sets `core.hooksPath` to `.githooks`. The hooks run the tools directly when they are on PATH and through `nix develop -c` otherwise, so they also work from an editor or a plain terminal. Skip them with `--no-verify`.
 
 Playwright's browsers come from Nix (`PLAYWRIGHT_BROWSERS_PATH`), so the `playwright` version in package.json must match nixpkgs' `playwright-driver`; the dev shell warns when they differ. Coding agents: see [AGENTS.md](AGENTS.md).

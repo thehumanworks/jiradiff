@@ -6,6 +6,10 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain)" ] || { echo "reformat: commit or stash your changes first" >&2; exit 1; }
+trap 'echo "reformat: failed; undo uncommitted changes with: git reset -q && git checkout -- ." >&2' EXIT
+
+trailers='Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_011wssYqhbC9GREJFmgxX8H9'
 
 biome format --write .
 bun -e '
@@ -15,16 +19,18 @@ const edit = (file, from, to) => {
   if (!s.includes(from)) throw new Error(`${file}: text not found: ${from}`);
   fs.writeFileSync(file, s.replace(from, to));
 };
-edit("package.json", "    \"format:staged\": \"sh .githooks/format-staged\",\n", "");
+edit("package.json", "    \"format:staged\": \"bash .githooks/format-staged\",\n", "");
 edit("package.json", "bun run format:staged &&", "bun run format:check &&");
 edit("AGENTS.md", "`nix fmt -- --ci -f nixfmt`", "`nix fmt -- --ci`");
 edit("AGENTS.md", " Until the one-off reformat commit lands, do not run `bun run format` or bare `nix fmt`: they reformat files other branches are editing. Format only the files you create, with `biome format --write <file>`; the commit check enforces this for new files and for files already formatted.", " Run `bun run format` (or `nix fmt`) before committing.");
+edit("README.md", "\nUntil the one-off reformat commit lands, run `nix fmt -- -f nixfmt` and `biome format --write <your files>` instead of bare `nix fmt` or `bun run format`, so other branches\x27 files are left alone.\n", "");
 '
 git rm -q .githooks/format-staged .githooks/reformat
 bun run check
-git commit -q -a -m "Reformat with Biome"
+git commit -q -a -m "Reformat with Biome" -m "$trailers"
 printf '# Whole-tree reformat with Biome; `git blame` skips it.\n%s\n' "$(git rev-parse HEAD)" > .git-blame-ignore-revs
 git add .git-blame-ignore-revs
-git commit -q -m "Ignore the Biome reformat in git blame"
+git commit -q -m "Ignore the Biome reformat in git blame" -m "$trailers"
 git config blame.ignoreRevsFile .git-blame-ignore-revs
+trap - EXIT
 git log --oneline -2

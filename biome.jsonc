@@ -20,7 +20,7 @@
     "rules": {
       "preset": "recommended",
       "style": {
-        // With noUncheckedIndexedAccess, `!` marks an index the code has already checked.
+        // `!` marks a value the code has already checked (mostly indexes under noUncheckedIndexedAccess).
         "noNonNullAssertion": "off",
         // Style only: concatenation and template strings are both fine.
         "useTemplate": "off"

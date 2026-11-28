@@ -1,28 +1,36 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Format check for the staged versions of staged files, used by `bun run check` until the
-# one-off reformat commit lands. A file that is new, or already formatted at HEAD, must stay
-# formatted; a file that was unformatted at HEAD is skipped, so no commit has to reformat it.
+# one-off reformat commit lands. A file that is new, or already formatted at HEAD (under its
+# old name, for a rename), must stay formatted; a file that was unformatted at HEAD is skipped,
+# so no commit has to reformat it. Merge commits are skipped: they bring in other branches' files.
 # After the reformat, `bun run check` uses `bun run format:check` and this script goes away.
-set -eu
+set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
+git rev-parse -q --verify MERGE_HEAD >/dev/null && exit 0
 
-formatted() { # $1: path, for Biome's settings; stdin: content
-  in=$(cat; echo .)
-  out=$(printf %s "${in%.}" | biome format --stdin-file-path="$1" 2>/dev/null; echo .)
+# formatted <object> <path>: is the blob <object> formatted as Biome would format <path>?
+formatted() {
+  local in out
+  in=$(git show "$1" && echo .) || { echo "format check: cannot read $1" >&2; exit 2; }
+  out=$(printf %s "${in%.}" | biome format --stdin-file-path="$2" 2>/dev/null; echo .)
   [ "$in" = "$out" ]
 }
 
 status=0
 skipped=0
-for f in $(git diff --cached --name-only --diff-filter=ACMR -- '*.ts' '*.js' '*.json' '*.jsonc'); do
-  if git cat-file -e "HEAD:$f" 2>/dev/null && ! git show "HEAD:$f" | formatted "$f"; then
+while IFS= read -r -d '' st; do
+  IFS= read -r -d '' f
+  old=$f
+  case $st in R* | C*) IFS= read -r -d '' f ;; esac
+  case $f in *.ts | *.js | *.json | *.jsonc) ;; *) continue ;; esac
+  if git cat-file -e "HEAD:$old" 2>/dev/null && ! formatted "HEAD:$old" "$f"; then
     skipped=$((skipped + 1))
     continue
   fi
-  if ! git show ":$f" | formatted "$f"; then
-    echo "not formatted: $f (run: biome format --write $f)" >&2
+  if ! formatted ":$f" "$f"; then
+    echo "not formatted: $f (run: biome format --write '$f')" >&2
     status=1
   fi
-done
+done < <(git diff --cached --name-status -z -M --diff-filter=ACMR)
 [ "$skipped" -eq 0 ] || echo "format check: skipped $skipped staged file(s) not yet formatted at HEAD" >&2
 exit $status

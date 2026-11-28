@@ -74,8 +74,18 @@
             shellHook = ''
               eval "$(${pkgs.lib.getExe atlassianSecrets})"
               # Versioned git hooks (.githooks): format, lint, typecheck and tests before a commit.
-              if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-                [ "$(git config core.hooksPath)" = .githooks ] || git config core.hooksPath .githooks 2>/dev/null || true
+              # Only in a jiradiff checkout, and never over a hooksPath set by someone else.
+              top=$(git rev-parse --show-toplevel 2>/dev/null) || top=
+              if [ -n "$top" ] && [ -f "$top/.githooks/pre-commit" ]; then
+                hooks=$(git config core.hooksPath 2>/dev/null) || hooks=
+                if [ -z "$hooks" ]; then
+                  git config core.hooksPath .githooks 2>/dev/null || true
+                elif [ "$hooks" != .githooks ]; then
+                  echo "note: core.hooksPath is $hooks, so the .githooks hooks are off" >&2
+                fi
+                if [ -f "$top/.git-blame-ignore-revs" ] && [ -z "$(git config blame.ignoreRevsFile 2>/dev/null)" ]; then
+                  git config blame.ignoreRevsFile .git-blame-ignore-revs 2>/dev/null || true
+                fi
               fi
               npm_pw=$(sed -n 's/.*"playwright": *"\([^"]*\)".*/\1/p' package.json 2>/dev/null)
               if [ -n "$npm_pw" ] && [ "$npm_pw" != "$PLAYWRIGHT_NIX_VERSION" ]; then

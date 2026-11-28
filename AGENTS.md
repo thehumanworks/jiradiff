@@ -24,7 +24,7 @@ Look at the screenshot before calling the work done:
 - Keep the suite lean. Add a test only when it guards behaviour a later change could break, and extend an existing test before writing a new one.
 - Before finishing, run: `bun run check` (format check, Biome lint, typecheck, unit tests; a few seconds), `nix flake check` (builds the package, which runs the unit tests), `nix fmt -- --ci -f nixfmt` after editing Nix files, and `bun run test:mobile` after HTML changes.
 - The git hooks in `.githooks/` (the dev shell turns them on) run `bun run check` before a commit and `nix flake check` before a push. Fix what they report; `--no-verify` is only for emergencies.
-- Biome (settings in `biome.jsonc`) formats and lints TypeScript and JSON. Until the one-off reformat commit lands, do not run `bun run format` or bare `nix fmt`: they reformat files other branches are editing. Format only the files you create, with `biome format --write <file>`; the commit check enforces this for new files and for files already formatted.
+- Biome (settings in `biome.jsonc`) formats and lints TypeScript and JSON. Until the one-off reformat commit lands, do not run `bun run format` or bare `nix fmt`: they reformat files other branches are editing. Format only the files you create, with `biome format --write <file>`; the commit check enforces this for new files and for files already formatted. Lint, unlike the format check, applies to the whole tree at once.
 
 ## Versions
 
