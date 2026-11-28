@@ -9,6 +9,7 @@ import type { BoardExtras } from "../collect.ts";
 import type { Report } from "../report.ts";
 import type { StatusCategory } from "../types.ts";
 import { clip, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
+import { formatElapsed } from "../time.ts";
 import { plural } from "./common.ts";
 import { compose, scopeRule, type Part } from "./visual.ts";
 import { renderText } from "./text.ts";
@@ -28,6 +29,8 @@ export interface Card {
   move: { from: string; to: string } | null;
   /** On a moved card: what else changed ("Due date · 1 comment"), the note without the move. */
   detail: string;
+  /** On a moved card: the time it spent in the column it left ("6d 4h in Review"), when known. */
+  time?: string;
   attention: number;
   /** Index of the issue in report.issues; null for unchanged cards. */
   issue: number | null;
@@ -141,7 +144,11 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     } else if (start !== end) {
       const back = start !== null && end !== null && end < start;
       const move = { from: colName(start), to: colName(end) };
-      place(end, { ...base, kind: "moved", back, move, detail, note: join([`from ${nameOf(start)}`, detail]) });
+      // Time in the column it left. Step columns follow the issue's primary scope, so other boards show none.
+      const seconds = !st?.steps?.length ? null : byStatus ? st.steps[0]!.seconds : scopeId === d.primaryScopeId ? st.steps.find((s) => s.columnSeconds !== undefined)?.columnSeconds ?? null : null;
+      // "6d 4h in Review" says where the card came from, and comes first so a narrow card keeps it.
+      const time = seconds === null || start === null ? undefined : `${formatElapsed(seconds)} in ${nameOf(start)}`;
+      place(end, { ...base, kind: "moved", back, move, detail, time, note: join([time ?? `from ${nameOf(start)}`, detail]) });
       place(start, { ...base, kind: "gone", back, move, attention: 0, note: `moved to ${nameOf(end)}` });
     } else {
       place(end, { ...base, kind: "changed", note: join([st ? `${st.from} → ${st.to}` : null, detail]) || "changed" });

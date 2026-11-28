@@ -37,7 +37,7 @@ NEEDS ATTENTION (2)
 ━━ Team Board (board 42) · 9 issues · 2 new · 3 done
   APP-305  Add audit log export
     Story · Medium · Done · Alex Kim · https://example.atlassian.net/browse/APP-305
-    Status      To Do → In Progress → Review → Done  column To Do → Done  Alex Kim, Jo Park, 16:44
+    Status      To Do (6d 2h) → In Progress (5h 10m) → Review (2h 15m) → Done  column To Do → Done  Alex Kim, Jo Park, 16:44
     Assignee    — → Alex Kim  Alex Kim, 08:37
     Comment     Alex Kim: “Released to production”  16:45
 ```
@@ -129,6 +129,7 @@ Names also forgive small differences:
 
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
+- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown.
 - The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope.
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected), and `--theme light` for light backgrounds (also `JIRADIFF_THEME`, or `"theme"` in the config file). Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
@@ -149,6 +150,7 @@ Names also forgive small differences:
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
+- A moved card's note starts with the time it spent in the column it left, for example `6d 4h in Review`.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
 - Moves that share no column share a row, and a column that a row's moves leave free shows its next card there, so the board stays compact.
@@ -367,7 +369,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
 ```jsonc
 {
   "schemaVersion": 1,
-  "mode": "net",                       // "log" adds an "events" array
+  "mode": "net",                       // "log" adds an "events" array; status events also have "enteredAt" and "seconds"
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
   "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
   "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "byScope": [...] },
@@ -381,7 +383,12 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
       "path": ["To Do", "In Progress", "Review", "Done"], "column": { "from": "To Do", "to": "Done" },
       "added": [], "removed": [],                                                            // set and list fields
       "text": { "added": ["..."], "removed": ["..."] },                                      // text fields
-      "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false
+      "count": 3, "authors": ["..."], "firstAt": "...", "lastAt": "...", "reverted": false,
+      "steps": [{                                                                            // status only: one per status change in the window
+        "at": "...", "from": "Review", "fromId": "10002", "to": "Done", "toId": "10001",    // when it left "from" for "to"
+        "enteredAt": "...", "seconds": 518400,                                               // when it entered "from"; whole seconds in it (null when unknown)
+        "column": "Review", "columnEnteredAt": "...", "columnSeconds": 518400                // board scopes; the last two only when the step leaves the column
+      }]
     }],
     "comments": [{ "author": "...", "created": "...", "edited": false, "body": "plain text" }],
     "attention": [...]
@@ -451,6 +458,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
+| `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |

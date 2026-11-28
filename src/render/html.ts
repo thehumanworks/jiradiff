@@ -13,7 +13,7 @@ import type { Seg } from "../textdiff.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { sanitize } from "./ansi.ts";
 import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
-import { plural } from "./common.ts";
+import { plural, timeSuffix } from "./common.ts";
 import { issueView, type Cell, type Hunk, type IssueView, type Letter, type Row } from "./visual.ts";
 
 export interface HtmlOptions {
@@ -102,8 +102,8 @@ function moveChip(m: { from: string; to: string }): string {
 
 function card(c: Card, scope: number, ownsId: boolean): string {
   const mark = c.kind === "moved" && c.back ? "←" : MARK[c.kind];
-  // A moved card and its ghost both show the move; the moved card's note is then what else changed.
-  const note = c.move ? (c.kind === "moved" ? c.detail : "") : c.note;
+  // A moved card and its ghost both show the move; the moved card's note is then its time in the column it left and what else changed.
+  const note = c.move ? (c.kind === "moved" ? [c.time, c.detail].filter(Boolean).join(" · ") : "") : c.note;
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,
@@ -235,7 +235,7 @@ function logList(r: Report): string {
       day = d;
     }
     const what =
-      e.type === "created" ? "created" : e.type === "comment" ? `${esc(e.field ?? "Comment", true)}: “${esc(e.text ?? "", true)}”` : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)} → ${esc(e.to ?? "—", true)}`;
+      e.type === "created" ? "created" : e.type === "comment" ? `${esc(e.field ?? "Comment", true)}: “${esc(e.text ?? "", true)}”` : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)}${timeSuffix(e.seconds)} → ${esc(e.to ?? "—", true)}`;
     out.push(`<li><time>${formatClock(e.at, r.window.timezone)}</time> ${ext(`${r.site}/browse/${e.issueKey}`, esc(e.issueKey, true), "key")} <span class="who">${esc(e.author || "", true)}</span> <span class="what">${what}</span></li>`);
   }
   out.push(day ? "</ol>" : `<p class="muted">No changes in this window.</p>`, "</section>");

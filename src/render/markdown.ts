@@ -3,7 +3,7 @@
 import type { IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, scopeTags, textLines, truncate } from "./common.ts";
+import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
 import { summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
@@ -76,7 +76,7 @@ export function renderMarkdown(r: Report, opts: MarkdownOptions): string {
           ? "created"
           : e.type === "comment"
             ? `${e.field}: ${esc(truncate(e.text ?? "", 120))}`
-            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))} → ${esc(truncate(e.to ?? "—", 60))}`;
+            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))}${timeSuffix(e.seconds)} → ${esc(truncate(e.to ?? "—", 60))}`;
       out.push(`- ${formatClock(e.at, tz)} **${e.issueKey}** ${e.author ? `${esc(e.author)} · ` : ""}${what}`);
     }
     return out.join("\n").trimEnd() + "\n";

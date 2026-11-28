@@ -7,9 +7,9 @@
 import type { CommentChange, FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
-import { formatDateTime } from "../time.ts";
+import { formatDateTime, formatElapsed } from "../time.ts";
 import { clip, fit, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
-import { compressPath, plural, when } from "./common.ts";
+import { columnTimes, compressPath, plural, timedPath, when } from "./common.ts";
 import { renderText } from "./text.ts";
 
 export type Tone = "ctx" | "del" | "add" | "empty";
@@ -151,7 +151,11 @@ export function fieldHunk(c: FieldChange, r: Report, o: ViewOptions): Hunk {
     if (col && col.from !== col.to && (col.from !== c.from || col.to !== c.to)) {
       rows.push({ kind: "pair", left: cell(col.from ? "del" : "empty", `column ${col.from ?? "(off the board)"}`), right: cell(col.to ? "add" : "empty", `column ${col.to ?? "(off the board)"}`) });
     }
-    if (c.path) rows.push({ kind: "meta", text: `via ${sanitize(compressPath(c.path), true)}` });
+    if (c.path) rows.push({ kind: "meta", text: `via ${sanitize(timedPath(c) ?? compressPath(c.path), true)}` });
+    // Time spent in the status and the board column left (with several steps, the path above has the statuses).
+    const one = c.steps?.length === 1 && c.steps[0]!.seconds !== null ? c.steps[0]! : null;
+    const times = [one ? `${formatElapsed(one.seconds!)} in ${one.from ?? "(empty)"}` : null, ...columnTimes(c)].filter(Boolean);
+    if (times.length) rows.push({ kind: "meta", text: sanitize(times.join(" · "), true) });
   }
   return { title: c.field, byline: byline(c.authors, c.lastAt, r, c.count), rows, notes: [] };
 }
