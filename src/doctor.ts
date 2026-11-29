@@ -21,12 +21,13 @@ import {
 import type { FileConfig } from "./config.ts";
 import { credentialsFromEnv } from "./config.ts";
 import { UsageError } from "./errors.ts";
-import { norm } from "./fields.ts";
+import { DEFAULT_EXCLUDE, norm } from "./fields.ts";
 import {
   JiraClient,
   JiraError,
   parseJiraDate,
   toStatus,
+  RequestRefused,
   type FetchLike,
   type JiraCredentials,
   type Myself,
@@ -61,6 +62,8 @@ export interface CheckResult {
 
 export interface DoctorReport {
   version: string;
+  /** "atlassian.net" for an Atlassian Cloud site, "other" otherwise; the name is never shown. Null without credentials. */
+  site: "atlassian.net" | "other" | null;
   /** No check failed. */
   ok: boolean;
   checks: CheckResult[];
@@ -102,21 +105,44 @@ interface Sent {
   retryAfter: string | null;
   /** Items on the page: issues of a search, changelog entries of a changelog read. */
   page?: { count: number; next: boolean };
+  /** Jira's error messages on a failed answer (shown only redacted). */
+  errors?: string[];
 }
 
-/** The fetch the doctor's client uses: refuses anything that is not a read, and notes what came back. */
-function observe(fetchFn: FetchLike, sent: Sent[]): FetchLike {
+/**
+ * The fetch the doctor's client uses. It refuses, before anything is sent, every request that is
+ * not a read: another method, a POST to a path other than the read-only queries, another origin,
+ * or a path with dot segments or encoded slashes or dots. Redirects are not followed: a 3xx is
+ * refused too, so no request goes anywhere the guard did not check. It notes what came back.
+ */
+export function readOnlyFetch(fetchFn: FetchLike, sent: Sent[], baseUrl: string): FetchLike {
+  const origin = new URL(baseUrl).origin;
   return async (url, init) => {
     const method = String(init.method ?? "GET").toUpperCase();
-    const path = new URL(url).pathname;
-    if (method !== "GET" && !(method === "POST" && READ_POSTS.has(path)))
-      throw new Error(`jiradiff doctor refused to send ${method} ${path}: it only reads.`);
+    const u = new URL(url);
+    const path = u.pathname;
+    const raw = url.split(/[?#]/)[0]!;
+    if (
+      u.origin !== origin ||
+      /\/\.\.?(\/|$)|%2e|%2f|%5c|\\/i.test(raw) ||
+      !(method === "GET" || (method === "POST" && READ_POSTS.has(path)))
+    )
+      throw new RequestRefused(`${method} ${path} refused by the read-only guard`);
     const entry: Sent = { method, path, status: 0, retryAfter: null };
     sent.push(entry);
-    const res = await fetchFn(url, init);
+    const res = await fetchFn(url, { ...init, redirect: "manual" });
     entry.status = res.status;
     entry.retryAfter = res.headers.get("retry-after");
-    if (res.ok && (path === "/rest/api/3/search/jql" || path.includes("/changelog"))) {
+    if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect")
+      throw new RequestRefused(`Jira answered ${res.status} (a redirect) for ${method} ${path}; not followed`);
+    if (!res.ok) {
+      try {
+        const j: any = await res.clone().json();
+        entry.errors = [...(j?.errorMessages ?? []), ...Object.values(j?.errors ?? {})].map(String);
+      } catch {
+        // Not JSON.
+      }
+    } else if (path === "/rest/api/3/search/jql" || path.includes("/changelog")) {
       try {
         const j: any = await res.clone().json();
         if (path === "/rest/api/3/search/jql")
@@ -133,6 +159,76 @@ function observe(fetchFn: FetchLike, sent: Sent[]): FetchLike {
     }
     return res;
   };
+}
+
+/**
+ * Quoted text the doctor may show from Jira's error messages: what it wrote into its own
+ * requests (field names, category names and keys, JQL words). Anything else in quotes is a value
+ * from the user's data (a label, a project, a filter) and is masked.
+ */
+const OWN_WORDS = new Set(
+  [
+    ...SEARCH_FIELDS,
+    ...HISTORY_FIELDS,
+    "statusCategory",
+    "updated",
+    "key",
+    "cf",
+    "In Progress",
+    "Done",
+    "To Do",
+    "new",
+    "indeterminate",
+    "done",
+    "issueLinkType",
+    "Flagged",
+    "ORDER",
+    "BY",
+    "AND",
+    "OR",
+    "NOT",
+    "CHANGED",
+    "AFTER",
+    "IS",
+    "EMPTY",
+  ].map((w) => w.toLowerCase()),
+);
+const OWN_DATE = /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/;
+
+/** Jira's message with every quoted span the doctor did not write masked. */
+export function redactQuoted(msg: string): string {
+  return msg.replace(/'([^']*)'|"([^"]*)"|“([^”]*)”|‘([^’]*)’/g, (m, a, b, c, d) => {
+    const inner = String(a ?? b ?? c ?? d ?? "").trim();
+    return OWN_WORDS.has(inner.toLowerCase()) || OWN_DATE.test(inner) ? m : '"…"';
+  });
+}
+
+/** The line shown for an error: never names from the user's site, only what kind of failure it was. */
+function safeError(err: unknown, sent: Sent[]): string {
+  if (err instanceof RequestRefused) return oneLine(err.message);
+  if (err instanceof CheckFailure) return oneLine(err.message);
+  if (err instanceof JiraError) {
+    if (err.status === 0) return "Cannot reach the Jira site (no answer)";
+    if (err.status === 401) return "Jira rejected the credentials (401)";
+    const last = [...sent].reverse().find((r) => r.status === err.status);
+    const where = last ? ` for ${last.method} ${last.path}` : "";
+    const msgs = (last?.errors ?? []).map((m) => redactQuoted(m)).join("; ");
+    return oneLine(`Jira answered ${err.status}${where}${msgs ? `: ${msgs}` : ""}`);
+  }
+  if (err instanceof UsageError) {
+    const m = err.message;
+    const kind = m.match(/^(?:No|More than one) (board|saved filter|project) matches/)?.[1];
+    if (m.startsWith("More than one") && kind) {
+      const listed = (m.match(/\n {2}\S/g) ?? []).length;
+      const more = Number(m.match(/\.\.\. and (\d+) more/)?.[1] ?? 0);
+      return `The ${kind} name is ambiguous: ${listed + more} matches (names not shown); use the id`;
+    }
+    if (kind)
+      return `No ${kind} matches the given name (names not shown); run jiradiff ${kind === "saved filter" ? "filters" : `${kind}s`} to list them`;
+    return "The scope options were refused (details not shown); run the same scope as a diff to see the message";
+  }
+  const e = err instanceof Error ? err : new Error(String(err));
+  return oneLine(`${e.name}: ${redactQuoted(e.message)}`, 120);
 }
 
 interface Outcome {
@@ -219,7 +315,10 @@ const CHECKS: Check[] = [
           "Signed in, but Jira returned no account id",
           "currentUser() in a scope's JQL cannot be evaluated locally; report this.",
         );
-      return pass("Signed in; Jira returned the API user's account");
+      const cloud = /(^|\.)atlassian\.net$/i.test(new URL(s.client.baseUrl).hostname);
+      return pass(
+        `Signed in to ${cloud ? "an atlassian.net site" : "a site outside atlassian.net"}; Jira returned the API user's account`,
+      );
     },
   },
   {
@@ -414,7 +513,9 @@ const CHECKS: Check[] = [
     failHint: "Report this with the output.",
     needs: ["jql-window"],
     async run(s) {
-      const raw = s.sample.find((i) => Number.isFinite(parseJiraDate(i.fields.updated)));
+      // An issue not updated in the last 10 minutes: Jira's search index may lag behind a newer update.
+      const dated = s.sample.filter((i) => Number.isFinite(parseJiraDate(i.fields.updated)));
+      const raw = dated.find((i) => parseJiraDate(i.fields.updated) < s.now - 10 * 60_000) ?? dated[0];
       if (!raw) return skip("No issue with an updated date in the sample");
       const u = parseJiraDate(raw.fields.updated);
       const probe = async (tz: string): Promise<boolean> => {
@@ -565,7 +666,19 @@ const CHECKS: Check[] = [
       const cutoff = s.now - STALLED_DAYS * DAY + 60_000;
       const fresh = res.issues.filter((i) => parseJiraDate(i.fields.updated) > cutoff + 60_000);
       const sampleIp = s.sample.filter((i) => categoryKey(i) === "indeterminate").length;
-      const detail = `Accepted: ${plural(n, "issue")} in category In Progress, ${res.issues.length}${res.truncated ? "+" : ""} of them with no update for ${STALLED_DAYS} days`;
+      // The category key, which Atlassian documents, against the English name the search writes.
+      let byKey: number | null = null;
+      try {
+        byKey = await s.client.approximateCount(andJql(sc.jql, "statusCategory = indeterminate"));
+      } catch {
+        // The key form is not accepted: only the name form can be used anyway.
+      }
+      const detail = `Accepted: ${plural(n, "issue")} in category In Progress${byKey === null ? " (the key form statusCategory = indeterminate is not accepted)" : ` (${byKey} by the key indeterminate)`}, ${res.issues.length}${res.truncated ? "+" : ""} of them with no update for ${STALLED_DAYS} days`;
+      if (!n && byKey)
+        return warn(
+          detail,
+          'statusCategory = "In Progress" matches nothing here, but the key indeterminate does (a renamed or translated category): the stalled rule never fires. Report this.',
+        );
       if (sampleIp && !n)
         return fail(
           `${detail}, but ${plural(sampleIp, "sample issue")} ${sampleIp === 1 ? "is" : "are"} in category indeterminate`,
@@ -605,7 +718,7 @@ const CHECKS: Check[] = [
           }
         }
         throw new CheckFailure(
-          `Jira rejected the history JQL${refused.length ? `: ${refused.join("; ")}` : ""} (${errText(err)})`,
+          `Jira rejected the history JQL${refused.length ? `: ${refused.join("; ")}` : ""} (${safeError(err, s.sent)})`,
           "The history read fails with a warning and the flow baselines stay empty. Use --history 0 to skip it, and report this.",
         );
       }
@@ -633,6 +746,8 @@ const CHECKS: Check[] = [
     failHint: "Report this with the output.",
     needs: ["changelog-bulk"],
     async run(s) {
+      // Fields hidden by default (Rank, ...) can change without moving updated; they do not count.
+      const hidden = new Set(DEFAULT_EXCLUDE.map(norm));
       let withComments = 0;
       let withLog = 0;
       const behind: string[] = [];
@@ -643,17 +758,21 @@ const CHECKS: Check[] = [
         const comments = (i.fields.comment?.comments ?? []) as any[];
         const created = Math.max(...comments.map((c) => parseJiraDate(c.created)).filter(Number.isFinite));
         const edited = Math.max(...comments.map((c) => parseJiraDate(c.updated ?? c.created)).filter(Number.isFinite));
-        const log = Math.max(...(s.logs.get(i.id) ?? []).map((h) => h.at).filter(Number.isFinite));
+        const entries = (s.logs.get(i.id) ?? [])
+          .map((h) => ({ at: h.at, fields: h.items.map((it) => it.field).filter((f) => !hidden.has(norm(f))) }))
+          .filter((h) => h.fields.length && Number.isFinite(h.at));
         if (comments.length) withComments++;
-        if (Number.isFinite(log)) withLog++;
-        if (created > u + 1000 || log > u + 1000) behind.push(i.key);
+        if (entries.length) withLog++;
+        const newer = [...new Set(entries.filter((h) => h.at > u + 1000).flatMap((h) => h.fields))];
+        const why = [...(created > u + 1000 ? ["a comment"] : []), ...newer.map((f) => oneLine(f, 30))];
+        if (why.length) behind.push(`${i.key} (${why.slice(0, 4).join(", ")})`);
         else if (edited > u + 1000) edits.push(i.key);
       }
       if (!withComments && !withLog) return skip("No issue in the sample has a comment or a changelog entry");
-      const detail = `updated is at or after the newest comment on ${withComments - behind.length - edits.length} of ${plural(withComments, "issue")}, and the newest change on ${withLog}`;
+      const detail = `updated is at or after the newest comment and change on ${s.sample.length - behind.length - edits.length} of ${plural(s.sample.length, "issue")} (${withComments} with comments, ${withLog} with changes; ${DEFAULT_EXCLUDE.join(", ")} ignored)`;
       if (behind.length)
         return fail(
-          `updated is older than the newest comment or change on ${behind.slice(0, 5).join(", ")}`,
+          `updated is older than a newer comment or change on ${behind.slice(0, 4).join(", ")}`,
           "Such changes are missed by the window search, and quiet-looking issues are wrongly stalled. Report this.",
         );
       if (edits.length)
@@ -714,12 +833,10 @@ const CHECKS: Check[] = [
     failHint: "Report this with the output.",
     needs: ["jql-window"],
     async run(s) {
-      const named = (s.fields ?? []).filter((f) => norm(f.name) === "flagged");
-      const recent = s.now - DEFAULT_HISTORY_MS;
-      const find = (logs: Map<string, ChangeHistory[]>) =>
-        allItems(logs)
-          .filter((i) => /flag|impediment/i.test(i.field) || named.some((f) => f.id === i.fieldId))
-          .sort((a, b) => Number(b.at >= recent) - Number(a.at >= recent) || b.at - a.at);
+      // The field as attention.ts picks it: a changelog field whose name normalises to "flagged".
+      const isFlagged = (name: string): boolean => norm(name) === "flagged";
+      const named = (s.fields ?? []).filter((f) => isFlagged(f.name));
+      const find = (logs: Map<string, ChangeHistory[]>) => allItems(logs).filter((i) => isFlagged(i.field));
       let items = find(s.logs);
       if (!items.length && named[0]) {
         const cf = named[0].id.match(/^customfield_(\d+)$/)?.[1];
@@ -731,23 +848,34 @@ const CHECKS: Check[] = [
         }
       }
       if (!items.length) {
-        if (s.fields && !named.length)
+        if (s.fields && !named.length) {
+          // Names only: a look-alike field may hold free text.
+          const alike = [...new Set([...s.fields.map((f) => f.name), ...allItems(s.logs).map((i) => i.field)])].filter(
+            (n) => /flag|impediment/i.test(n),
+          );
           return warn(
-            "No field named Flagged on this site, and no flag-like change in the sample",
+            `No field named Flagged on this site${
+              alike.length
+                ? `; look-alike fields: ${alike
+                    .slice(0, 5)
+                    .map((n) => `"${oneLine(n, 40)}"`)
+                    .join(", ")}`
+                : ""
+            }`,
             "If your team flags cards, the field has another name (a translated site?): the flagged rule does not see it. Report the field's name.",
           );
+        }
         return skip("No Flagged change in the sample or on currently flagged issues");
       }
-      const it = items[0]!;
-      const values = [...new Set(items.map((i) => i.toText ?? i.to ?? "").filter(Boolean))].slice(0, 3);
-      const detail = `Field "${oneLine(it.field, 40)}" (${oneLine(it.fieldId ?? "no id", 30)}), values set: ${values.map((v) => `"${oneLine(v, 30)}"`).join(", ") || "none"}`;
-      if (norm(it.field) !== "flagged")
+      const ids = [...new Set(items.map((i) => i.fieldId ?? "no id"))].map((id) => oneLine(id, 30));
+      const set = items.filter((i) => i.toText || i.to);
+      const values = [...new Set(set.map((i) => i.toText ?? i.to ?? ""))].slice(0, 3);
+      const detail = `Field "${oneLine(items[0]!.field, 40)}" (${ids.join(", ")}), ${plural(items.length, "change")}, values set: ${values.map((v) => `"${oneLine(v, 30)}"`).join(", ") || "none"}`;
+      if (!set.length)
         return warn(
           detail,
-          'The flagged rule looks for a field named "Flagged"; this site writes another name, so the rule never fires. Report the name.',
+          "The flagged rule needs a value when a card is flagged; only removals were seen. Report this.",
         );
-      if (!values.length)
-        return warn(detail, "The flagged rule needs a value when a card is flagged; none was seen. Report this.");
       return pass(detail);
     },
   },
@@ -818,11 +946,19 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
   const sent: Sent[] = [];
   const results: CheckResult[] = [];
   const done = new Set<string>();
+  let host: string | null = null;
+  if (!(creds instanceof Error)) {
+    try {
+      host = new URL(creds.baseUrl).hostname;
+    } catch {
+      creds = new Error("ATLASSIAN_BASE_URL is not a URL; use https://<site>.atlassian.net");
+    }
+  }
   const client =
     creds instanceof Error
       ? null
       : new JiraClient(creds, {
-          fetch: observe(opts.fetch ?? ((url, init) => fetch(url, init)), sent),
+          fetch: readOnlyFetch(opts.fetch ?? ((url, init) => fetch(url, init)), sent, creds.baseUrl),
           log: opts.log,
           sleep: opts.sleep,
         });
@@ -848,7 +984,7 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
     try {
       o = await c.run(state);
     } catch (err) {
-      o = err instanceof CheckFailure ? fail(errText(err), err.hint) : fail(errText(err), c.failHint);
+      o = fail(safeError(err, state.sent), err instanceof CheckFailure ? err.hint : c.failHint);
     }
     if (o.status === "PASS" || o.status === "WARN") done.add(c.id);
     results.push({
@@ -879,9 +1015,20 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
       : pass(`No 429 or 5xx in ${plural(sent.length, "request")}`);
   results.push({ ...RATE, ...rate, hint: rate.hint ?? null, requests: 0, ms: 0 });
 
+  // The site's name never shows: only whether it is an Atlassian Cloud site.
+  const site = host === null ? null : /(^|\.)atlassian\.net$/i.test(host) ? "atlassian.net" : "other";
+  if (host) {
+    const mask = (t: string): string =>
+      t.split(host!).join(site === "atlassian.net" ? "<site>.atlassian.net" : "<site>");
+    for (const r of results) {
+      r.detail = mask(r.detail);
+      if (r.hint) r.hint = mask(r.hint);
+    }
+  }
   const count = (st: CheckStatus): number => results.filter((r) => r.status === st).length;
   return {
     version: VERSION,
+    site,
     ok: count("FAIL") === 0,
     checks: results,
     summary: { pass: count("PASS"), warn: count("WARN"), fail: count("FAIL"), skip: count("SKIP") },

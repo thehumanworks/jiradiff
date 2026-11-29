@@ -452,7 +452,7 @@ jiradiff doctor -b 42             # or -F, -p, -q, --view, as for a diff
 jiradiff doctor -b 42 -o json     # for agents: id, title, status, detail, feature, hint, requests, ms
 ```
 
-It is read-only, like every command: only GET requests and the read-only POST queries the diff sends (search, count, bulk changelog); anything else is refused before it is sent. It runs the same client, scope resolution and JQL builders as a diff, on a small sample (the 20 issues updated most recently), so a normal board costs about 20 to 30 requests; the last line says how many. The exit code is 1 when a check fails, else 0.
+It is read-only, like every command: only GET requests and the read-only POST queries the diff sends (search, count, bulk changelog); anything else (another method or path, another host, dot segments in the path) is refused before it is sent and never retried, and redirects are not followed. It runs the same client, scope resolution and JQL builders as a diff, on a small sample (the 20 issues updated most recently), so a normal board costs about 20 to 30 requests; the last line says how many. The exit code is 1 when a check fails, else 0.
 
 | Check | What it tests |
 |---|---|
@@ -467,20 +467,20 @@ It is read-only, like every command: only GET requests and the read-only POST qu
 | `jql-local` | jiradiff's own JQL reader agrees with Jira on the sample (used for joined and left) |
 | `changelog-bulk` | The bulk changelog endpoint, entries per page; else the per-issue fallback and its cost |
 | `changelog-complete` | Bulk and per-issue changelogs agree; status changes form an unbroken chain to the current status |
-| `jql-stalled` | `statusCategory = "In Progress"` is accepted and matches the issues in that category |
+| `jql-stalled` | `statusCategory = "In Progress"` is accepted and matches the issues in that category, compared with the key form `statusCategory = indeterminate` |
 | `jql-history` | The 12-week history JQL (`status CHANGED AFTER`, `statusCategory != "Done"`): accepted, card count against the cap, time per page |
-| `updated-moves` | `updated` is at or after the newest comment and changelog entry |
+| `updated-moves` | `updated` is at or after the newest comment and changelog entry (fields hidden by default, such as Rank, ignored); names the fields of newer entries |
 | `dates` | Dates are readable; `duedate` is `YYYY-MM-DD` in fields and changelogs |
-| `flagged` | How a Flagged change appears in the changelog, against what the flagged rule expects |
+| `flagged` | How a change of the field named Flagged appears in the changelog, as the flagged rule reads it; look-alike fields are named, never their values |
 | `links` | How a Link change appears, against the "is blocked by" detection; the site's link type names |
 | `rate-limit` | 429 or 5xx answers during the run |
 
-The output names issue keys, status, field and link type names only: no credentials, summaries, comments or other issue contents (a link's target key shows as `<key>`). Paste it when you report a problem. An example, on a site that refuses the bulk changelog:
+The output names issue keys, status, field and link type names only: no credentials, summaries, comments or other issue contents (a link's target key shows as `<key>`), and not the site's name (only whether it is an atlassian.net site; `site` in JSON). In Jira's error messages every quoted value the doctor did not write itself shows as `"…"`, and a scope that cannot be resolved is described without names (for example "ambiguous: 2 matches"). Paste it when you report a problem. An example, on a site that refuses the bulk changelog:
 
 ```text
 jiradiff 0.3.0 doctor: read-only checks against your Jira
 
- PASS  site                Signed in; Jira returned the API user's account  1 req · 182 ms
+ PASS  site                Signed in to an atlassian.net site; Jira returned the API user's account  1 req · 182 ms
  PASS  timezone            Profile time zone Europe/Berlin; JQL dates are written in it
  PASS  metadata            412 fields; 5 priorities, highest first: Highest > High > Medium > Low > Lowest  2 reqs · 240 ms
  PASS  status-categories   38 statuses: 7 new, 24 indeterminate, 7 done; category names "In Progress" and "Done" as the JQL uses them  1 req · 130 ms

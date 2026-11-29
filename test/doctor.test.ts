@@ -1,11 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { renderDoctorJson, renderDoctorText, runDoctor, type DoctorReport } from "../src/doctor.ts";
-import type { FetchLike } from "../src/jira.ts";
+import {
+  readOnlyFetch,
+  redactQuoted,
+  renderDoctorJson,
+  renderDoctorText,
+  runDoctor,
+  type DoctorReport,
+} from "../src/doctor.ts";
+import { JiraClient, RequestRefused, type FetchLike } from "../src/jira.ts";
 import { Painter } from "../src/render/ansi.ts";
 
 const NOW = Date.parse("2026-11-28T12:00:00Z");
 const CREDS = { baseUrl: "https://x.atlassian.net", email: "me@x.com", token: "tok-SECRET-123" };
 const SUMMARY = "Confidential customer migration";
+/** Values from the site's data that must never reach the output. */
+const SECRETS = [
+  CREDS.token,
+  CREDS.email,
+  btoa(`${CREDS.email}:${CREDS.token}`),
+  "x.atlassian.net",
+  SUMMARY,
+  "Team filter",
+  "SecretLabel",
+  "SecretProject",
+  "Secret flag text",
+  "Alice Owner",
+  "ABC-9",
+];
 
 const st = (id: string, name: string, key: string, cat: string) => ({
   id,
@@ -53,6 +74,7 @@ const changelog = (n: number) => [
       to: "[10019]",
       toString: "Impediment",
     },
+    { field: "Feature flag notes", fieldId: "customfield_10500", from: null, to: null, toString: "Secret flag text" },
     { field: "Link", from: null, fromString: null, to: "ABC-9", toString: "This issue is blocked by ABC-9" },
     { field: "duedate", fieldId: "duedate", from: "2026-11-20", fromString: "2026-11-20 00:00:00.0", to: "2026-12-01" },
   ]),
@@ -65,7 +87,8 @@ const changelog = (n: number) => [
     : []),
 ];
 
-type Handler = (method: string, path: string, body: any) => { status?: number; json?: unknown } | undefined;
+type Answer = { status?: number; json?: unknown; headers?: Record<string, string> };
+type Handler = (method: string, path: string, body: any) => Answer | undefined;
 
 /** A small healthy Jira: board 42 (kanban). `over` answers first; return undefined to fall through. */
 function fakeJira(over: Handler = () => undefined): {
@@ -73,7 +96,7 @@ function fakeJira(over: Handler = () => undefined): {
   calls: Array<{ method: string; path: string }>;
 } {
   const calls: Array<{ method: string; path: string }> = [];
-  const healthy = (method: string, path: string, body: any): { status?: number; json?: unknown } => {
+  const healthy = (method: string, path: string, body: any): Answer => {
     if (path === "/rest/api/3/myself")
       return { json: { accountId: "acc-1", displayName: "Me", timeZone: "Europe/Berlin" } };
     if (path === "/rest/api/3/field")
@@ -101,7 +124,13 @@ function fakeJira(over: Handler = () => undefined): {
         },
       };
     if (path.startsWith("/rest/agile/1.0/board/42/project")) return { json: { values: [{ key: "ABC" }] } };
-    if (path === "/rest/api/3/filter/7") return { json: { name: "Team filter", jql: "project = ABC ORDER BY Rank" } };
+    if (path === "/rest/api/3/filter/7")
+      return {
+        json: {
+          name: "Team filter",
+          jql: 'project = ABC AND (labels IS EMPTY OR labels != "SecretLabel") ORDER BY Rank',
+        },
+      };
     if (path === "/rest/api/3/search/approximate-count")
       return { json: { count: body.jql.includes("In Progress") ? 2 : 3 } };
     if (path === "/rest/api/3/search/jql") {
@@ -131,19 +160,28 @@ function fakeJira(over: Handler = () => undefined): {
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method, path });
     const r = over(method, path, body) ?? healthy(method, path, body);
-    return new Response(JSON.stringify(r.json ?? {}), { status: r.status ?? 200 });
+    return new Response(JSON.stringify(r.json ?? {}), { status: r.status ?? 200, headers: r.headers });
   };
   return { fetch: fetchFn, calls };
 }
 
-const run = (over?: Handler): Promise<DoctorReport> =>
+const run = (over?: Handler, scope: { boards?: string[]; filters?: string[] } = {}): Promise<DoctorReport> =>
   runDoctor(CREDS, {
-    scopeArgs: { boards: ["42"], projects: [], jqls: [] },
+    scopeArgs: {
+      boards: scope.boards ?? (scope.filters ? [] : ["42"]),
+      filters: scope.filters,
+      projects: [],
+      jqls: [],
+    },
     now: NOW,
     fetch: fakeJira(over).fetch,
     sleep: async () => {},
   });
 const byId = (r: DoctorReport) => Object.fromEntries(r.checks.map((c) => [c.id, c]));
+function expectNoSecrets(r: DoctorReport): void {
+  for (const out of [renderDoctorText(r, new Painter("none")), renderDoctorJson(r)])
+    for (const secret of SECRETS) expect(out).not.toContain(secret);
+}
 
 describe("jiradiff doctor", () => {
   test("a healthy site passes every check, read-only, with no secret or issue content in the output", async () => {
@@ -178,17 +216,106 @@ describe("jiradiff doctor", () => {
     expect(json.summary).toEqual({ pass: r.checks.length, warn: 0, fail: 0, skip: 0 });
     const text = renderDoctorText(r, new Painter("none"));
     expect(text).toContain("Paste this output when you report a problem");
-    for (const out of [text, renderDoctorJson(r)]) {
-      for (const secret of [
-        CREDS.token,
-        CREDS.email,
-        btoa(`${CREDS.email}:${CREDS.token}`),
-        SUMMARY,
-        "Team filter",
-        "ABC-9",
-      ])
-        expect(out).not.toContain(secret);
-    }
+    expectNoSecrets(r);
+  });
+
+  test("error texts show no names from the site: Jira's quoted values, ambiguous scope names", async () => {
+    const hostile = await run((_m, p, body) => {
+      if (p === "/rest/api/3/search/approximate-count" && body.jql.includes("resolution IS EMPTY"))
+        return {
+          status: 400,
+          json: { errorMessages: ["The value 'SecretLabel' does not exist for the field 'labels'."] },
+        };
+      if (p === "/rest/api/3/issueLinkType")
+        return { status: 403, json: { errors: { project: 'No access to "SecretProject"' } } };
+      return undefined;
+    });
+    const c = byId(hostile);
+    expect(c["board-jql"]!.status).toBe("FAIL");
+    expect(c["board-jql"]!.detail).toBe(
+      `Jira answered 400 for POST /rest/api/3/search/approximate-count: The value "…" does not exist for the field 'labels'.`,
+    );
+    expect(c.links!.detail).toBe('Jira answered 403 for GET /rest/api/3/issueLinkType: No access to "…"');
+    expectNoSecrets(hostile);
+
+    const ambiguous = await run(
+      (_m, p) =>
+        p === "/rest/api/3/filter/search"
+          ? {
+              json: {
+                values: [1, 2].map((n) => ({
+                  id: String(n),
+                  name: `Team filter ${n}`,
+                  owner: { displayName: "Alice Owner" },
+                })),
+                isLast: true,
+              },
+            }
+          : undefined,
+      { filters: ["Team"] },
+    );
+    expect(byId(ambiguous).scope!.detail).toBe(
+      "The saved filter name is ambiguous: 2 matches (names not shown); use the id",
+    );
+    expectNoSecrets(ambiguous);
+    expect(redactQuoted(`Field 'statusCategory' and "In Progress" at "2026/11/01 09:00", not 'Ann'`)).toBe(
+      `Field 'statusCategory' and "In Progress" at "2026/11/01 09:00", not "…"`,
+    );
+  });
+
+  test("the guard refuses writes, other paths and dot segments before fetching, and no retry", async () => {
+    let fetched = 0;
+    let slept = 0;
+    const guarded = readOnlyFetch(
+      async () => {
+        fetched++;
+        return new Response("{}");
+      },
+      [],
+      CREDS.baseUrl,
+    );
+    const B = CREDS.baseUrl;
+    for (const [method, url] of [
+      ["POST", `${B}/rest/api/3/issue`],
+      ["PUT", `${B}/rest/api/3/search/jql`],
+      ["DELETE", `${B}/rest/api/3/myself`],
+      ["POST", `${B}/rest/api/3/search/jql/../../issue/1/comment`],
+      ["POST", `${B}/rest/api/3/search/jql/%2e%2e/%2e%2e/issue`],
+      ["GET", "https://evil.example/rest/api/3/myself"],
+    ] as const)
+      await expect(guarded(url, { method })).rejects.toBeInstanceOf(RequestRefused);
+    expect(fetched).toBe(0);
+    const client = new JiraClient(CREDS, {
+      fetch: guarded,
+      sleep: async () => {
+        slept++;
+      },
+    });
+    await expect(client.request("POST", "/rest/api/3/issue/1/comment", {})).rejects.toThrow(
+      "POST /rest/api/3/issue/1/comment refused by the read-only guard",
+    );
+    expect(slept).toBe(0);
+    expect(client.requests).toBe(1);
+  });
+
+  test("a redirect is not followed and counts as a failed request", async () => {
+    const seen: RequestInit[] = [];
+    const { fetch } = fakeJira((_m, p) =>
+      p === "/rest/api/3/myself"
+        ? { status: 307, headers: { location: "https://x.atlassian.net/rest/api/3/issue" } }
+        : undefined,
+    );
+    const r = await runDoctor(CREDS, {
+      scopeArgs: { boards: ["42"], projects: [], jqls: [] },
+      fetch: (u, i) => {
+        seen.push(i);
+        return fetch(u, i);
+      },
+      sleep: async () => {},
+    });
+    expect(seen.map((i) => i.redirect)).toEqual(["manual"]);
+    expect(byId(r).site!.detail).toBe("Jira answered 307 (a redirect) for GET /rest/api/3/myself; not followed");
+    expect(r.ok).toBe(false);
   });
 
   test("without the bulk changelog: WARN with the fallback's cost", async () => {

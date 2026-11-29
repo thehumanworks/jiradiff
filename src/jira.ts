@@ -28,6 +28,14 @@ export class JiraError extends Error {
   }
 }
 
+/** A request the fetch function refused to send (the doctor's read-only guard). Never retried. */
+export class RequestRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RequestRefused";
+  }
+}
+
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface ClientOptions {
@@ -220,6 +228,7 @@ export class JiraClient {
           body: body === undefined ? undefined : JSON.stringify(body),
         });
       } catch (err) {
+        if (err instanceof RequestRefused) throw err;
         if (attempt >= this.maxRetries) throw new JiraError(`Cannot reach Jira at ${this.baseUrl}: ${String(err)}`, 0);
         await this.sleep(1000 * 2 ** attempt);
         continue;
