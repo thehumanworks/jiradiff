@@ -21,7 +21,7 @@ import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderBlockedPage } from "../src/render/blockedhtml.ts";
 import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
-import { explainForm } from "../src/server.ts";
+import { argsFromQuery, controlsHtml, downloadControl, explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { blockedSample } from "./blocked-sample.ts";
 import { flowSample } from "./flow-sample.ts";
@@ -91,7 +91,14 @@ function sampleHtml(served = false): string {
     maxRows: 60,
     brief: false,
     extras,
-    ...(served ? { explainHref: (key: string) => `/explain?key=${key}&board=1` } : {}),
+    ...(served
+      ? {
+          explainHref: (key: string) => `/explain?key=${key}&board=1`,
+          controls:
+            controlsHtml(argsFromQuery(new URLSearchParams("board=1")), null, [], false) +
+            downloadControl(argsFromQuery(new URLSearchParams("board=1&since=7d&workingDays=mon-fri"))),
+        }
+      : {}),
   });
 }
 
@@ -428,6 +435,26 @@ async function main(): Promise<void> {
             if (pg.name === "explain") {
               const bars = await page.evaluate(() => document.querySelectorAll("svg.xb rect").length);
               if (bars < 10) fail(`${v.name} ${scheme} explain`, `only ${bars} bars drawn`);
+            }
+            if (pg.name === "served") {
+              // The Download control opens by touch, and its links keep the layout and the 44 px targets.
+              const dl = "details.controls:has(a[download]) > summary";
+              if (v.mobile) await page.tap(dl);
+              else await page.click(dl);
+              if (
+                !(await page.evaluate(() =>
+                  document.querySelector("details.controls:has(a[download])")!.hasAttribute("open"),
+                ))
+              )
+                fail(`${v.name} ${scheme} served`, "tapping Download this report does not open it");
+              for (const p of await layoutProblems(page, v.mobile))
+                fail(`${v.name} ${scheme} served, download open`, p);
+              if (shots) {
+                // Without the tap's focus and highlight on the summary.
+                await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+                await page.waitForTimeout(300);
+                await page.screenshot({ path: join(shots, `${v.name}-${scheme}-download.png`) });
+              }
             }
             if (pg.name === "flow") {
               const bars = await page.evaluate(() => document.querySelectorAll("svg.fl-b rect").length);
