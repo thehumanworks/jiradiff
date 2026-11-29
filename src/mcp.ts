@@ -82,6 +82,19 @@ const FIELDS: Json = {
   show_reverted: bool("Also show fields that changed and went back to their start value."),
 };
 
+/** Brief JSON: each flow[].due entry slimmed to issueKey, risk, dueDate and message; the full JSON keeps everything. */
+function briefFlow(flow: unknown): unknown {
+  if (!Array.isArray(flow)) return flow;
+  return flow.map((f: Json) =>
+    Array.isArray(f.due)
+      ? {
+          ...f,
+          due: f.due.map((c: Json) => ({ issueKey: c.issueKey, risk: c.risk, dueDate: c.dueDate, message: c.message })),
+        }
+      : f,
+  );
+}
+
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
 interface Tool {
@@ -103,9 +116,10 @@ export const TOOLS: Tool[] = [
       "With a history (default 12 weeks), `flow` per scope gives the usual time per in-progress column (median and percentiles of done cards), the slow cards and the ones that passed a column quickly, and `flow[].compare` this window against earlier windows of the same length " +
       "(done, cycle time, reopened, moved back, started, in progress; each with verdict higher, lower, usual or not_enough_history); " +
       "issues[].flow judges one card. When the window ends now, `flow[].due` lists the open cards with a due date, most at risk first " +
-      "(risk overdue, likely_late, at_risk, unknown or on_track, from cards done in the history), and the first three are due_date_at_risk attention items. Read-only. Default window: the last 24 hours. " +
+      "(risk overdue, likely_late, at_risk, unknown or on_track, from cards done in the history); cards that are overdue, likely_late or at_risk get a due_date_at_risk attention item. Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
-      "Use brief=true on large scopes to get only the summary and the attention list.",
+      "Use brief=true on large scopes to get only the summary and the attention list " +
+      "(text and markdown fold due dates at risk to one line per risk; JSON keeps issueKey, risk, dueDate and message in flow[].due).",
     inputSchema: {
       type: "object",
       properties: {
@@ -462,7 +476,7 @@ export class McpServer {
             summary: full.summary,
             stalledDays: full.stalledDays,
             attention: full.attention,
-            ...(full.flow ? { flow: full.flow } : {}),
+            ...(full.flow ? { flow: briefFlow(full.flow) } : {}),
             warnings: full.warnings,
           },
           null,

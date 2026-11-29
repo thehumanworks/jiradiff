@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
-import { renderText } from "../src/render/text.ts";
+import { dueLines, renderText } from "../src/render/text.ts";
+import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
 import { renderHtml } from "../src/render/html.ts";
@@ -285,6 +286,20 @@ describe("renderers", () => {
     expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toMatch(/due-h|badge due/);
   });
 
+  test("due dates per group: 5 cards listed, then 10 keys folded, then how many more", () => {
+    const due = (risk: DueCard["risk"], n: number, from: number): DueCard[] =>
+      Array.from(
+        { length: n },
+        (_, i) => ({ issueKey: `ABC-${from + i}`, risk, message: `due ${i + 1} Dec` }) as DueCard,
+      );
+    const f = { historyDays: 84, due: [...due("overdue", 6, 1), ...due("unknown", 11, 20)] } as ScopeFlow;
+    expect(dueLines(f).map((l) => `${l.label}  ${l.text}`)).toEqual([
+      "Due dates  17 open cards with a due date, forecast from the cards done in the last 12w",
+      "Overdue (6)  ABC-1 due 1 Dec · ABC-2 due 2 Dec · ABC-3 due 3 Dec · ABC-4 due 4 Dec · ABC-5 due 5 Dec · and 1 more (JSON has all)",
+      "Unknown (11)  ABC-20, ABC-21, ABC-22, ABC-23, ABC-24, ABC-25, ABC-26, ABC-27, ABC-28, ABC-29, and 1 more (JSON has all)",
+    ]);
+  });
+
   test("due dates show in every output: the attention items, the flow section's part, D on the board", () => {
     const tricky = { ...dueCards()[0]!, summary: `<img src=x onerror="alert(1)">` };
     const r = sampleReport([], { untilIsNow: true, jiraTimeZone: "UTC" }, true, [tricky, ...dueCards().slice(1)]);
@@ -345,5 +360,18 @@ describe("renderers", () => {
       risk: "overdue",
     });
     expect(j.issues.find((d: { key: string }) => d.key === "ABC-112").due).toMatchObject({ risk: "likely_late" });
+    // A past window: one muted line instead, and dueJudged false.
+    const past = sampleReport([], { jiraTimeZone: "UTC" }, true, dueCards());
+    const line = "Due dates  judged only for a window that ends now";
+    expect(renderMarkdown(past, { brief: true, textLines: 4 })).toContain(
+      "**Due dates:** judged only for a window that ends now",
+    );
+    expect(renderHtml(past, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<h2>Flow</h2><p class="muted">Due dates: judged only for a window that ends now</p>`,
+    );
+    expect(new Viewer(past, plain, { split: null, context: 3, maxRows: 400 }).frame(200, 60).join("\n")).toContain(
+      line,
+    );
+    expect(JSON.parse(renderJson(past)).flow[0]).toMatchObject({ dueJudged: false });
   });
 });

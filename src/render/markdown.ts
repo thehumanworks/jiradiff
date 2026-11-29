@@ -5,7 +5,7 @@ import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
-import { flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
+import { dueFolded, flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
   brief: boolean;
@@ -72,14 +72,17 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
   ];
   for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
 
+  // Brief: due dates at risk folded to a line per risk (see dueFolded).
+  const folded = opts.brief ? dueFolded(report) : [];
   if (r.attention.length) {
     out.push("## Needs attention", "");
-    for (const a of r.attention) {
+    for (const f of folded) out.push(`- **${esc(f.label)}:** ${esc(f.text)}`);
+    for (const a of folded.length ? r.attention.filter((x) => x.code !== "due_date_at_risk") : r.attention) {
       out.push(
         `- **[${a.issueKey}](${a.url})** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`,
       );
     }
-    for (const l of stalledMoreLines(r)) out.push(`- _${esc(l)}_`);
+    for (const l of stalledMoreLines(r, !folded.length)) out.push(`- _${esc(l)}_`);
     out.push("");
   }
   const flow = flowLines(r);

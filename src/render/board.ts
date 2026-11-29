@@ -643,7 +643,8 @@ export interface BoardRenderOptions {
 /** The report as boards, for printing. */
 export function renderBoards(report: Report, p: Painter, o: BoardRenderOptions): string {
   const r = trimStalled(report);
-  const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
+  // The untrimmed report: renderText trims it the same way, and folds due dates from all of them.
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.scopes) {

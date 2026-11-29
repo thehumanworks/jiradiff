@@ -94,6 +94,11 @@ export interface ScopeFlow {
    * report when the window ends now and the pseudo-field `forecast` is selected.
    */
   due?: DueCard[];
+  /**
+   * False when due dates were not judged because the window ends in the past, though an open card
+   * of the scope has a due date (with `forecast` selected). Absent otherwise.
+   */
+  dueJudged?: false;
 }
 
 /** An open card with a due date: its forecast at the end of the window and the risk to the due date (see forecast.ts). */

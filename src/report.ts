@@ -95,6 +95,8 @@ export interface Report {
   stalledHidden?: Record<string, number>;
   /** Set only on a trimmed copy, as stalledHidden: slow_for_column items left out, per scope id. */
   slowHidden?: Record<string, number>;
+  /** Set only on a trimmed copy that left some out, as stalledHidden: due_date_at_risk items left out, per scope id. */
+  dueHidden?: Record<string, number>;
 }
 
 export interface ReportInput {
@@ -254,12 +256,18 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
     };
     const mine = (c: FlowCard): boolean => own.get(flow.scopeId)!.has(c.issueKey);
     const dueCards = due?.get(flow.scopeId);
+    // A past window: say that due dates were not judged, where an open card of the scope has one.
+    const unjudged =
+      !ctx.untilIsNow &&
+      ctx.selector(PSEUDO_FIELDS.forecast) &&
+      h.issues.some((i) => i.dueDate && i.inScopeIds.includes(scope.id) && i.status?.category !== "done");
     return {
       ...flow,
       slow: flow.slow.filter(mine).map(named),
       fast: flow.fast.filter(mine).map(named),
       compare,
       ...(dueCards ? { due: dueCards } : {}),
+      ...(unjudged ? { dueJudged: false as const } : {}),
     };
   });
 }
@@ -326,22 +334,34 @@ function addDue(
   return out;
 }
 
-/** Stalled issues, and slow ones, shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
+/** Stalled issues, slow ones and due dates at risk, shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
 export const STALLED_SHOWN = 20;
 
 const slowItem = (d: IssueDiff): boolean => d.attention.some((a) => a.code === "slow_for_column");
+const dueItem = (d: IssueDiff): Attention | undefined => d.attention.find((a) => a.code === "due_date_at_risk");
+/** Most at risk first (see compareDue); only for issues with a due_date_at_risk item. */
+const byDueRisk = (a: IssueDiff, b: IssueDiff): number =>
+  compareDue(
+    { risk: a.due!.risk, dueAt: a.due!.dueAt, issueKey: a.key },
+    { risk: b.due!.risk, dueAt: b.due!.dueAt, issueKey: b.key },
+  );
 
 /**
  * A copy of the report for display: per scope, only the `max` longest stalled issues keep their
- * stalled item, and only the `max` slowest keep their slow_for_column item; the issues listed
- * only for being stalled or slow beyond those are left out. `stalledHidden` and `slowHidden`
- * count what was left out. Trimming a trimmed report changes nothing.
+ * stalled item, only the `max` slowest keep their slow_for_column item, and only the `max` most
+ * at risk keep their due_date_at_risk item; the issues listed only for those beyond them are
+ * left out. `stalledHidden`, `slowHidden` and `dueHidden` count what was left out. Trimming a
+ * trimmed report changes nothing.
  */
 export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
   if (r.stalledHidden) return r;
-  const hidden = new Map<IssueDiff, AttentionCode>();
+  const hidden = new Map<IssueDiff, Set<AttentionCode>>();
+  const hide = (list: IssueDiff[], code: AttentionCode): void => {
+    for (const d of list) hidden.set(d, new Set([...(hidden.get(d) ?? []), code]));
+  };
   const stalledHidden: Record<string, number> = {};
   const slowHidden: Record<string, number> = {};
+  const dueHidden: Record<string, number> = {};
   for (const s of r.scopes) {
     const own = r.issues.filter((d) => d.primaryScopeId === s.id);
     const stalled = own
@@ -352,21 +372,29 @@ export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
       .filter(slowItem)
       .sort((a, b) => compareSlow(a.flow!, b.flow!))
       .slice(max);
-    for (const d of stalled) hidden.set(d, "stalled");
-    for (const d of slow) hidden.set(d, "slow_for_column");
+    const due = own.filter(dueItem).sort(byDueRisk).slice(max);
+    hide(stalled, "stalled");
+    hide(slow, "slow_for_column");
+    hide(due, "due_date_at_risk");
     if (stalled.length) stalledHidden[s.id] = stalled.length;
     if (slow.length) slowHidden[s.id] = slow.length;
+    if (due.length) dueHidden[s.id] = due.length;
   }
-  if (!hidden.size) return { ...r, stalledHidden, slowHidden };
-  const dropped = new Map([...hidden].map(([d, code]) => [d.key, code]));
+  const counts = { stalledHidden, slowHidden, ...(Object.keys(dueHidden).length ? { dueHidden } : {}) };
+  if (!hidden.size) return { ...r, ...counts };
+  const gone = (d: IssueDiff, code: AttentionCode): boolean => hidden.get(d)?.has(code) ?? false;
+  const byKey = new Map([...hidden.keys()].map((d) => [d.key, d]));
   return {
     ...r,
+    // An unchanged issue goes when every item it was listed for went; it stays for any other.
     issues: r.issues
-      .filter((d) => !(d.unchanged && hidden.has(d) && d.attention.every((a) => a.code === hidden.get(d))))
-      .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== hidden.get(d)) } : d)),
-    attention: r.attention.filter((a) => dropped.get(a.issueKey) !== a.code),
-    stalledHidden,
-    slowHidden,
+      .filter((d) => !(d.unchanged && hidden.has(d) && d.attention.every((a) => gone(d, a.code))))
+      .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => !gone(d, a.code)) } : d)),
+    attention: r.attention.filter((a) => {
+      const d = byKey.get(a.issueKey);
+      return !(d && gone(d, a.code));
+    }),
+    ...counts,
   };
 }
 
@@ -387,11 +415,8 @@ export function buildReport(input: ReportInput): Report {
   addStalled(input.issues, byIssueId, ctx);
   const flow = input.history && ctx.selector(PSEUDO_FIELDS.slow) ? addFlow(input.history, byIssueId, ctx) : undefined;
   const stalledSeconds = (d: IssueDiff): number => d.stalled?.seconds ?? 0;
-  const dueItem = (d: IssueDiff): Attention | undefined => d.attention.find((a) => a.code === "due_date_at_risk");
-  const dueKey = (d: IssueDiff) => ({ risk: d.due!.risk, dueAt: d.due!.dueAt, issueKey: d.key });
   const byDue = (a: IssueDiff, b: IssueDiff): number =>
-    Number(Boolean(dueItem(b))) - Number(Boolean(dueItem(a))) ||
-    (dueItem(a) && dueItem(b) ? compareDue(dueKey(a), dueKey(b)) : 0);
+    Number(Boolean(dueItem(b))) - Number(Boolean(dueItem(a))) || (dueItem(a) && dueItem(b) ? byDueRisk(a, b) : 0);
   const bySlow = (a: IssueDiff, b: IssueDiff): number =>
     Number(slowItem(b)) - Number(slowItem(a)) || (slowItem(a) && slowItem(b) ? compareSlow(a.flow!, b.flow!) : 0);
   const diffs = [...byIssueId.values()].sort(
@@ -439,7 +464,7 @@ export function buildReport(input: ReportInput): Report {
   const attention: AttentionItem[] = [
     ...diffs
       .filter(dueItem)
-      .sort((a, b) => compareDue(dueKey(a), dueKey(b)))
+      .sort(byDueRisk)
       .map((d) => item(d, dueItem(d)!)),
     ...diffs.flatMap((d) => d.attention.filter((a) => !late.has(a.code)).map((a) => item(d, a))),
     ...diffs

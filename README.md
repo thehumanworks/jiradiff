@@ -314,18 +314,18 @@ The message says how long, and since when the issue has been in its status, or o
 Will a card make its due date? `due_date_at_risk` forecasts each open card with a due date from the same history, and says so when the due date is at risk. The forecast is the one `jiradiff explain` shows.
 
 - **The forecast.** The comparable cards are those done in the history period that were still not done after as long in the card's column as this card has been there (a card in a to-do column: every card started in the period, timed from its start, as if this card started now). Their remaining times give the day by which half, and about 85%, of them were done. Comparable cards still open count as later than every done one, so the forecast errs late, never early. With fewer than 10 comparable cards it is rough: the column's median time left plus the medians of the columns after it, with twice that as the allowance. With fewer than 10 done cards, or too few comparable cards for a card already past its column's median, there is no forecast.
-- **The due day** is a calendar day in the Jira profile's time zone (as Jira shows it to the API user, not `--tz`): done any time that day is on time.
+- **The due day** is a calendar day in the Jira profile's time zone (as Jira shows it to the API user, not `--tz`; a profile without a zone is read as UTC): done any time that day, up to midnight, is on time.
 - **The risk**:
   - *overdue*: the due day is over;
   - *likely late*: it ends before half the comparable cards were done;
   - *at risk*: otherwise, it ends before about 85% of them were done;
   - *on track*: about 85% were done by the end of the due day;
   - *unknown*: comparable cards still open could put the 85% either side of the due day, there is no forecast, or the due date is not a calendar day.
-- **Items** for overdue, likely late and at risk only, with the due phrase as the message: `due 27 Nov; half the comparable cards took until 28 Nov or later: likely late`, `due 29 Nov; half the comparable cards took until 28 Nov or later, the slowest of them until 2 Dec or later: at risk`, `due 24 Nov; overdue`. "Or later" when cards still open could only push the day later. A card with an item that did not change in the window is listed too (`D`, with no changes), and a done card never has one.
+- **Items** for overdue, likely late and at risk only, with the due phrase as the message: `due 27 Nov; half the comparable cards took until 28 Nov or later: likely late`, `due 29 Nov; half the comparable cards took until 28 Nov or later, the slowest of them until 2 Dec or later: at risk`, `due 24 Nov; overdue`. "Or later" when cards still open could only push the day later. A card with an item that did not change in the window is listed too (`D`, with no changes), and a done card never has one. Printed outputs (text, Markdown, split, unified, compact, board) and HTML show the 20 most at risk per scope and then "and N more overdue or at risk"; JSON and the viewer have all. Brief text and Markdown (`--brief`, and the MCP tool's `brief`) fold them to one line per risk with the count and the first 5 keys: `Overdue (80)  ABC-900, ABC-930, ABC-960, ABC-910, ABC-940, and 75 more (JSON has all)`; the MCP tool's brief JSON keeps only `issueKey`, `risk`, `dueDate` and `message` in `flow[].due`.
 - **In the flow section**, per scope, before the rest: `Due dates  5 open cards with a due date, forecast from the cards done in the last 12w`, then one line per group: overdue, likely late and at risk with each card's due phrase (5 per group, then "and N more"), then on track and unknown folded to their keys (10, then "and N more"). JSON has all. Nothing when no open card has a due date.
 - **Each card once**, by its primary scope, from that scope's history, like the slow cards.
 - It is the pseudo-field `forecast` (in `@workflow`): `--exclude forecast` turns it off. It needs the history and `slow`, so `--history 0` or `--exclude slow` turn it off too.
-- **Only when the window ends now**: the due dates read are today's, and a past `--until` would judge them against a forecast of then. No warning is shown for a past window; the due dates part is just absent.
+- **Only when the window ends now**: the due dates read are today's, and a past `--until` would judge them against a forecast of then. For a past window the flow section says `Due dates  judged only for a window that ends now` (JSON: `"dueJudged": false` on the scope's `flow[]` entry), when an open card of the scope has a due date.
 
 #### Compared with before
 
@@ -536,7 +536,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes (due dates at risk folded per risk in text and Markdown, `flow[].due` slimmed in JSON). |
 | `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
@@ -635,6 +635,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
       "message": "due 27 Nov; half the comparable cards took until 28 Nov or later: likely late",
       "method": "look_alike", "column": "In Progress", "lookAlikes": 12, "stillOpen": 3,     // method: look_alike | rough | none; the comparable cards, done and still open
       "p50At": "...", "p85At": null, "p50LowAt": "...", "p85LowAt": "..." }],               // half / about 85% done by; null when unknown; Low: the earliest they can be
+    "dueJudged": false,                                                                      // only for a past window with open cards that have a due date: not judged
     "compare": {                                                                             // Compared with before (see that section)
       "windowMs": 86400000, "strideMs": 604800000,                                           // the window's length; the distance between the earlier windows
       "current":  { "since": "...", "until": "...", "done": 2, "cycleMedianSeconds": null, "cycleCards": 2,

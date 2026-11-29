@@ -409,7 +409,13 @@ describe("due date at risk", () => {
       histories: startedHoursAgo === undefined ? [] : [hist(T0 - startedHoursAgo * H, [statusItem("1", "2")])],
       ...over,
     });
-  const report = (history: IssueRecord[], over: Partial<Parameters<typeof context>[0]> = {}, sel = {}) => {
+  /** `issues`: the window read (by default none); pass them in `history` too. */
+  const report = (
+    history: IssueRecord[],
+    over: Partial<Parameters<typeof context>[0]> = {},
+    sel = {},
+    issues: IssueRecord[] = [],
+  ) => {
     const ctx = context({ untilIsNow: true, jiraTimeZone: "UTC", ...over }, sel);
     return buildReport({
       site: "https://example.atlassian.net",
@@ -418,7 +424,7 @@ describe("due date at risk", () => {
       now: ctx.until,
       warnings: [],
       fields: { include: null, exclude: [] },
-      issues: [],
+      issues,
       history: [
         {
           scopeId: "board:1",
@@ -492,33 +498,23 @@ describe("due date at risk", () => {
   });
 
   test("before the change items, slow cards and stalled work; a changed card keeps its changes", () => {
-    const ctx = context({ untilIsNow: true, jiraTimeZone: "UTC", stalledDays: 5 });
     const slipped = card("509", "2026-11-27", 20, {
       histories: [
         hist(T0 - 20 * H, [statusItem("1", "2")]),
         hist(at(3), [item("duedate", "2026-11-26", "2026-11-27")]),
       ],
     });
-    const r = buildReport({
-      site: "https://example.atlassian.net",
-      mode: "net",
-      ctx,
-      now: ctx.until,
-      warnings: [],
-      fields: { include: null, exclude: [] },
-      issues: [slipped, stalledIssue()],
-      history: [
-        {
-          scopeId: "board:1",
-          since: ctx.until - 84 * 24 * H,
-          until: ctx.until,
-          issues: [slipped, stalledIssue(), card("505", "2026-11-24", 24), ...doneCards()],
-          truncated: false,
-          issuesRead: 0,
-          requests: 0,
-        },
+    // Changed in the window (priority lowered: no item), on track: in Review for 2h, due in five weeks.
+    const onTrack = card("512", "2026-12-31", 3, {
+      status: STATUSES[2]!,
+      histories: [
+        hist(at(21), [statusItem("1", "2")]),
+        hist(at(22), [statusItem("2", "3")]),
+        hist(at(23), [item("priority", "3", "4", { fromText: "Medium", toText: "Low" })]),
       ],
     });
+    const changed = [slipped, stalledIssue(), onTrack];
+    const r = report([...changed, card("505", "2026-11-24", 24)], { stalledDays: 5 }, {}, changed);
     expect(r.attention.map((a) => [a.issueKey, a.code, a.risk ?? null])).toEqual([
       ["ABC-505", "due_date_at_risk", "overdue"],
       ["ABC-509", "due_date_at_risk", "likely_late"],
@@ -531,6 +527,9 @@ describe("due date at risk", () => {
       "likely_late",
       ["duedate"],
     ]);
+    // Counted: the issues with an item, not every issue with a due risk (ABC-512 changed and is on track).
+    expect(r.issues.find((x) => x.key === "ABC-512")!.due?.risk).toBe("on_track");
+    expect([r.summary.dueAtRisk, r.summary.byScope[0]!.dueAtRisk]).toEqual([2, 2]);
   });
 
   test("judged by the primary scope only, from that scope's baseline", () => {
@@ -586,5 +585,55 @@ describe("due date at risk", () => {
       expect(r.flow![0]).not.toHaveProperty("due");
       expect(r.summary).not.toHaveProperty("dueAtRisk");
     }
+    // A past window says so, where an open card has a due date; one without such cards says nothing.
+    const past = report(cards, { untilIsNow: false });
+    expect(past.flow![0]!.dueJudged).toBe(false);
+    expect(renderText(past, { color: false, brief: true, textLines: 0, width: 200 })).toContain(
+      "\nDue dates  judged only for a window that ends now\n",
+    );
+    expect(report([card("508", null, 24)], { untilIsNow: false }).flow![0]).not.toHaveProperty("dueJudged");
+    expect(report(cards, {}, { exclude: ["forecast"] }).flow![0]).not.toHaveProperty("dueJudged");
+  });
+
+  test("printed outputs show the 20 most at risk per scope; brief ones fold them to a line per risk", () => {
+    // 25 overdue cards, due 1 to 25 Nov, in progress since a day before the window.
+    const late = Array.from({ length: 25 }, (_, i) =>
+      card(String(600 + i), `2026-11-${String(i + 1).padStart(2, "0")}`, 24),
+    );
+    const r = report(late);
+    expect(r.attention).toHaveLength(25);
+    const shown = trimStalled(r);
+    expect(shown.attention.map((a) => a.issueKey)).toEqual(late.slice(0, 20).map((c) => c.key)); // the earliest due first
+    expect(shown.issues).toHaveLength(20);
+    expect(shown.dueHidden).toEqual({ "board:1": 5 });
+    const out = renderText(r, { color: false, brief: false, textLines: 0, width: 200 });
+    expect(out).toContain("NEEDS ATTENTION (20)");
+    expect(out).toContain("  and 5 more overdue or at risk (the 20 most at risk are listed; JSON has all)\n");
+    const brief = renderText(r, { color: false, brief: true, textLines: 0, width: 200 });
+    expect(brief).toContain(
+      "NEEDS ATTENTION (25)\n  Overdue (25)  ABC-600, ABC-601, ABC-602, ABC-603, ABC-604, and 20 more (JSON has all)\n\n",
+    );
+    expect(brief).not.toContain("more overdue or at risk");
+  });
+
+  test("a stalled card beyond the 20 shown stays listed for its due date", () => {
+    // 21 stalled cards, quiet for 10d to 30d; the least quiet (7d) is also overdue, so the stalled trim drops its stalled item only.
+    const quiet = (id: string, days: number, dueDate: string | null = null) =>
+      stalledIssue({
+        id,
+        key: `ABC-${id}`,
+        dueDate,
+        comments: [
+          { id: `c${id}`, author: human(), created: T0 - days * 24 * H, updated: T0 - days * 24 * H, body: "x" },
+        ],
+      });
+    const stalled = [
+      ...Array.from({ length: 20 }, (_, i) => quiet(String(700 + i), 9 + i)),
+      quiet("799", 6, "2026-11-24"),
+    ];
+    const shown = trimStalled(report(stalled, { stalledDays: 5 }, {}, stalled));
+    expect(shown.stalledHidden).toEqual({ "board:1": 1 });
+    expect(shown.issues.find((d) => d.key === "ABC-799")?.attention.map((a) => a.code)).toEqual(["due_date_at_risk"]);
+    expect(shown.attention.filter((a) => a.issueKey === "ABC-799").map((a) => a.code)).toEqual(["due_date_at_risk"]);
   });
 });

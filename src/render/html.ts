@@ -29,6 +29,7 @@ import {
 } from "../trend.ts";
 import {
   DUE_KEYS_SHOWN,
+  DUE_NOT_JUDGED,
   dueGroups,
   FAST_SHOWN,
   historyLength,
@@ -339,11 +340,15 @@ function flowSection(r: Report): string {
     return inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
   };
   const due = r.flow.flatMap((f) => (f.due?.length ? [dueBlock(f, scopeTitle(f.scopeId), link)] : []));
+  const unjudged = r.flow.flatMap((f) =>
+    f.dueJudged === false ? [`<p class="muted">${scopeTitle(f.scopeId)}Due dates: ${DUE_NOT_JUDGED}</p>`] : [],
+  );
   const compare = r.flow.flatMap((f) => (f.compare ? [compareBlock(f.compare, scopeTitle(f.scopeId))] : []));
   const out = [
     ...(due.length ? [`<h2>Due dates</h2>`, ...due] : []),
     ...(compare.length ? [`<h2>Compared with before</h2>`, ...compare] : []),
     `<h2>Flow</h2>`,
+    ...unjudged,
   ];
   for (const f of r.flow) {
     const title = scopeTitle(f.scopeId);
