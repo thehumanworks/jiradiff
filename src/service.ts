@@ -566,6 +566,17 @@ export async function loadExplanation(
 }
 
 /**
+ * The JQL uses status, statusCategory or resolution as a field: the name followed by an operator
+ * (=, !=, ~, <, >, in, not in, is, was, changed). A value such as `labels = status-page` or a project
+ * key STATUS does not count.
+ */
+export function filtersOnStatus(jql: string): boolean {
+  return /(?<![\w.-])(?:status|statusCategory|resolution)\s*(?:!?=|!?~|[<>]=?|(?:not\s+)?in\b|is\b|was\b|changed\b)/i.test(
+    jql,
+  );
+}
+
+/**
  * `jiradiff flow`: cards per column per day over the history, per scope (see columnflow.ts), at
  * --until, with days in the report's time zone (default: the API user's Jira profile zone). It reads
  * the history and the window (as `explain` does), nothing more. A card in two scopes is counted in
@@ -588,7 +599,7 @@ export async function loadColumnFlow(
   const warnings = [...l.warnings];
   for (const scope of l.scopes) {
     // The history matches the scope's JQL as it is now: a scope that picks cards by their status drops those that moved on.
-    if (/\b(status|statusCategory|resolution)\b/i.test(scope.jql))
+    if (filtersOnStatus(scope.jql))
       warnings.push(
         `${scope.label}: the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.`,
       );

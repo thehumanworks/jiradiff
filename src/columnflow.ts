@@ -37,9 +37,9 @@ export const RECENT_DAYS = 7;
 export const USUAL_SKIP_DAYS = 21;
 /** Earlier days with a known count a column needs before its count now is judged against them. */
 export const MIN_USUAL_DAYS = 14;
-/** The usual range of a column's count: the 10th to the 90th percentile of the earlier days' counts. */
+/** The usual range of a column's count: the 10th to the 95th percentile of the earlier days' counts. */
 export const USUAL_LOW_P = 10;
-export const USUAL_HIGH_P = 90;
+export const USUAL_HIGH_P = 95;
 /** A count is flagged only this many cards beyond its usual range (as in "Compared with before"). */
 export const MIN_ABOVE = MIN_COUNT_CHANGE;
 /** Growth: the mean count of the last week against the first; notable from this many cards and this share of the first week's mean. */
@@ -51,7 +51,7 @@ export const MIN_WEEK_DAYS = 4;
  * More arrivals than departures: flagged from this many days with moves in a row, up to the last
  * day. Each such day adds at least one card, so the run adds at least this many cards.
  */
-export const MIN_INFLOW_DAYS = 3;
+export const MIN_INFLOW_DAYS = 5;
 
 /** One day of the chart: (start, end], the moves at exactly `end` belong to it. */
 export interface ChartDay {
@@ -412,16 +412,16 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
       const max = before.length >= MIN_USUAL_DAYS ? Math.max(...before) : null;
       const big = change >= MIN_GROWTH && change >= MIN_GROWTH_RATIO * best.firstMean;
       const notable = big && max !== null && best.lastMean > max;
-      const weeks = `a mean of ${best.firstMean} cards at the end of each day in the first week (${span(...firstDays)}), ${best.lastMean} in the last week (${span(...lastDays)})`;
+      const weeks = `a mean of ${cards(best.firstMean)} at the end of each day in the first week (${span(...firstDays)}), ${best.lastMean} in the last week (${span(...lastDays)})`;
       const why = !big
         ? `needs +${MIN_GROWTH} and +${MIN_GROWTH_RATIO * 100}%`
         : max === null
           ? `${before.length} earlier days with a known count, ${MIN_USUAL_DAYS} needed to compare with`
-          : `the last week is not above the highest count of the days before it (${max})`;
+          : `the last week is not above the highest count of the days before it, ${max}`;
       const text =
         change <= 0
           ? `no column grew; the largest change: ${weeks}, ${change}`
-          : `grew most: ${weeks}, +${change}${notable ? `, above the highest count of the days before (${max})` : `: not notable (${why})`}`;
+          : `grew most: ${weeks}, +${change}${notable ? `, above the highest count of the days before it, ${max}` : `: not notable (${why})`}`;
       out.push({
         kind: "grew",
         column: best.c.column,
@@ -505,7 +505,7 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
       kind,
       column: c.column,
       attention: kind === "above_usual",
-      text: `now ${cards(now)}; usual ${range} (10th to 90th percentile of ${earlier.length} days, ${span(...usualPeriod)}, before the last ${skip}): ${verdict}`,
+      text: `now ${cards(now)}; usual ${range} (${USUAL_LOW_P}th to ${USUAL_HIGH_P}th percentile of ${earlier.length} days, ${span(...usualPeriod)}, before the last ${skip}): ${verdict}`,
       now,
       low,
       high,

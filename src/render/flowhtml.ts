@@ -4,7 +4,14 @@
 // kept (To Do, Done). HTML with inline SVG and stylesheets hashed in the CSP only: no script, no
 // external resources, light and dark, 360 px wide without horizontal scroll. Every Jira text is escaped.
 
-import { type ColumnFlow, type ColumnSeries, chartNotes, unknownWords } from "../columnflow.ts";
+import {
+  type ColumnFlow,
+  type ColumnSeries,
+  chartNotes,
+  USUAL_HIGH_P,
+  USUAL_LOW_P,
+  unknownWords,
+} from "../columnflow.ts";
 import { formatDateTime } from "../time.ts";
 import { esc, htmlDocument } from "./html.ts";
 
@@ -110,7 +117,7 @@ function scopeSection(f: ColumnFlow, named: boolean, asNow: boolean): string {
     counted.length
       ? [
           `<h2>Cards in each column at the end of the day</h2>`,
-          `<p class="muted xp-note">One bar per day from ${esc(f.days[0]!.date, true)} to ${esc(end, true)} (${n} days), on one scale: a full bar is ${esc(cards(max), true)}. The shaded band is the usual range (10th to 90th percentile of earlier days; the findings name them). Grey days are unknown.</p>`,
+          `<p class="muted xp-note">One bar per day from ${esc(f.days[0]!.date, true)} to ${esc(end, true)} (${n} days), on one scale: a full bar is ${esc(cards(max), true)}. The shaded band is the usual range (${USUAL_LOW_P}th to ${USUAL_HIGH_P}th percentile of earlier days; the findings name them). Grey days are unknown.</p>`,
           `<p class="xp-tz">Days end at midnight ${esc(f.timezone, true)}</p>`,
           `<div class="xp-rows">${axis}${counted.map((c) => countRow(f, c, max)).join("")}</div>`,
         ].join("")

@@ -13,7 +13,7 @@ import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
-import { columnFlowJson, columnFlowText } from "./columnflow.ts";
+import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
   NotFoundError,
@@ -209,8 +209,8 @@ export const TOOLS: Tool[] = [
     description:
       "How work flows through the board's columns over the history (default 12 weeks), rebuilt from the changelogs with no other Jira request: per scope and day " +
       "(midnight in the time zone, default the Jira profile's), the cards in each in-progress column at the day's end, and the cards that arrived in and left each column. " +
-      "To Do and Done columns get arrivals and departures only. Findings: which column grew most (mean of the last week against the first), " +
-      "where more cards arrived than left on 3 or more days with moves in a row up to now, and each column's count now against its usual range (10th to 90th percentile of the earlier days; flagged 3 or more cards above). " +
+      "To Do and Done columns get arrivals and departures only. Findings: which column grew most (mean of the last week against the first; flagged when also above every earlier day), " +
+      `where more cards arrived than left on ${MIN_INFLOW_DAYS} or more days with moves in a row up to now, and each column's count now against its usual range (${USUAL_LOW_P}th to ${USUAL_HIGH_P}th percentile of the earlier days; flagged ${MIN_ABOVE} or more cards above). ` +
       "Unknown days (changelog gaps, a history cut at history_max) are marked, never guessed; only cards in the scope now are counted. It says what happened, never why. Read-only. " +
       "format=text (default) is compact text for agents: a fixed line order, one line per column with weekly values ('?' unknown, '-' not kept), the findings with their evidence. " +
       "format=json gives the daily series.",

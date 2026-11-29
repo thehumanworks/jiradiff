@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { JiraClient, type FetchLike } from "../src/jira.ts";
 import { diffArgsFrom, explainToolText, McpServer, PROTOCOL_VERSIONS, TOOLS } from "../src/mcp.ts";
 import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
+import { filtersOnStatus } from "../src/service.ts";
 
 const server = (): McpServer =>
   new McpServer({
@@ -359,15 +360,37 @@ describe("MCP jira_diff with a history", () => {
     );
     expect(flowText).toMatch(/^ {2}In Progress \| 1 \| /m);
     const two = JSON.parse(
-      (await flow({ jql: ["project = ABC", "project = ABC AND status != Closed"], format: "json" })).result.content[0]
-        .text,
+      (
+        await flow({
+          jql: [
+            "project = ABC",
+            "project = ABC AND status != Closed",
+            "project = ABC AND resolution IS EMPTY",
+            "project = ABC AND labels = status-page",
+          ],
+          format: "json",
+        })
+      ).result.content[0].text,
     );
-    // A scope that picks cards by status loses those that moved on: a warning says past counts may be low.
+    // A scope that picks cards by status or resolution loses those that moved on: a warning says past
+    // counts may be low. A label or project named like the fields is no filter on them.
+    const tail =
+      ": the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.";
     expect(two.warnings).toEqual([
-      "project = ABC AND status != Closed: the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.",
+      `project = ABC AND status != Closed${tail}`,
+      `project = ABC AND resolution IS EMPTY${tail}`,
     ]);
+    for (const jql of [
+      "project = STATUS",
+      "labels in (status, resolution)",
+      "statusCategory was Done",
+      "status changed",
+    ])
+      expect([jql, filtersOnStatus(jql)]).toEqual([jql, !/STATUS|labels/.test(jql)]);
     expect(two.scopes.map((x: any) => [x.cards, x.elsewhere])).toEqual([
       [11, 0],
+      [0, 11],
+      [0, 11],
       [0, 11],
     ]);
     expect(two.scopes[1].notes[1]).toBe(

@@ -195,6 +195,19 @@ describe("counts, arrivals and departures", () => {
       o,
     );
     expect(col(zero, "In Progress").left.slice(1, 4)).toEqual([0, null, 0]);
+    // A change at exactly the midnight ending day 2, then a gap from day 5: day 2's moves stay known.
+    const atMid = card(
+      "3",
+      o.historySince - D,
+      [
+        [o.historySince + 3 * D, "1", "2"],
+        [o.historySince + 5 * D + H, "3", "4"],
+      ],
+      "4",
+    );
+    const mid = columnFlow([atMid], { ...o, until: o.historySince + 8 * D });
+    expect(col(mid, "In Progress").arrived[2]).toBe(1);
+    expect(col(mid, "To Do").left[2]).toBe(1);
     // A gap the next change shows only after `until` still hides the days before it.
     const late = columnFlow([gap], { ...o, until: o.historySince + 4 * D });
     expect(col(late, "In Progress").counts).toEqual([0, 0, null, null]);
@@ -241,10 +254,10 @@ describe("findings", () => {
     expect(f[0]).toMatchObject({ firstMean: 2, lastMean: 5.1, change: 3.1, attention: true });
     // Days without moves are skipped; the run stops at the last day where departures kept up.
     expect(f[1]).toMatchObject({ days: [23, 29], moveDays: 5, arrived: 9, left: 4 });
-    expect(f[0]!.text).toContain("+3.1, above the highest count of the days before (2)");
+    expect(f[0]!.text).toContain("+3.1, above the highest count of the days before it, 2");
     expect(f[2]).toMatchObject({ now: 7, low: 2, high: 2, usualDays: 23, usualPeriod: [0, 22] });
     expect(f[2]!.text).toBe(
-      "now 7 cards; usual 2 (10th to 90th percentile of 23 days, 2026-09-01 to 2026-09-23, before the last 7): above usual by 5",
+      "now 7 cards; usual 2 (10th to 95th percentile of 23 days, 2026-09-01 to 2026-09-23, before the last 7): above usual by 5",
     );
   });
 
@@ -259,7 +272,24 @@ describe("findings", () => {
     const spiky = [...flat(15, 2), 7, ...flat(7, 2), ...flat(7, 6)];
     const s2 = findings([series("Review", spiky)], days).find((x) => x.kind === "grew");
     expect(s2).toMatchObject({ change: 4, attention: false, high: 7 });
-    expect(s2!.text).toContain("the last week is not above the highest count of the days before it (7)");
+    expect(s2!.text).toContain("the last week is not above the highest count of the days before it, 7)");
+    // Equal to the highest earlier day is not above it.
+    const equal = findings([series("Review", [...flat(15, 2), 6, ...flat(7, 2), ...flat(7, 6)])], days);
+    expect(equal.find((x) => x.kind === "grew")).toMatchObject({ attention: false, high: 6 });
+    // The highest of all days before the last week, the first week too.
+    const early = findings([series("Review", [2, 2, 2, 9, 2, 2, 2, ...flat(16, 2), ...flat(7, 6)])], days);
+    expect(early.find((x) => x.kind === "grew")).toMatchObject({ attention: false, high: 9 });
+    // 7 earlier days: named, not flagged; 14 earlier days: flagged. A mean of 1 is "1 card".
+    const two = (n: number) =>
+      chartDays(Date.parse("2026-09-01T00:00:00Z"), Date.parse("2026-09-01T00:00:00Z") + n * D, "UTC");
+    const short = findings([series("Review", [...flat(7, 1), ...flat(7, 5)])], two(14)).find((x) => x.kind === "grew")!;
+    expect(short).toMatchObject({ attention: false });
+    expect(short.text).toContain("a mean of 1 card at the end");
+    expect(short.text).toContain("(7 earlier days with a known count, 14 needed to compare with)");
+    const enough = findings([series("Review", [...flat(14, 1), ...flat(7, 5)])], two(21)).find(
+      (x) => x.kind === "grew",
+    );
+    expect(enough).toMatchObject({ attention: true, high: 1 });
     // A first week with 3 known days: no growth is named.
     const sparse: Array<number | null> = [1, null, null, 1, null, 1, null, ...flat(16, 1), ...flat(7, 9)];
     expect(findings([{ ...series("Review", flat(30, 0)), counts: sparse }], days).map((x) => x.kind)).not.toContain(
@@ -267,25 +297,47 @@ describe("findings", () => {
     );
   });
 
-  test("two days with moves of more in than out are not yet a run; the usual range leaves out a pile-up older than a week", () => {
-    const arrived = [...flat(27, 0), 1, 2, 2];
-    const left = [...flat(27, 0), 1, 0, 0];
-    expect(findings([series("Review", flat(30, 1), arrived, left)], days).map((x) => x.kind)).not.toContain("inflow");
+  test("four days with moves of more in than out are not yet a run, five are; the usual range leaves out a pile-up older than a week", () => {
+    const arrived = [...flat(24, 0), 1, 2, 2, 2, 2, 2];
+    const left = [...flat(24, 0), 1, 0, 0, 0, 0, 0];
+    const run = (from: number) =>
+      findings([series("Review", flat(30, 1), [...flat(from, 0), ...arrived.slice(from)], left)], days);
+    expect(run(26).map((x) => x.kind)).not.toContain("inflow"); // 4 days
+    expect(run(25).find((x) => x.kind === "inflow")).toMatchObject({ attention: true, moveDays: 5, days: [25, 29] });
     const long = chartDays(Date.parse("2026-08-01T00:00:00Z"), Date.parse("2026-09-30T00:00:00Z"), "UTC");
     const counts = [...Array.from({ length: 39 }, (_, i) => 1 + (i % 2)), ...flat(14, 12), ...flat(7, 14)];
     const f = findings([series("Review", counts)], long);
     const usual = f.find((x) => x.column === "Review" && x.kind.endsWith("usual"))!;
     expect(usual).toMatchObject({ kind: "above_usual", low: 1, high: 2, usualDays: 39, usualPeriod: [0, 38] });
     expect(usual.text).toContain("39 days, 2026-08-01 to 2026-09-08, before the last 21): above usual by 12");
+    // The 95th percentile: two days of 8 among 23 set the top of the range (the 90th would be 1).
+    const rare = findings([series("Review", [...flat(21, 1), 8, 8, ...flat(6, 1), 9])], days).find((x) =>
+      x.kind.endsWith("usual"),
+    );
+    expect(rare).toMatchObject({ kind: "usual", low: 1, high: 7, attention: false });
+    // Exactly 14 known days before the last 21 are enough to leave the last 21 out.
+    const d35 = chartDays(Date.parse("2026-08-01T00:00:00Z"), Date.parse("2026-09-05T00:00:00Z"), "UTC");
+    const just = findings([series("Review", [...flat(14, 1), ...flat(21, 5)])], d35).find((x) =>
+      x.kind.endsWith("usual"),
+    );
+    expect(just).toMatchObject({ kind: "above_usual", low: 1, high: 1, usualDays: 14, usualPeriod: [0, 13] });
+    expect(just!.text).toContain(
+      "(10th to 95th percentile of 14 days, 2026-08-01 to 2026-08-14, before the last 21): above usual by 4",
+    );
   });
 
   test("an unknown day ends an inflow run; too few known days give no usual range", () => {
     const counts: Array<number | null> = [...Array(20).fill(null), ...flat(10, 4)];
-    const arrived: Array<number | null> = [...flat(26, 0), null, 2, 2, 2];
+    const arrived: Array<number | null> = [...flat(24, 0), null, 2, 2, 2, 2, 2];
     const f = findings([{ ...series("Review", flat(30, 0)), counts, arrived }], days);
     expect(f.map((x) => x.kind)).toEqual(["inflow", "not_enough_history"]);
     expect(f[1]!.text).toBe("now 4 cards; 3 earlier days with a known count, 14 needed for a usual range");
-    expect(f[0]).toMatchObject({ moveDays: 3, days: [27, 29] });
+    expect(f[0]).toMatchObject({ moveDays: 5, days: [25, 29] });
+    // With the unknown day inside the last five, the run is four days: none.
+    const cut: Array<number | null> = [...flat(25, 0), null, 2, 2, 2, 2];
+    expect(findings([{ ...series("Review", flat(30, 0)), counts, arrived: cut }], days).map((x) => x.kind)).toEqual([
+      "not_enough_history",
+    ]);
   });
 });
 
@@ -301,9 +353,8 @@ describe("outputs", () => {
       "  Review | 10 | 4 3 1 2 1 1 1 0 1 8 9 10 | 16 12 7 13 9 ? 9 12 10 11 9 10 | 12 13 9 12 10 ? 9 13 9 4 8 9",
     );
     expect(lines.filter((l) => l.startsWith("finding ")).map((l) => l.split(" |")[0])).toEqual([
-      "finding inflow attention",
       "finding above_usual attention",
-      "finding grew", // Review had 9 cards two weeks ago: the last week (7.3) is not above that
+      "finding grew", // Review had 10 cards before the last week: its mean (7.3) is not above that
       "finding usual",
     ]);
     const json = JSON.parse(columnFlowJson([f], "Europe/London", ["w"]));
@@ -318,7 +369,8 @@ describe("outputs", () => {
     });
     expect(s.columns[2]).toMatchObject({ column: "Review", counted: true });
     expect(s.columns[2].counts).toHaveLength(84);
-    expect(s.findings[0].days).toEqual(["2026-11-23", "2026-11-26"]);
+    expect(s.findings[0].usualPeriod).toEqual(["2026-09-04", "2026-11-05"]);
+    expect(json.rules).toMatchObject({ minInflowDays: 5, usualPercentiles: [10, 95], growthAbove: "max_before" });
   });
 
   test("Jira text is escaped on the page and stripped of escapes in the terminal and the text", () => {
