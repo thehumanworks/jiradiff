@@ -81,6 +81,16 @@ test("unplanned: candidates are cards started in the window, first started there
     if (now.count !== null)
       expect({ count: u.count, of: u.of, gap: u.gapCards }).toEqual({ count: now.count, of: now.of!, gap: undefined });
     else expect(u.gapCards?.length).toBeGreaterThan(0);
+    // Never dropped: a card whose first visible move into In Progress is in the window, within a
+    // day of its creation, is a candidate or names the window unknown.
+    for (const e of ev)
+      if (
+        e.visible !== undefined &&
+        e.visible > until - length &&
+        e.visible <= until &&
+        e.visible - e.issue.created <= D
+      )
+        expect([...u.cards.map((c) => c.issueKey), ...(u.gapCards ?? [])]).toContain(e.issue.key);
     for (const c of u.cards) {
       expect(c.startedAt).toBeGreaterThan(until - length);
       expect(c.startedAt).toBeLessThanOrEqual(until);

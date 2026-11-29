@@ -221,7 +221,7 @@ export const TOOLS: Tool[] = [
       "and per candidate its evidence: key, title, issue type, priority, reporter, labels, created, started and by whom, the delay between, status at the end of the window, parent. " +
       "Each candidate is marked clear or ambiguous by fixed rules, with the reason in words. ambiguous means the changelog also shows a sign of planned work: " +
       "a sub-task, or the child of a card that was in progress when it was created (planned work split up); created and started by the same person within 15 minutes (a planned card written down late); " +
-      "moved in from another project; created within a minute of 4 or more other cards by the same reporter (a bulk create or import). clear means no such sign, not proof. " +
+      "moved in from another project; created within a minute of 4 or more other cards by the same reporter (a bulk create or import); or a rule could not run (sign not_checked, with the reason: reporter or account id unknown, parent not in the history read). clear means every rule ran and showed no such sign, not proof. " +
       "Signs of unplanned work (a bug or incident type, priority raised before the start, one of the two highest priorities) are listed as evidence and never decide. " +
       "jiradiff makes no judgement beyond these marks: deciding which candidates are really unplanned, ambiguous ones above all, is left to you. " +
       "What could not be read (a changelog gap that may hide a start, too short a history, a failed or cut history read) is said in words. " +

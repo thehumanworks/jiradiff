@@ -3,11 +3,14 @@ import { JiraClient, type FetchLike } from "../src/jira.ts";
 import { McpServer } from "../src/mcp.ts";
 import { scopeTrend } from "../src/trend.ts";
 import type { Author, ChangeItem, IssueRecord } from "../src/types.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { flowLines, renderText } from "../src/render/text.ts";
 import { reporterAtCreation, type ScopeUnplanned, scopeUnplanned } from "../src/unplanned.ts";
 import { unplannedListing, unplannedToolText } from "../src/unplannedtool.ts";
 import { clockOf, parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
-import { BOARD, H, hist, human, issue, item, STATUSES, statusItem, T0 } from "./helpers.ts";
-import { sampleReport } from "./sample.ts";
+import { buildReport } from "../src/report.ts";
+import { BOARD, context, H, hist, human, issue, item, STATUSES, statusItem, T0 } from "./helpers.ts";
+import { sampleReport, trendCards, unplannedCards } from "./sample.ts";
 
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
 const D = 24 * H;
@@ -30,13 +33,16 @@ function card(key: string, created: number, start: number | null, over: Partial<
 }
 
 /** Unplanned work of the window (T0, T0 + D] over `cards`, with a 12-week history. */
-function unplanned(cards: IssueRecord[], o: { clock?: ReturnType<typeof clockOf>; since?: number } = {}) {
+function unplanned(
+  cards: IssueRecord[],
+  o: { clock?: ReturnType<typeof clockOf>; since?: number; truncated?: boolean } = {},
+) {
   const since = o.since ?? T0;
   const trend = scopeTrend(cards, COLS, {
     since,
     until: T0 + D,
     historySince: T0 + D - 12 * 7 * D,
-    truncated: false,
+    truncated: o.truncated ?? false,
     statuses,
     ...(o.clock ? { clock: o.clock } : {}),
   });
@@ -134,6 +140,34 @@ describe("the definition", () => {
     expect(u).toMatchObject({ gapCards: ["G"], share: null, verdict: "not_enough_history", count: 1 });
     expect(u.text).toBe("unknown in the last 24h: a gap in the changelog of G may hide a start");
   });
+
+  test("a gap before the window that hides whether a start in it was the first: unknown, the card named", () => {
+    // Created in To Do, done, a gap (it left done unseen), then into In Progress in the window.
+    const g = card("G", T0 - 3 * H, null, {
+      histories: [
+        hist(T0 - 2 * H, [statusItem("1", "6")]),
+        hist(T0 - H, [statusItem("1", "6")]),
+        hist(T0 + H, [statusItem("6", "2")]),
+      ],
+    });
+    expect(unplanned([g])).toMatchObject({ gapCards: ["G"], count: 0, share: null });
+    // Created long before: not a candidate either way, so the window stays known.
+    const old = { ...g, key: "O", id: "O", created: T0 - 5 * D };
+    expect(unplanned([old]).gapCards).toBeUndefined();
+  });
+
+  test("changes at the same instant out of order (a zero-length gap) never drop a card", () => {
+    // At the window's end, Jira's ids put To Do → Done, In Progress → Review, Done → In Progress in that order.
+    const c = card("Z", T0 + D - 2 * H, null, {
+      histories: [
+        hist(T0 + D, [statusItem("1", "4")]),
+        hist(T0 + D, [statusItem("2", "3")]),
+        hist(T0 + D, [statusItem("4", "2")]),
+      ],
+    });
+    const u = unplanned([c]);
+    expect([...keys(u), ...(u.gapCards ?? [])]).toContain("Z");
+  });
 });
 
 describe("the verdict, against the earlier windows", () => {
@@ -159,6 +193,30 @@ describe("the verdict, against the earlier windows", () => {
     const u = unplanned(board(3, 5));
     expect(u.verdict).toBe("not_enough_history");
     expect(u.text).toEndWith("; not enough history (5 earlier windows with a card started; 6 needed)");
+  });
+
+  test("a comparison Compared with before cannot make: not enough history, with its reason", () => {
+    const u = unplanned(board(3), { truncated: true });
+    expect(u).toMatchObject({
+      verdict: "not_enough_history",
+      limit: "the history was cut at --history-max after the window began",
+      reason: "the history was cut at --history-max after the window began",
+    });
+    // A window shorter than a day: earlier windows exist, but Compared with before judges nothing.
+    expect(unplanned(board(3), { since: T0 + H / 2 })).toMatchObject({
+      count: 3,
+      verdict: "not_enough_history",
+      reason: "the window is shorter than a day",
+    });
+  });
+
+  test("more than usual: the attention tone in text, class attn in HTML", () => {
+    const base = sampleReport([], {}, true);
+    const r = { ...base, flow: [{ ...base.flow![0]!, unplanned: unplanned(board(3)) }] };
+    expect(flowLines(r).find((l) => l.label === "Unplanned")?.tone).toBe("attention");
+    expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<li class="attn"><span><b>Unplanned</b> 3 of 4 started within a day of creation (75%): `,
+    );
   });
 });
 
@@ -192,6 +250,21 @@ describe("clear or ambiguous", () => {
       { code: "priority_raised", text: "priority raised to High before the start" },
     ]);
     expect(one(card("C", T0 + H, start)).unplanned).toEqual([]);
+    // Raised after the start, or lowered before it: no sign.
+    const late = card("E", T0 + H, start, {
+      histories: [
+        hist(start, [statusItem("1", "2")], bob),
+        hist(start + H, [item("priority", "4", "3", { fromText: "Low", toText: "Medium" })]),
+      ],
+    });
+    expect(one(late).unplanned).toEqual([]);
+    const lowered = card("F", T0 + H, start, {
+      histories: [
+        hist(T0 + 2 * H, [item("priority", "3", "4", { fromText: "Medium", toText: "Low" })]),
+        hist(start, [statusItem("1", "2")], bob),
+      ],
+    });
+    expect(one(lowered).unplanned).toEqual([]);
   });
 
   test("created and started by one person within 15 minutes; not by another person, nor after 16 minutes", () => {
@@ -212,6 +285,28 @@ describe("clear or ambiguous", () => {
     handed.histories.push(hist(T0 + 5 * H, [item("reporter", "bob", "ann", { fromText: "Bob", toText: "Ann" })]));
     expect(reporterAtCreation(handed)).toMatchObject({ accountId: "bob", displayName: "Bob" });
     expect(one(handed)).toMatchObject({ judgement: "ambiguous", reporter: "Bob" });
+    // The same display name with another account id is another person.
+    const twin: Author = { accountId: "ann-2", displayName: "Ann", isBot: false };
+    expect(one(quick("E", 5 * 60_000, twin)).judgement).toBe("clear");
+  });
+
+  test("a rule that could not run: ambiguous, not_checked with the reason", () => {
+    const quick = card("A", T0 + H, T0 + H + 5 * 60_000, { reporter: null });
+    expect(one(quick).planned).toEqual([
+      { code: "not_checked", text: "same person and batch not checked: reporter unknown" },
+    ]);
+    const noId = card("B", T0 + H, T0 + H + 5 * 60_000, { reporter: { displayName: "Ann", isBot: false } });
+    expect(one(noId)).toMatchObject({
+      judgement: "ambiguous",
+      planned: [{ code: "not_checked", text: "same person not checked: no account id" }],
+    });
+    // No account id, but started after 15 minutes: the rule does not apply, so nothing is unchecked.
+    expect(one(card("C", T0 + H, T0 + 3 * H, { reporter: { displayName: "Ann", isBot: false } })).judgement).toBe(
+      "clear",
+    );
+    expect(one(card("D", T0 + H, T0 + 3 * H, { parentKey: "PARENT-1" })).planned).toEqual([
+      { code: "not_checked", text: "parent not checked: PARENT-1 is not in the history read" },
+    ]);
   });
 
   test("a sub-task; a child of a card in progress at its creation, but not of an epic or of a card not started", () => {
@@ -278,6 +373,17 @@ describe("jira_unplanned text", () => {
     expect(text).toContain("\nand 1 more | limit 3; raise it, or format=json has all\n");
     expect(text).not.toContain("\n4 | N-3");
     expect(text).not.toContain("\u001b");
+    // Jira text with "|" and line breaks stays in its column: 13 columns.
+    const odd = unplanned([
+      card("Q-1", T0 + H, T0 + 2 * H, {
+        issueType: "Bug | Fix\nnow",
+        reporter: { accountId: "x", displayName: "Ann | Lee\nX", isBot: false },
+      }),
+    ]);
+    const row = unplannedToolText({ ...base, flow: [{ ...flow, unplanned: odd }] })
+      .split("\n")
+      .find((l) => l.startsWith("1 | Q-1"))!;
+    expect(row.split(" | ")).toHaveLength(13);
     expect(unplannedListing(r).unplanned[0]!.cards).toHaveLength(4);
     const none = unplannedToolText(sampleReport());
     expect(none).toContain(
@@ -286,6 +392,62 @@ describe("jira_unplanned text", () => {
     const failed = unplannedToolText({ ...sampleReport(), reads: [{ scopeId: "board:1", history: "failed" }] });
     expect(failed).toContain("\nunknown | Team board (board 1) | unknown: the history read failed\n");
     expect(failed).toContain("\nread | Team board (board 1) | the history read failed\n");
+  });
+});
+
+describe("in the report", () => {
+  test("the report's clock, and parents among the history's cards", () => {
+    const working = { days: parseWorkingDays("mon-fri"), hours: parseWorkingHours("9-17"), timezone: "UTC" };
+    const r = sampleReport([], { working }, true, [...trendCards(), ...unplannedCards()]);
+    const u = r.flow![0]!.unplanned!;
+    expect(u.cards.map((c) => c.issueKey)).toEqual(["ABC-3001", "ABC-3002", "ABC-3003"]);
+    expect(u.text).toStartWith("3 of 6 started within a working day of creation (50%)");
+    // A story in progress in the history, and a card made under it in the window.
+    const parent = card("ABC-3100", T0 - 5 * D, T0 - 4 * D);
+    const child = card("ABC-3101", T0 + H, T0 + 2 * H, { parentKey: "ABC-3100" });
+    const p = sampleReport([], {}, true, [parent, child]).flow![0]!.unplanned!;
+    expect(p.cards.find((c) => c.issueKey === "ABC-3101")!.planned[0]!.code).toBe("parent_in_progress");
+  });
+
+  test("a batch counts the scope's whole history, also cards another scope judges", () => {
+    // X is judged by board 2; the four cards made with it belong to board 1 first, but board 2 holds them too.
+    const other = { ...BOARD, id: "board:2", label: "Other board", boardId: 2 };
+    const ctx = context({ scopes: [BOARD, other] });
+    const x = card("X-1", T0 + H, T0 + 2 * H, { inScopeIds: ["board:2"] });
+    const mates = [1, 2, 3, 4].map((i) =>
+      card(`M-${i}`, T0 + H + i * 1000, null, { inScopeIds: ["board:1", "board:2"] }),
+    );
+    const h = (scopeId: string, issues: IssueRecord[]) => ({
+      scopeId,
+      since: ctx.until - 12 * 7 * D,
+      until: ctx.until,
+      issues,
+      truncated: false,
+      issuesRead: 0,
+      requests: 0,
+    });
+    const r = buildReport({
+      site: "https://example.atlassian.net",
+      mode: "net",
+      ctx,
+      now: ctx.until,
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      issues: [],
+      history: [h("board:1", mates), h("board:2", [...mates, x])],
+    });
+    const u = r.flow!.find((f) => f.scopeId === "board:2")!.unplanned!;
+    expect(u.cards.map((c) => [c.issueKey, c.planned.map((s) => s.code)])).toEqual([["X-1", ["batch"]]]);
+  });
+
+  test("a gap in the window with no start: the unknown line in text and HTML", () => {
+    const gap = card("ABC-3200", T0 - 30 * D, null, {
+      histories: [hist(T0 - 30 * D + H, [statusItem("1", "2")]), hist(T0 + 5 * H, [statusItem("3", "4")])],
+    });
+    const r = sampleReport([], {}, true, [gap]);
+    const line = "unknown in the last 24h: a gap in the changelog of ABC-3200 may hide a start";
+    expect(renderText(r, { color: false, brief: true, textLines: 4, width: 300 })).toContain(`\nUnplanned  ${line}\n`);
+    expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(`<b>Unplanned</b> ${line}</span>`);
   });
 });
 
@@ -313,6 +475,8 @@ describe("against the fake Jira", () => {
       { id: "2", created: now - 3 * H, status: "2", logs: [move(now - 3 * H + 60_000, "1", "2", "a")] },
       { id: "3", created: now - 30 * D, status: "2", logs: [move(now - 2 * H, "1", "2")] },
       { id: "4", created: now - H, status: "1", logs: [] },
+      // E: a new sub-task of ABC-9, started by someone else.
+      { id: "5", created: now - 2 * H, status: "2", logs: [move(now - H, "1", "2")], subtask: true },
     ];
     const calls: string[] = [];
     const fetchFn: FetchLike = async (url, init) => {
@@ -334,7 +498,8 @@ describe("against the fake Jira", () => {
               created: iso(c.created),
               reporter: who("a"),
               labels: ["ops"],
-              issuetype: { name: "Task", subtask: false },
+              issuetype: c.subtask ? { name: "Sub-task", subtask: true } : { name: "Task", subtask: false },
+              ...(c.subtask ? { parent: { id: "9", key: "ABC-9" } } : {}),
             },
           })),
         });
@@ -363,15 +528,23 @@ describe("against the fake Jira", () => {
     const text = await run("jira_unplanned");
     expect(calls).toHaveLength(diffCalls);
     expect(text).toContain(
-      "\nshare | JQL: project = ABC | 2 of 3 started within a day of creation (67%); not enough history",
+      "\nshare | JQL: project = ABC | 3 of 4 started within a day of creation (75%); not enough history",
     );
     expect(text).toContain(" | ABC-1 | clear | Task | - | A | ");
     expect(text).toContain(" | ABC-2 | ambiguous | Task | - | A | ");
     const j = JSON.parse(await run("jira_unplanned", { format: "json" }));
-    expect(j.unplanned[0]).toMatchObject({ count: 2, of: 3, ambiguous: 1 });
+    expect(j.unplanned[0]).toMatchObject({ count: 3, of: 4, ambiguous: 2 });
+    expect(j.unplanned[0].cards[2]).toMatchObject({
+      issueKey: "ABC-5",
+      parentKey: "ABC-9",
+      planned: [{ code: "sub_task" }],
+    });
+    expect(await run("jira_unplanned", { limit: 1 })).toContain(
+      "\nand 2 more | limit 1; raise it, or format=json has all\n",
+    );
     expect(j.unplanned[0].cards[0]).toMatchObject({ issueKey: "ABC-1", labels: ["ops"], startedBy: "B" });
     expect(j.unplanned[0].cards[0].startedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
-    expect(JSON.parse(await run("jira_diff")).flow[0].unplanned).toMatchObject({ count: 2, of: 3 });
+    expect(JSON.parse(await run("jira_diff")).flow[0].unplanned).toMatchObject({ count: 3, of: 4 });
     expect(((await server().call("jira_unplanned", { ...args, format: "pdf" })) as any).isError).toBe(true);
   });
 });

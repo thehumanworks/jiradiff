@@ -20,9 +20,9 @@ export const UNPLANNED_LIMIT = 20;
 
 export const UNPLANNED_RULE =
   "candidate: a card whose first move into an In Progress status (or its creation in one) is in the window, at most a day (a working day under working time) after its creation; " +
-  "share: the candidates of the cards started in the window, against the same share in the earlier windows; " +
-  "ambiguous: the changelog shows a sign of planned work (a sub-task, the child of a card in progress, created and started by one person within 15m, moved from another project, created in a batch of 5 or more); " +
-  "clear: no such sign. Signs of unplanned work (a bug type, priority raised before the start, a top-two priority) are evidence only. " +
+  "share: the candidates of the cards started in the window (each card once; Compared with before's Started counts cycle starts), against the same share in the earlier windows; " +
+  "ambiguous: the changelog shows a sign of planned work (a sub-task, the child of a card in progress, created and started by one person within 15m, moved from another project, created in a batch of 5 or more), or a rule could not run (sign not_checked: reporter or account id unknown, parent not in the history read); " +
+  "clear: every rule ran and showed no such sign. Signs of unplanned work (a bug type, priority raised before the start, a top-two priority) are evidence only. " +
   "jiradiff does not decide which cards are unplanned: judge them yourself";
 
 export interface UnplannedListing {

@@ -33,7 +33,8 @@ export const BATCH_MS = 60_000;
 /** Card keys in the report's line at most. */
 export const UNPLANNED_CARDS_SHOWN = REWORK_CARDS_SHOWN;
 
-export type PlannedSign = "sub_task" | "parent_in_progress" | "same_person" | "moved_in" | "batch";
+/** `not_checked`: a planned-work rule could not run (reporter or account id unknown, parent not read). */
+export type PlannedSign = "sub_task" | "parent_in_progress" | "same_person" | "moved_in" | "batch" | "not_checked";
 export type UnplannedSign = "bug" | "priority_raised" | "top_priority";
 
 /** One piece of evidence, with its words. */
@@ -118,6 +119,8 @@ export interface StartEvents {
   first: number | null | undefined;
   /** Who made the first start. */
   firstBy: Author | null;
+  /** The first move into In Progress the changelog shows, gap or not (the creation when created in one). */
+  visible: number | undefined;
   hidden: Array<[number, number]>;
 }
 
@@ -148,9 +151,10 @@ export function startEvents(
       firstBy = h?.author ?? null;
     }
   }
+  const visible = first ?? undefined;
   if (first !== undefined && (first === null || hasGap(issue, first))) first = null;
   else if (first === undefined && hasGap(issue, until)) first = null;
-  return { issue, starts: cardEvents(issue, columns, until, statuses).started, first, firstBy, hidden };
+  return { issue, starts: cardEvents(issue, columns, until, statuses).started, first, firstBy, visible, hidden };
 }
 
 /** The reporter when the card was created: the first reporter change's old value, or the reporter now. */
@@ -171,7 +175,14 @@ const samePerson = (a: Author | null, b: Author | null): boolean =>
 /** The cards of a window: started (each once), candidates, and cards whose gap may hide a start in it. */
 function windowStarts(cards: StartEvents[], since: number, until: number, clock: Clock) {
   const inside = (t: number | null | undefined): t is number => typeof t === "number" && t > since && t <= until;
-  const gaps = cards.filter((c) => c.hidden.some(([a, b]) => a < until && b > since)).map((c) => c.issue.key);
+  // A gap that may hide a start in the window; or one before it that hides whether the first move
+  // into In Progress the changelog shows in the window, within a day of creation, was the card's
+  // first (then it is a candidate).
+  const hiddenFirst = (c: StartEvents): boolean =>
+    c.first === null && inside(c.visible) && clock.between(c.issue.created, c.visible) <= clock.dayMs;
+  const gaps = cards
+    .filter((c) => c.hidden.some(([a, b]) => a < until && b > since) || hiddenFirst(c))
+    .map((c) => c.issue.key);
   const started = cards.filter((c) => c.starts.some(inside));
   const candidates = started.filter((c) => inside(c.first) && clock.between(c.issue.created, c.first) <= clock.dayMs);
   return { gaps, started: started.length, candidates };
@@ -354,12 +365,20 @@ function candidate(
       code: "parent_in_progress",
       text: `a child of ${parent.key}, which was in ${parentStatus!.name} when this was created: may be planned work split up`,
     });
+  } else if (i.parentKey && !parent) {
+    planned.push({ code: "not_checked", text: `parent not checked: ${i.parentKey} is not in the history read` });
   }
-  if (start - i.created <= SAME_PERSON_MS && samePerson(reporter, c.firstBy))
+  const quick = start - i.created <= SAME_PERSON_MS;
+  if (!reporter) {
+    planned.push({ code: "not_checked", text: "same person and batch not checked: reporter unknown" });
+  } else if (quick && (!reporter.accountId || !c.firstBy?.accountId)) {
+    planned.push({ code: "not_checked", text: "same person not checked: no account id" });
+  } else if (quick && reporter.accountId === c.firstBy?.accountId) {
     planned.push({
       code: "same_person",
-      text: `created and started by ${reporter!.displayName || "the same person"} within ${formatElapsed(Math.floor((start - i.created) / 1000))}: may be planned work written down as it began`,
+      text: `created and started by ${reporter.displayName || "the same person"} within ${formatElapsed(Math.floor((start - i.created) / 1000))}: may be planned work written down as it began`,
     });
+  }
   const moved = [...i.histories]
     .filter((h) => h.at <= until)
     .sort((a, b) => a.at - b.at)
