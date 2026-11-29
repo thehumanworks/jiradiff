@@ -346,8 +346,8 @@ export function renderText(report: Report, opts: TextOptions): string {
   const folded = opts.brief ? dueFolded(report) : [];
   const listed = folded.length ? r.attention.filter((a) => a.code !== "due_date_at_risk") : r.attention;
   if (r.attention.length) {
-    const n = listed.length + folded.reduce((k, f) => k + f.count, 0);
-    out.push("", p.red(p.bold(`NEEDS ATTENTION (${n})`)));
+    // Every item, listed or not: the "and N more" lines (or the folded counts) say what is not listed.
+    out.push("", p.red(p.bold(`NEEDS ATTENTION (${report.attention.length})`)));
     const keyWidth = Math.max(...listed.map((a) => a.issueKey.length), ...folded.map((f) => f.label.length));
     for (const f of folded) out.push(`  ${p.bold(f.label.padEnd(keyWidth))}  ${f.text}`);
     for (const a of listed) {

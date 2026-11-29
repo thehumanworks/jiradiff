@@ -286,7 +286,8 @@ function scopeHeading(r: Report, scopeId: string): string {
   return `${esc(s.title, true)} <span class="muted">· ${[plural(s.issues, "issue"), ...scopeExtras(s)].join(" · ")}</span>`;
 }
 
-function summary(r: Report): string {
+/** `all`: every attention item of the untrimmed report, for the heading. */
+function summary(r: Report, all: number): string {
   const s = r.summary;
   // Counts as tiles: the number large, what it counts in small capitals. Zeros are left out,
   // except for the issues changed and the issues that need attention.
@@ -311,7 +312,8 @@ function summary(r: Report): string {
   const out = [`<section class="summary" aria-label="Summary"><ul class="stats">${tiles.join("")}</ul>`];
   for (const w of r.warnings) out.push(`<p class="warn">Warning: ${esc(w, true)}</p>`);
   if (r.attention.length) {
-    out.push(`<h2>Needs attention <span class="muted">${r.attention.length}</span></h2><ol class="attn-list">`);
+    // Every item, listed or not, as the other views: the "and N more" lines say what is not listed.
+    out.push(`<h2>Needs attention <span class="muted">${all}</span></h2><ol class="attn-list">`);
     for (const a of r.attention) {
       out.push(
         `<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`,
@@ -494,7 +496,7 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       `</div></nav>`,
     );
   }
-  body.push(`<main class="wrap">`, summary(r));
+  body.push(`<main class="wrap">`, summary(r, report.attention.length));
 
   if (r.mode === "log" && !o.brief) body.push(logList(r));
 

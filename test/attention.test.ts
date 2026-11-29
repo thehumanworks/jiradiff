@@ -3,7 +3,12 @@ import { stalledFor } from "../src/attention.ts";
 import { diffIssue } from "../src/diff.ts";
 import { makeSelector, type FieldSelection } from "../src/fields.ts";
 import { buildReport, trimStalled } from "../src/report.ts";
+import { Painter } from "../src/render/ansi.ts";
+import { renderBoards } from "../src/render/board.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { renderMarkdown } from "../src/render/markdown.ts";
 import { renderText } from "../src/render/text.ts";
+import { renderVisual } from "../src/render/visual.ts";
 import { stalledDaysToCheck } from "../src/service.ts";
 import type { IssueRecord } from "../src/types.ts";
 import { BOARD, H, STATUSES, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
@@ -592,7 +597,10 @@ describe("due date at risk", () => {
       "\nDue dates  judged only for a window that ends now\n",
     );
     expect(report([card("508", null, 24)], { untilIsNow: false }).flow![0]).not.toHaveProperty("dueJudged");
-    expect(report(cards, {}, { exclude: ["forecast"] }).flow![0]).not.toHaveProperty("dueJudged");
+    expect(report(cards, { untilIsNow: false }, { exclude: ["forecast"] }).flow![0]).not.toHaveProperty("dueJudged");
+    // A done card with a due date does not count.
+    const done = cases.find(([c]) => c.key === "ABC-507")![0];
+    expect(report([done], { untilIsNow: false }).flow![0]).not.toHaveProperty("dueJudged");
   });
 
   test("printed outputs show the 20 most at risk per scope; brief ones fold them to a line per risk", () => {
@@ -600,20 +608,39 @@ describe("due date at risk", () => {
     const late = Array.from({ length: 25 }, (_, i) =>
       card(String(600 + i), `2026-11-${String(i + 1).padStart(2, "0")}`, 24),
     );
-    const r = report(late);
-    expect(r.attention).toHaveLength(25);
+    // Changed in the window, so first in issue order, but the least at risk: trimmed, though its changes stay.
+    const changed = card("650", "2026-11-25", 24, {
+      histories: [hist(T0 - 24 * H, [statusItem("1", "2")]), hist(at(2), [item("labels", null, "x")])],
+    });
+    const r = report([...late, changed], {}, {}, [changed]);
+    expect(r.issues[0]!.key).toBe("ABC-650");
+    expect(r.attention).toHaveLength(26);
     const shown = trimStalled(r);
     expect(shown.attention.map((a) => a.issueKey)).toEqual(late.slice(0, 20).map((c) => c.key)); // the earliest due first
-    expect(shown.issues).toHaveLength(20);
-    expect(shown.dueHidden).toEqual({ "board:1": 5 });
+    expect(shown.issues.map((d) => d.key)).toEqual(["ABC-650", ...late.slice(0, 20).map((c) => c.key)]);
+    expect(shown.issues[0]!.attention).toEqual([]);
+    expect(shown.dueHidden).toEqual({ "board:1": 6 });
+    const plain = new Painter("none");
     const out = renderText(r, { color: false, brief: false, textLines: 0, width: 200 });
-    expect(out).toContain("NEEDS ATTENTION (20)");
-    expect(out).toContain("  and 5 more overdue or at risk (the 20 most at risk are listed; JSON has all)\n");
+    // The header counts every item, in every view; the "and N more" line says what is not listed.
+    expect(out).toContain("NEEDS ATTENTION (26)");
+    expect(out).toContain("  and 6 more overdue or at risk (the 20 most at risk are listed; JSON has all)\n");
+    const folded =
+      "NEEDS ATTENTION (26)\n  Overdue (26)  ABC-600, ABC-601, ABC-602, ABC-603, ABC-604, and 21 more (JSON has all)\n\n";
     const brief = renderText(r, { color: false, brief: true, textLines: 0, width: 200 });
-    expect(brief).toContain(
-      "NEEDS ATTENTION (25)\n  Overdue (25)  ABC-600, ABC-601, ABC-602, ABC-603, ABC-604, and 20 more (JSON has all)\n\n",
-    );
+    expect(brief).toContain(folded);
     expect(brief).not.toContain("more overdue or at risk");
+    // The split, unified and compact views and the board fold from the untrimmed report too.
+    expect(renderVisual(r, plain, { width: 200, split: true, brief: false, context: 2, maxRows: 30 })).toContain(
+      folded,
+    );
+    expect(renderBoards(r, plain, { width: 200, brief: false })).toContain(folded);
+    expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<h2>Needs attention <span class="muted">26</span></h2>`,
+    );
+    expect(renderMarkdown(r, { brief: true, textLines: 0 })).toContain(
+      "## Needs attention\n\n- **Overdue (26):** ABC-600, ABC-601, ABC-602, ABC-603, ABC-604, and 21 more (JSON has all)\n\n",
+    );
   });
 
   test("a stalled card beyond the 20 shown stays listed for its due date", () => {

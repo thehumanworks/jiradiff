@@ -540,8 +540,9 @@ export interface VisualOptions extends ViewOptions, LayoutOptions {
 /** The whole report as a visual diff, for printing (the interactive viewer is in ../tui.ts). */
 export function renderVisual(report: Report, p: Painter, o: VisualOptions): string {
   const r = trimStalled(report);
-  if (r.mode === "log") return renderText(r, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
-  const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
+  // The untrimmed report, as in renderBoards: renderText trims it the same way, and folds and counts from all items.
+  if (r.mode === "log") return renderText(report, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.summary.byScope) {
