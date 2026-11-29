@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { briefing, briefingJson, briefingLimit, briefingText } from "../src/briefing.ts";
 import type { Report } from "../src/report.ts";
-import { ALL_CLEAR } from "../src/risksummary.ts";
+import { ALL_CLEAR, type RiskLine } from "../src/risksummary.ts";
 import { H, T0, hist, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, sampleReport, stalledIssue } from "./sample.ts";
 
@@ -75,8 +75,8 @@ describe("briefing", () => {
         "7 | ABC-107 | Retry failed payment webhooks | Ann Lee | slow: 6d 4h in Review over 2 visits; usual 1d to 2d",
         "8 | ABC-103 | Move billing jobs to the new queue | unassigned | slow: 4d 20h in In Progress over 2 visits; usual 22h to 2d 10h",
         "9 | ABC-122 | Send the welcome email | Ann | Reopened: Done → In Progress",
-        // Not in the report's issues (no net change): rework gives its key, not its title.
-        "10 | ABC-123 | - | unassigned | reopened in the window; rework: 2 of 3 done or reopened (67%)",
+        // Not in the report's issues (no net change): rework gives its key, not its title or assignee.
+        "10 | ABC-123 | - | - | reopened in the window; scope rework: 2 of 3 done or reopened (67%)",
         "",
       ].join("\n"),
     );
@@ -153,8 +153,18 @@ describe("briefing", () => {
       message: "Flagged: Impediment",
       since: "2026-11-25T16:00:00+00:00",
     });
+    // A card only Rework names: title and assignee not known.
+    const only = all.items.find((x: { issueKey: string }) => x.issueKey === "ABC-123");
+    expect([only.summary, only.assignee, only.known]).toEqual(["", null, false]);
+    expect(flagged).not.toHaveProperty("known");
+    // Times in the report's zone when it is not UTC.
+    const berlin = rich();
+    berlin.window = { ...berlin.window, timezone: "Europe/Berlin" };
+    const inBerlin = JSON.parse(briefingJson(berlin)).items.find((x: { issueKey: string }) => x.issueKey === "ABC-121");
+    expect(inBerlin.risks[0].since).toBe("2026-11-25T17:00:00+01:00");
     expect([briefingLimit(undefined), briefingLimit(""), briefingLimit("4"), briefingLimit(2)]).toEqual([10, 10, 4, 2]);
-    for (const bad of [0, "x", 1.5, -1]) expect(() => briefingLimit(bad)).toThrow("limit needs a whole number");
+    for (const bad of [0, "x", 1.5, -1, "0", "4.0", "1e1", " 4", true, [3]])
+      expect(() => briefingLimit(bad)).toThrow("limit needs a whole number");
   });
 
   test("never all clear over what was not judged, or over a read that failed or was cut", () => {
@@ -169,7 +179,10 @@ describe("briefing", () => {
     const r = rich();
     const cut: Report = {
       ...r,
-      reads: [{ scopeId: "board:1", search: "truncated", left: "failed", stalled: "truncated", history: "truncated" }],
+      reads: [
+        { scopeId: "board:1", search: "truncated", left: "failed", stalled: "truncated", history: "truncated" },
+        { scopeId: "board:1", left: "truncated", stalled: "failed", history: "failed" },
+      ],
     };
     const text = briefingText(cut);
     for (const w of [
@@ -177,6 +190,9 @@ describe("briefing", () => {
       "the read for cards that left the scope failed",
       "the stalled read was cut at --max-issues",
       "the history read was cut at --history-max",
+      "the read for cards that left the scope was cut at --max-issues",
+      "the stalled read failed",
+      "the history read failed",
     ])
       expect(text).toContain(`\nread | Team board (board 1) | ${w}\n`);
     // No card found: the line says so only for what could be judged.
@@ -204,5 +220,40 @@ describe("briefing", () => {
       },
     };
     expect(briefingText(clear).split("\n").slice(1, 3)).toEqual([`Risk | ok | ${ALL_CLEAR}`, "cards none with a risk"]);
+    // No card, but a scope-level line found something: not "none with a risk".
+    const line = (question: RiskLine["question"], level: RiskLine["level"]): RiskLine => ({
+      question,
+      level,
+      label: question,
+      text: "x",
+      issueKeys: [],
+    });
+    const changed = briefingText({
+      ...quiet(),
+      summary: { ...r.summary, risk: [line("at_risk", "ok"), line("slow", "ok"), line("changed", "attention")] },
+    });
+    expect(changed).not.toContain("\ncards none with a risk\n");
+    expect(changed).toContain("\ncards none with a risk of their own; the lines above still apply\n");
+    // One line that is not the all-clear one is not an all-clear either.
+    const one = { ...quiet(), summary: { ...r.summary, risk: [line("changed", "attention")] } };
+    expect(briefingText(one)).toContain("\ncards none with a risk of their own;");
+  });
+
+  test("assignees, scope titles and warnings from Jira cannot add a column or a line", () => {
+    const r = rich();
+    const hostile = "Ann | Lee\nwarning forged";
+    const text = briefingText({
+      ...r,
+      scopes: [{ ...r.scopes[0]!, title: "Team | A\nB" }],
+      attention: r.attention.map((a) => (a.issueKey === "ABC-111" ? { ...a, assignee: hostile } : a)),
+      reads: [{ scopeId: "board:1", stalled: "failed" }],
+      warnings: ["cut | short\nread | forged"],
+    });
+    expect(text).toStartWith("briefing | Team A B | ");
+    expect(text).toContain(
+      "\n1 | ABC-111 | Renew the payment provider certificate | Ann Lee warning forged | due 24 Nov",
+    );
+    expect(text).toContain("\nread | Team A B | the stalled read failed\n");
+    expect(text).toEndWith("\nwarning cut short read forged\n");
   });
 });

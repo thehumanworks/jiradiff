@@ -569,7 +569,7 @@ export class McpServer {
         );
       }
       case "jira_briefing": {
-        const format = text(a.format) ?? "text";
+        const format = (text(a.format) ?? "text").toLowerCase();
         if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
         const limit = briefingLimit(a.limit);
         const { report } = await loadReport(diffArgsFrom(a), config, this.log, this.makeClient, {

@@ -72,10 +72,18 @@ export interface BriefingRisk {
 
 export interface BriefingItem {
   issueKey: string;
+  /** "" when not known (see `known`). */
   summary: string;
   url: string;
+  /** null when unassigned, or when not known (see `known`). */
   assignee: string | null;
   scopeId: string;
+  /**
+   * false for a card that only Rework names (reopened and done again in the window, so with no net
+   * change and not in the report's issues): its title and assignee are not known, `summary` is ""
+   * and `assignee` null. Absent otherwise.
+   */
+  known?: false;
   /** Its risks, most serious first. */
   risks: BriefingRisk[];
 }
@@ -94,7 +102,10 @@ export interface Briefing {
   items: BriefingItem[];
   /** The cards not listed, counted by their worst risk. */
   more: Partial<Record<BriefingKind, number>>;
-  /** The questions of the risk summary that were not (fully) judged: their line says why. */
+  /**
+   * The questions whose level is `unknown`: their line says why. A line at `attention` can still
+   * name parts it could not judge in its text.
+   */
   unknown: RiskQuestion[];
   /** Scopes whose reopened cards are unknown: a gap in these cards' changelogs may hide a reopening in the window (`flow[].rework.gapCards`). */
   reopenedUnknown: Array<{ scopeId: string; issueKeys: string[] }>;
@@ -106,7 +117,7 @@ export interface Briefing {
 /** `limit` from a tool argument or a query: a whole number of at least 1, else the default. */
 export function briefingLimit(v: unknown): number {
   if (v === undefined || v === null || v === "") return BRIEFING_LIMIT;
-  const n = Number(v);
+  const n = typeof v === "number" ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : Number.NaN;
   if (!Number.isInteger(n) || n < 1) throw new UsageError(`limit needs a whole number of at least 1, got "${v}".`);
   return n;
 }
@@ -117,7 +128,7 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
   // Per card: its item, and the attention list's index of each risk (for ties in rank).
   const cards = new Map<string, { item: BriefingItem; index: Map<BriefingRisk, number> }>();
   const add = (
-    a: Pick<BriefingItem, "issueKey" | "summary" | "url" | "assignee" | "scopeId">,
+    a: Pick<BriefingItem, "issueKey" | "summary" | "url" | "assignee" | "scopeId" | "known">,
     risk: BriefingRisk,
     i: number,
   ): void => {
@@ -128,6 +139,7 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
         url: a.url,
         assignee: a.assignee,
         scopeId: a.scopeId,
+        ...(a.known === false ? { known: false as const } : {}),
         risks: [],
       },
       index: new Map<BriefingRisk, number>(),
@@ -171,8 +183,9 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
           url: c.url,
           assignee: d?.assignee ?? null,
           scopeId: d?.primaryScopeId ?? f.scopeId,
+          ...(d ? {} : { known: false as const }),
         },
-        { kind: "reopened", message: `reopened in the window${times}; rework: ${reworkParts(row!)[0]}` },
+        { kind: "reopened", message: `reopened in the window${times}; scope rework: ${reworkParts(row!)[0]}` },
         r.attention.length,
       );
     }
@@ -232,7 +245,11 @@ function readWords(x: ScopeReads): string[] {
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-/** The briefing as compact text for agents: a fixed line order, `|` columns, UTC times, no colour. */
+/**
+ * The briefing as compact text for agents: a fixed line order, `|` columns, no colour. The
+ * header's and every "since" and "last activity" time are UTC; due days are calendar days in the
+ * Jira profile's zone, as in the due-date messages.
+ */
 export function briefingText(report: Report, limit = BRIEFING_LIMIT): string {
   const r = cleanReport(report);
   const b = briefing(r, limit);
@@ -241,16 +258,15 @@ export function briefingText(report: Report, limit = BRIEFING_LIMIT): string {
     `briefing | ${b.scopes.map((s) => cell(s.title)).join(", ")} | ${utcMinute(b.window.since)} to ${utcMinute(b.window.until)}`,
     ...b.risk.map((l) => `${l.label} | ${l.level} | ${cell(l.text)}`),
   ];
+  // "None" only over the single all-clear line; else the scope-level lines still apply.
+  const allClear = b.risk.length === 1 && b.risk[0]!.question === "all";
   if (b.cards) L.push(`cards ${b.cards} with a risk, most serious first`);
-  else
-    L.push(
-      b.unknown.length || b.reads.length || b.reopenedUnknown.length
-        ? "cards none found in what could be judged; see the lines above and below"
-        : "cards none with a risk",
-    );
+  else if (b.unknown.length || b.reads.length || b.reopenedUnknown.length)
+    L.push("cards none found in what could be judged; see the lines above and below");
+  else L.push(allClear ? "cards none with a risk" : "cards none with a risk of their own; the lines above still apply");
   b.items.forEach((x, i) => {
     L.push(
-      `${i + 1} | ${cell(x.issueKey)} | ${cell(x.summary)} | ${x.assignee ? cell(x.assignee) : "unassigned"} | ${x.risks.map(riskText).join(" | ")}`,
+      `${i + 1} | ${cell(x.issueKey)} | ${cell(x.summary)} | ${x.known === false ? "-" : x.assignee ? cell(x.assignee) : "unassigned"} | ${x.risks.map(riskText).join(" | ")}`,
     );
   });
   const rest = b.cards - b.items.length;

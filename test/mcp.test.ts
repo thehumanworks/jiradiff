@@ -311,7 +311,7 @@ describe("MCP jira_diff with a history", () => {
         (await call(fresh, "jira_briefing", {
           jql: ["project = ABC"],
           stalled_days: 0,
-          format: "json",
+          format: "JSON",
           limit: 1,
         })) as any
       ).result.content[0].text,
