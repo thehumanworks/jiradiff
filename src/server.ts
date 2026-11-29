@@ -22,6 +22,7 @@ import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
 import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
+import { sanitize } from "./render/ansi.ts";
 import { renderExplainPage } from "./render/explainhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
@@ -80,6 +81,8 @@ export interface ServeOptions {
 const COOKIE = "jiradiff_token";
 const LOOKUPS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
 const MAX_BODY = 1_000_000;
+/** Reports and explanations kept in memory at most. */
+export const MAX_CACHED = 100;
 
 /** A random access token, for when none is given. */
 export function newToken(): string {
@@ -454,10 +457,15 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
     const value = limit(run);
     cache.set(key, { at: Date.now(), value });
     value.catch(() => cache.delete(key));
-    if (cache.size > 100) {
+    if (cache.size > MAX_CACHED) {
       for (const [k, v] of cache) {
         const a = Date.now() - v.at;
         if (a < 0 || a >= ttl) cache.delete(k);
+      }
+      // Callers choose the keys (any issue key): within the cache time too, the oldest go first.
+      for (const k of cache.keys()) {
+        if (cache.size <= MAX_CACHED) break;
+        cache.delete(k);
       }
     }
     return value;
@@ -555,7 +563,14 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           const key = q.get("key")?.trim();
           if (!key) throw new UsageError("Give the issue key: /api/explain?key=APP-311&board=42.");
           const x = await explain(key, argsFromQuery(q));
-          if (format === "text") return send(res, 200, "text/plain; charset=utf-8", explainText(x.explanation));
+          // The text for agents, then any warnings as "warning ..." lines (as jira_explain's second block).
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              explainText(x.explanation) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
           return json(res, 200, explainJson(x.explanation, x.tz, x.warnings));
         } catch (err) {
           const f = failure(err);
@@ -593,6 +608,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             200,
             renderExplainPage(x.explanation, {
               tz: x.tz,
+              asNow: !(args.until ?? "").trim() || args.until!.trim().toLowerCase() === "now",
               warnings: x.warnings,
               reportHref: scope ? `/?${scope}` : "/",
               apiHref: `/api/explain?${explainQuery(x.explanation.key, args)}`,

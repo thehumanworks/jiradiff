@@ -22,6 +22,8 @@ import {
 
 export interface ExplainPageOptions {
   tz: string;
+  /** `asof` is now (default); false for a past `until`, which the page then names instead of "now". */
+  asNow?: boolean;
   warnings?: string[];
   /** The report of the same scope (served pages). */
   reportHref?: string;
@@ -60,8 +62,9 @@ function tag(verdict: string | null): string {
   return "";
 }
 
-function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string): string {
+function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string, asNow: boolean): string {
   const when = (t: number): string => formatDateTime(t, tz, false);
+  const end = asNow ? "now" : when(e.asof);
   const rows: string[] = [];
   for (const c of e.columns.filter((col) => col.spans.length)) {
     const visits = tl.visits.filter((v) => v.column === c.column);
@@ -69,7 +72,7 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string): stri
       .map((v) => {
         const a = x(v.start, tl);
         const b = x(v.end, tl);
-        const what = `${c.column}: ${when(v.start)} → ${v.open ? "now" : when(v.end)}, ${formatElapsed(Math.floor((v.end - v.start) / 1000))}${v.back ? `, after a move back${v.backBy ? ` by ${v.backBy}` : ""}` : ""}`;
+        const what = `${c.column}: ${when(v.start)} → ${v.open ? end : when(v.end)}, ${formatElapsed(v.seconds)}${v.back ? `, after a move back${v.backBy ? ` by ${v.backBy}` : ""}` : ""}`;
         return rect(a, b, `h${v.heat}`, what) + (v.back ? rect(a, a + 6, "bk", `Moved back to ${c.column}`) : "");
       })
       .join("");
@@ -90,12 +93,13 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string): stri
   for (const k of e.conditions) {
     const name = conditionLabel(k);
     const bars = k.periods
+      .filter((p) => p.span[1] > tl.from && p.span[0] < tl.to) // on the axis
       .map((p) =>
         rect(
           x(p.span[0], tl),
           x(p.span[1], tl),
           "cd",
-          `${name}: ${p.setAt === null ? "since created" : when(p.setAt)} → ${p.clearedAt === null ? "now" : when(p.clearedAt)}${p.setBy ? `, set by ${p.setBy}` : ""}${p.clearedBy ? `, ended by ${p.clearedBy}` : ""}`,
+          `${name}: ${p.setAt === null ? "since created" : when(p.setAt)} → ${p.clearedAt === null ? end : when(p.clearedAt)}${p.setBy ? `, set by ${p.setBy}` : ""}${p.clearedBy ? `, ended by ${p.clearedBy}` : ""}`,
         ),
       )
       .join("");
@@ -106,10 +110,11 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string): stri
   const mid = tl.from + (tl.to - tl.from) / 2;
   return [
     `<section class="xp-sec"><h2>Where the time went</h2>`,
-    `<p class="muted xp-note">Each bar is one visit to the column, placed on one time axis from the start of the cycle to ${tl.to === e.asof ? "now" : "the end"}. The colour is the column's share of the elapsed time: the stronger, the more.</p>`,
+    `<p class="muted xp-note">Each bar is one visit to the column, placed on one time axis from ${tl.reopenedAt === null ? "the start of the cycle" : `the reopening (${esc(when(tl.reopenedAt), true)})`} to ${tl.doneAt !== null ? `shortly after the done (${esc(when(tl.doneAt), true)})` : asNow ? "now" : esc(when(e.asof), true)}. The colour is the column's share of the elapsed time: the stronger, the more. Columns that are not in progress (To Do, Done) are grey.</p>`,
     `<div class="xp-axis" aria-hidden="true"><span>${esc(when(tl.from), true)}</span><span>${esc(when(mid), true)}</span><span>${esc(when(tl.to), true)}</span></div>`,
+    `<p class="xp-tz">Times in ${esc(tz, true)}</p>`,
     `<div class="xp-rows">${rows.join("")}</div>`,
-    `<p class="xp-legend"><span class="sw h1"></span>&lt;10% <span class="sw h2"></span>&lt;25% <span class="sw h3"></span>&lt;50% <span class="sw h4"></span>50%+ of the elapsed time · <span class="sw h0"></span>not in progress · <span class="sw cd"></span>while the condition held · <span class="sw bk"></span>moved back${tl.gaps.length ? ` · <span class="sw gap"></span>no column known` : ""}</p>`,
+    `<p class="xp-legend"><span class="sw h1"></span>&lt;10% <span class="sw h2"></span>&lt;25% <span class="sw h3"></span>&lt;50% <span class="sw h4"></span>50%+ of the elapsed time · <span class="sw h0"></span>not in progress (To Do, Done) · <span class="sw cd"></span>while the condition held · <span class="sw bk"></span>moved back${tl.gaps.length ? ` · <span class="sw gap"></span>no column known` : ""}</p>`,
     e.conditions.length > 1
       ? `<p class="muted xp-note">Conditions overlap, so their shares can add up to more than 100%.</p>`
       : "",
@@ -117,10 +122,10 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string): stri
   ].join("");
 }
 
-function pathSection(tl: CardTimeline, tz: string): string {
+function pathSection(tl: CardTimeline, tz: string, end: string): string {
   const when = (t: number): string => formatDateTime(t, tz, false);
   const items = [
-    ...tl.visits.map((v) => ({ at: v.start, html: visitItem(v, when) })),
+    ...tl.visits.map((v) => ({ at: v.start, html: visitItem(v, when, end) })),
     ...tl.gaps.map((g) => ({
       at: g.start,
       html: `<li class="gapi"><span class="sw gap"></span><span class="pn">No column known</span><span class="pt">${esc(`${when(g.start)} → ${when(g.end)}`, true)}</span><span class="pd">${esc(formatElapsed(Math.floor((g.end - g.start) / 1000)), true)}</span></li>`,
@@ -129,11 +134,11 @@ function pathSection(tl: CardTimeline, tz: string): string {
   return `<section class="xp-sec"><h2>Path in time order</h2><ol class="xp-path">${items.map((i) => i.html).join("")}</ol></section>`;
 }
 
-function visitItem(v: CardTimeline["visits"][number], when: (t: number) => string): string {
+function visitItem(v: CardTimeline["visits"][number], when: (t: number) => string, end: string): string {
   const back = v.back
     ? `<span class="pb">moved back${v.backFrom ? ` from ${esc(v.backFrom, true)}` : ""}${v.backBy ? ` by ${esc(v.backBy, true)}` : ""}</span>`
     : "";
-  return `<li${v.back ? ` class="back"` : ""}><span class="sw h${v.heat}"></span><span class="pn">${esc(v.column, true)}</span><span class="pt">${esc(`${when(v.start)} → ${v.open ? "now" : when(v.end)}`, true)}</span><span class="pd">${esc(formatElapsed(Math.floor((v.end - v.start) / 1000)), true)}</span>${back}</li>`;
+  return `<li${v.back ? ` class="back"` : ""}><span class="sw h${v.heat}"></span><span class="pn">${esc(v.column, true)}</span><span class="pt">${esc(`${when(v.start)} → ${v.open ? end : when(v.end)}`, true)}</span><span class="pd">${esc(formatElapsed(v.seconds), true)}</span>${back}</li>`;
 }
 
 function usualSection(e: CardExplanation): string {
@@ -181,7 +186,8 @@ export function renderExplainPage(e: CardExplanation, o: ExplainPageOptions): st
   const facts = [e.issueType, e.priority, e.assignee ?? "unassigned", e.scopeLabel ?? e.scopeId].filter(
     (v): v is string => Boolean(v),
   );
-  const now = nowParts(e, o.tz);
+  const asNow = o.asNow ?? true;
+  const now = nowParts(e, o.tz, asNow);
   now[0] = now[0]!.charAt(0).toUpperCase() + now[0]!.slice(1);
   const jira = /^https?:\/\//i.test(e.url) ? e.url : null;
   const links = [
@@ -201,7 +207,11 @@ export function renderExplainPage(e: CardExplanation, o: ExplainPageOptions): st
     `<main class="wrap xp">`,
     `<p class="xp-main">${esc(mainSentence(e), true)}</p>`,
     note ? `<p class="xp-empty" role="note">${esc(note, true)}</p>` : "",
-    tl?.visits.length ? timelineSection(e, tl, o.tz) + pathSection(tl, o.tz) + usualSection(e) : "",
+    tl?.visits.length
+      ? timelineSection(e, tl, o.tz, asNow) +
+        pathSection(tl, o.tz, asNow ? "now" : formatDateTime(e.asof, o.tz, false)) +
+        usualSection(e)
+      : "",
     `<section class="xp-sec"><h2>What else Jira recorded</h2><ul class="xp-list">`,
     `<li>${esc(lastActivitySentence(e, o.tz), true)}</li>`,
     ...e.movesBack.map(

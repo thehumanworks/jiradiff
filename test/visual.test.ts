@@ -223,6 +223,11 @@ describe("interactive viewer", () => {
     f = v.frame(100, 30);
     expect(f.join("\n")).toContain("Where the time went");
     for (const l of f) expect(visible(l)).toBe(100);
+    // Plain: no colour codes at all. At 40 columns nothing is cut off at the right.
+    expect(f.join("")).not.toContain("\x1b");
+    const narrow = v.frame(40, 30);
+    for (const l of narrow) expect(visible(l)).toBe(40);
+    expect(narrow.some((l) => l.trimEnd() === " APP-311  Checkout fails on retry")).toBe(true);
     v.handle({ name: "e" });
     expect(v.frame(100, 30)[0]).not.toContain("Explain");
     // A failed read says why, and is read again next time.

@@ -413,7 +413,7 @@ Finding the card: the window read and the history read (`--history`, default `12
 `-o visual` (the default on a terminal; `--width`, `--color`, `--theme light` and `NO_COLOR` apply) draws the same explanation, in times of your time zone:
 
 ```
-Where the time went  Fri 13 Nov → Sat 28 Nov 09:00 · 1 cell = 12h
+Where the time went  Fri 13 Nov → Sat 28 Nov 09:00 · 1 cell = 12h · UTC
                     14 Nov        21 Nov
 To Do              ·                                            2h 50m
 In Progress        ▓▓▓▓▓▓▓▓         ◀▓▓                         5d 18h  38%
@@ -421,8 +421,11 @@ Review                     █████████   ███████�
 Flagged                      ━━━━━━━━━━━━━━━━                    8d 4h  54%
 Blocked by APP-290                   ━━━━━━━━━━━━                   6d  40%
 Unassigned         ━                                               13h   3%
-                   ◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex Kim
-Heat = share of the elapsed time: ░ <10% ▒ <25% ▓ <50% █ 50%+ · not in progress
+                   ◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex
+                     Kim
+Heat = share of the elapsed time: ░ <10% ▒ <25% ▓ <50% █ 50%+
+· not in progress (To Do, Done)
+◀ moved back · ━ while the condition held
 
 Path
   To Do 2h 50m → In Progress 4d 2h → Review 4d 2h ◀ In Progress 1d 16h
@@ -434,10 +437,10 @@ In Progress        ▓▓▓▓▓▓▓▓▓▓▓▓▓[▓▓▓▓▓▓▓
 Review             ██████[█]████████████████████████████████     9d 2h 6.2× slow
 ```
 
-- **Timeline.** One row per column (board order), one time axis from the start of the cycle to `--until`, in cells of a round span (`1 cell = 12h`) chosen to fit the width. Each visit is a bar where it happened, so a step up is a move back (`◀`, listed below the rows with who moved it). A visit shorter than a cell still gets one cell. Time in no known column (a changelog gap, or a status on no board column) is a row `Not recorded` of `?`.
+- **Timeline.** One row per column (board order), one time axis from the start of the cycle to `--until`, in cells of a round span (`1 cell = 12h`) chosen to fit the width; the heading names the time zone. A reopened card's axis starts at the reopening, and a done card's axis ends shortly after it was done; the lines below the heading say so. Each visit is a bar where it happened, so a step up is a move back (`◀`, at most one per cell and never over a bar; the first three are listed below the rows with who moved it, then how many more). A visit shorter than a cell still gets one cell. Time in no known column (a changelog gap, or a status on no board column) is a row `Not recorded` of `?`.
 - **Heat.** A column's colour (or, without 256 colours, its glyph `░ ▒ ▓ █`) is its share of the elapsed time: below 10%, 25%, 50%, and 50% or more. Columns that are not in progress (To Do, Done) are grey (`·`). `slow` and `fast` are the verdicts of the text.
 - **Conditions** are bands `━` on the same axis, with their total and share; they overlap.
-- **Path** lists the visits in time order with their lengths.
+- **Path** lists the visits in time order with their lengths; a path of more than 12 visits shows the first and last six.
 - **Against the usual.** Each judged column's total on a duration scale, with the usual range (25th to 75th percentile of done cards) in brackets and the total as a multiple of the median (`6.2×`).
 - Below: the main condition ("8d 4h of the 14d 21h elapsed were while flagged (54%)"), never a cause; the last activity; what Jira cannot tell. A card with no column moves, or no stay in a column, says so.
 
@@ -473,7 +476,7 @@ Limits: Flagged, blocked links and the assignee are known only from their change
 | `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
 | `GET /explain?key=KEY&…` | Where one card's time went: the timeline as a heat map, the conditions as bands, the path, each column against the usual. HTML and CSS with inline SVG, no script. A form asks for another key |
-| `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`). Warnings are only in the JSON |
+| `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`), followed by one `warning …` line per warning |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |

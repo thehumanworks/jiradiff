@@ -346,8 +346,9 @@ async function runExplain(
   for (const w of warnings) log(`Warning: ${w}`);
   if (format === "visual") {
     const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    const asNow = !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now";
     return out(
-      `${explainView(explanation, painter, { width: width ?? (process.stdout.columns || 100), tz }).join("\n")}\n`,
+      `${explainView(explanation, painter, { width: width ?? (process.stdout.columns || 100), tz, asNow }).join("\n")}\n`,
     );
   }
   out(explainText(explanation));
@@ -419,17 +420,17 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
     maxRows: Math.max(1, maxRows),
     mode: settings.display === "board" ? "board" : "diff",
     extras,
-    explain: (key) =>
-      loadExplanation(
+    explain: async (key) => ({
+      ...(await loadExplanation(
         key,
         { ...args, until: args.until ?? new Date(report.window.until).toISOString() },
         config,
         () => {},
         undefined,
-        {
-          historyCache,
-        },
-      ),
+        { historyCache },
+      )),
+      asNow: !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now",
+    }),
   });
   for (const w of report.warnings) log(`Warning: ${w}`);
 }

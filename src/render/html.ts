@@ -712,6 +712,7 @@ header.top .facts{margin:10px 0 0;color:var(--muted)}
 .xp-note{margin:0 0 12px;max-width:80ch;font-size:13px}
 .xp-axis{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;font:11px/1.4 var(--mono);color:var(--muted);margin:0 0 6px}
 .xp-axis span:last-child{text-align:right}
+.xp-tz{margin:-2px 0 8px;font:11px/1.4 var(--mono);color:var(--faint)}
 .xp-rows{display:grid;gap:10px}
 .xr{display:grid;gap:4px;min-width:0}
 .xl{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-width:0}

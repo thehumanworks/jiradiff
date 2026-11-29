@@ -3,7 +3,18 @@ import { main } from "../src/cli.ts";
 import { explainCard, explainJson, explainText, MAIN_SHARE } from "../src/explain.ts";
 import { Painter, strWidth } from "../src/render/ansi.ts";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
-import { type CardTimeline, cardTimeline, emptyNote, explainView } from "../src/render/timeline.ts";
+import {
+  type CardTimeline,
+  cardTimeline,
+  cellSize,
+  cellsOf,
+  DONE_TAIL,
+  emptyNote,
+  explainView,
+  heatOf,
+  heatOfColumn,
+  mainSentence,
+} from "../src/render/timeline.ts";
 import { baseline } from "../src/flow.ts";
 import type { IssueRecord } from "../src/types.ts";
 import {
@@ -338,12 +349,137 @@ describe("the picture: timeline, terminal and HTML", () => {
       const text = lines.join("\n");
       expect(text).not.toContain("\x1b");
       expect(text).toContain("8d 4h of the 14d 21h elapsed were while flagged (54%).");
-      expect(text).toMatch(/^Review +[ █◀]+ +9d 2h +61% slow$/m);
+      expect(text).toMatch(/^Review +[ █]+ +9d 2h +61% slow$/m);
+      expect(text).toMatch(/^In Progress +▓+ +◀▓+ +5d 18h +38%$/m);
       if (width >= 100) expect(text).toContain("◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex Kim");
     }
+    // Jira text in a column name cannot reach the terminal as an escape sequence.
+    const evil = { ...e, columns: e.columns.map((c) => ({ ...c, column: `${c.column}\x1b[2J\x1b]0;x\x07` })) };
+    const shown = explainView(evil, plain, { width: 100, tz: "UTC" }).join("\n");
+    expect(shown).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    expect(shown).toContain("Review");
     // With colour: blocks in the heat colours, in either theme.
     const light = explainView(e, new Painter("truecolor", "light"), { width: 100, tz: "UTC" }).join("\n");
     expect(light).toContain("\x1b[38;2;156;47;0m█");
+  });
+
+  test("heat steps at their bounds; columns that are not in progress are grey whatever their share", () => {
+    expect([0, 0.0999, 0.1, 0.2499, 0.25, 0.4999, 0.5, 1].map(heatOf)).toEqual([0, 1, 2, 2, 3, 3, 4, 4]);
+    expect(heatOf(null)).toBe(0);
+    expect(heatOfColumn({ verdict: null, share: 1 })).toBe(0);
+    expect(heatOfColumn({ verdict: "usual", share: 0.5 })).toBe(4);
+    // The smallest round cell that fits: 15 days in 30 cells is 12 hours; 10 hours in 20 cells is 30 minutes.
+    expect(cellSize(15 * D, 30)).toBe(12 * H);
+    expect(cellSize(15 * D, 29)).toBe(16 * H);
+    expect(cellSize(10 * H, 20)).toBe(H / 2);
+    expect(cellsOf(0, 0, 0, H, 5)).toEqual([0, 1]); // at least one cell
+    expect(cellsOf(9 * H, 12 * H, 0, H, 5)).toEqual([4, 5]); // within the axis
+  });
+
+  test("exact cells: one bar and one condition band; the zone is named", () => {
+    // To Do for 1h, then In Progress for 10h, flagged from 5h to 9h after the start: 22 cells of 30 minutes.
+    const start = UNTIL - 10 * H;
+    const e = explain(
+      issue({
+        key: "APP-40",
+        created: start - H,
+        status: statuses.get("2")!,
+        histories: [
+          hist(start, [statusItem("1", "2")], sam),
+          hist(start + 4 * H, [flag(true)], jo),
+          hist(start + 8 * H, [flag(false)], jo),
+        ],
+      }),
+    );
+    const lines = explainView(e, plain, { width: 60, tz: "Europe/Berlin" });
+    expect(lines).toContain("Where the time went");
+    expect(lines.join("\n")).toContain("· 1 cell = 30m · Europe/Berlin");
+    const strip = (label: string): string => lines.find((l) => l.startsWith(label))!.slice(12, 12 + 22);
+    expect(strip("To Do")).toBe(`··${" ".repeat(20)}`);
+    expect(strip("In Progress")).toBe(`  ${"█".repeat(20)}`);
+    expect(strip("Flagged")).toBe(`${" ".repeat(10)}${"━".repeat(8)}${" ".repeat(4)}`);
+  });
+
+  test("a reopened card: the axis starts at the reopening, and says so; no known time is 'not recorded'", () => {
+    const c0 = UNTIL - 30 * D;
+    const reopened = UNTIL - 5 * D;
+    const e = explain(
+      issue({
+        key: "APP-3",
+        created: c0,
+        status: statuses.get("2")!,
+        histories: [
+          hist(c0 + D, [statusItem("1", "2")]),
+          hist(c0 + 4 * D, [statusItem("2", "4")]),
+          hist(reopened, [statusItem("4", "2")], alex),
+        ],
+      }),
+    );
+    const tl = cardTimeline(e)!;
+    expect([tl.from, tl.to, tl.reopenedAt, tl.gaps]).toEqual([reopened, UNTIL, reopened, []]);
+    const text = explainView(e, plain, { width: 100, tz: "UTC" }).join("\n");
+    expect(text).toContain("Reopened Mon 23 Nov 09:00: the axis starts there.");
+    expect(text).not.toContain("Not recorded");
+    expect(text).toContain("No column moves recorded since the reopening");
+  });
+
+  test("a done card: the axis ends shortly after the done; Done is grey", () => {
+    const d0 = UNTIL - 40 * D;
+    const e = explain(
+      issue({
+        key: "APP-9",
+        created: d0,
+        status: statuses.get("4")!,
+        histories: [hist(d0 + D, [statusItem("1", "2")]), hist(d0 + 5 * D, [statusItem("2", "4")])],
+      }),
+    );
+    const tl = cardTimeline(e)!;
+    expect(tl.doneAt).toBe(d0 + 5 * D);
+    expect(tl.to).toBe(d0 + 5 * D + 5 * D * DONE_TAIL);
+    expect(tl.visits.at(-1)).toMatchObject({ column: "Done", heat: 0, open: true, seconds: 35 * 24 * 3600 });
+    expect(lengths(tl)).toBe(tl.to - tl.from);
+    // Found by the property test: done from the creation, then a move after the tail; nothing past the axis.
+    const late = explainCard(
+      issue({
+        key: "APP-8",
+        created: UNTIL - 10 * D,
+        status: statuses.get("6")!,
+        histories: [hist(UNTIL - 10 * D + H + 1, [statusItem("4", "6")])],
+      }),
+      base(),
+      undefined,
+      UNTIL,
+      statuses,
+    );
+    const lt = cardTimeline(late)!;
+    expect([lt.to - lt.from, lt.gaps, lt.visits.map((v) => v.column)]).toEqual([H, [], ["Done"]]);
+  });
+
+  test("thirty short visits: at most one ◀ per cell, three moved-back lines, a shortened path", () => {
+    const s0 = UNTIL - 2 * D;
+    const hs = [hist(s0, [statusItem("1", "2")], sam)];
+    for (let i = 1; i <= 30; i++)
+      hs.push(hist(s0 + i * 600_000, [i % 2 ? statusItem("2", "3") : statusItem("3", "2")], alex));
+    const e = explain(issue({ key: "APP-30", created: s0 - H, status: statuses.get("2")!, histories: hs }));
+    for (const width of [60, 100]) {
+      const lines = explainView(e, plain, { width, tz: "UTC" });
+      for (const l of lines) expect(strWidth(l)).toBeLessThanOrEqual(width);
+      const text = lines.join("\n");
+      expect(text.match(/◀ moved back \w{3} /g)).toHaveLength(3);
+      expect(text).toContain("and 12 more moves back");
+      expect(text).toContain("… 20 more …");
+      expect((lines.find((l) => l.startsWith("In Progress"))!.match(/◀/g) ?? []).length).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("the main line: a gap with elapsed time is said, not 'no elapsed time'", () => {
+    const e = sampleExplanation();
+    expect(mainSentence({ ...e, main: null })).toBe(
+      "No column time recorded in the 14d 21h elapsed: the changelog has a gap.",
+    );
+    expect(mainSentence({ ...e, main: null, cycle: { ...e.cycle, elapsedSeconds: 0 } })).toBe(
+      "No elapsed time yet in this cycle.",
+    );
   });
 
   test("a card that never moved, and one with no stay, say so", () => {
@@ -375,6 +511,20 @@ describe("the picture: timeline, terminal and HTML", () => {
     expect(page).not.toContain('"><b>');
     expect(page).toContain("&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;");
     expect(page).not.toMatch(/<script|style="/);
+    // The column name in the path list and the bars' titles; a javascript: link to Jira is no link.
+    const cols = renderExplainPage(
+      { ...e, url: "javascript:alert(1)", columns: e.columns.map((c) => ({ ...c, column: `<b>${c.column}</b>` })) },
+      { tz: "UTC" },
+    );
+    expect(cols).toContain('<span class="pn">&lt;b&gt;Review&lt;/b&gt;</span>');
+    expect(cols).not.toContain("<b>");
+    expect(cols).not.toContain("javascript:");
+    expect(cols).not.toContain("Open in Jira");
+    // A past until: the page names the time, not "now".
+    const past = renderExplainPage(sampleExplanation(), { tz: "UTC", asNow: false });
+    expect(past).not.toMatch(/→ now|to now|Now in/);
+    expect(past).toContain("At Sat 28 Nov 09:00 in Review for 5d");
+    expect(past).toContain("Times in UTC");
   });
 });
 
@@ -569,6 +719,8 @@ describe("jiradiff explain", () => {
       );
       expect((await run(["explain", "APP-311", ...until, "-o", "md"])).code).toBe(2);
       expect((await run(["explain", "not a key", ...until])).err).toContain("explain needs an issue key");
+      expect((await run(["explain", "APP-311x", ...until])).err).toContain("explain needs an issue key");
+      expect((await run(["explain", "1APP-311", ...until])).err).toContain("explain needs an issue key");
     } finally {
       globalThis.fetch = fetch0;
     }

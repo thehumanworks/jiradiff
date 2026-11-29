@@ -13,7 +13,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Heat step of a column: 0 for one that is not in progress (or has no share), then by share of the elapsed time. */
+/** Heat step: 0 for no share, then by share of the elapsed time. Columns that are not in progress always get 0 (see heatOfColumn). */
 export type Heat = 0 | 1 | 2 | 3 | 4;
 
 /** Steps of the heat scale: below 10%, below 25%, below 50%, then 50% and more of the elapsed time. */
@@ -24,6 +24,14 @@ export function heatOf(share: number | null): Heat {
   return share < HEAT_STEPS[0] ? 1 : share < HEAT_STEPS[1] ? 2 : share < HEAT_STEPS[2] ? 3 : 4;
 }
 
+/** A column's heat: grey (0) when it is not in progress (To Do, Done), whatever its share; else by its share. */
+export function heatOfColumn(c: { verdict: unknown; share: number | null }): Heat {
+  return c.verdict === null ? 0 : heatOf(c.share);
+}
+
+/** A done card's axis ends this share of its drawn time after the done (at least an hour), not at `asof`. */
+export const DONE_TAIL = 0.05;
+
 /** One visit to a column, in time order. */
 export interface Visit {
   column: string;
@@ -31,11 +39,13 @@ export interface Visit {
   end: number;
   /** The card is still in the column at `asof`. */
   open: boolean;
+  /** Whole seconds of the visit, to its end or to `asof`; the bar may be cut at the axis' end. */
+  seconds: number;
   /** The visit began with a move back, from `backFrom` (null when the changelog does not tell), by `backBy`. */
   back: boolean;
   backFrom: string | null;
   backBy: string | null;
-  /** The column's heat (its total share), so all its visits look alike. */
+  /** The column's heat (heatOfColumn), so all its visits look alike. */
   heat: Heat;
 }
 
@@ -46,9 +56,16 @@ export interface Gap {
 }
 
 export interface CardTimeline {
-  /** The axis: the start of the cycle (or the first visit, if earlier) to `asof`. */
+  /**
+   * The axis: from the reopening of a reopened card, else from the start of the cycle (or the
+   * first visit, if earlier); to `asof`, or for a done card a short tail after the done.
+   */
   from: number;
   to: number;
+  /** The axis starts at this reopening. */
+  reopenedAt: number | null;
+  /** The axis ends shortly after this done, before `asof`. */
+  doneAt: number | null;
   /** Oldest first; they never overlap. */
   visits: Visit[];
   gaps: Gap[];
@@ -60,19 +77,25 @@ export interface CardTimeline {
  * has no time to draw (no cycle start and no visit).
  */
 export function cardTimeline(e: CardExplanation): CardTimeline | null {
-  const to = e.asof;
   const raw = e.columns.flatMap((c) =>
-    c.spans.map(([start, end]) => ({ column: c.column, start, end, heat: heatOf(c.share), open: c.open })),
+    c.spans.map(([start, end]) => ({ column: c.column, start, end, heat: heatOfColumn(c), open: c.open })),
   );
   const firstSpan = Math.min(...raw.map((v) => v.start));
-  const from = Math.min(e.cycle.from ?? Number.POSITIVE_INFINITY, firstSpan);
-  if (!Number.isFinite(from) || from > to) return null;
+  // A reopened card's cycle begins with the done before the reopening; that stay is not drawn.
+  const reopenedAt = e.cycle.reopenedAt;
+  const from = reopenedAt ?? Math.min(e.cycle.from ?? Number.POSITIVE_INFINITY, firstSpan);
+  if (!Number.isFinite(from) || from > e.asof) return null;
+  const done = e.cycle.doneAt !== null && e.cycle.doneAt >= from ? e.cycle.doneAt : null;
+  const tailEnd = done === null ? e.asof : done + Math.max(HOUR, (done - from) * DONE_TAIL);
+  const to = Math.min(e.asof, tailEnd);
   raw.sort((a, b) => a.start - b.start || a.end - b.end);
   const visits: Visit[] = [];
   const gaps: Gap[] = [];
   let cursor = from;
   for (const r of raw) {
     // Clip to the axis and to what came before, so that nothing is counted twice.
+    // Nothing of a visit that begins after the axis' end (after a done card's tail) is drawn.
+    if (r.start > to) continue;
     const start = Math.max(r.start, cursor);
     const end = Math.min(r.end, to);
     if (start > cursor) gaps.push({ start: cursor, end: start });
@@ -82,7 +105,8 @@ export function cardTimeline(e: CardExplanation): CardTimeline | null {
       column: r.column,
       start,
       end,
-      open: r.open && r.end >= to,
+      open: r.open && r.end >= e.asof,
+      seconds: Math.floor((Math.min(r.end, e.asof) - start) / 1000),
       back: Boolean(mb),
       backFrom: mb?.from ?? null,
       backBy: mb?.by ?? null,
@@ -91,7 +115,7 @@ export function cardTimeline(e: CardExplanation): CardTimeline | null {
     cursor = end;
   }
   if (cursor < to) gaps.push({ start: cursor, end: to });
-  return { from, to, visits, gaps };
+  return { from, to, reopenedAt, doneAt: to < e.asof ? done : null, visits, gaps };
 }
 
 /** A condition's name for people: "Flagged", "Blocked by APP-290". */
@@ -138,23 +162,30 @@ export const pctOf = (share: number | null): string =>
 export function mainSentence(e: CardExplanation): string {
   const m = e.main;
   const total = formatElapsed(e.cycle.elapsedSeconds);
-  if (!m) return "No elapsed time yet in this cycle.";
+  if (!m)
+    return e.cycle.elapsedSeconds > 0
+      ? `No column time recorded in the ${total} elapsed: the changelog has a gap.`
+      : "No elapsed time yet in this cycle.";
   if (m.kind === "condition")
     return `${formatElapsed(m.seconds)} of the ${total} elapsed were while ${conditionPhrase({ kind: m.condition, blocker: m.blocker, any: m.any })} (${pctOf(m.share)}).`;
   return `No single condition covers 40% of the ${total} elapsed; most time was in ${sanitize(m.column, true)}: ${formatElapsed(m.seconds)} (${pctOf(m.share)}).`;
 }
 
-/** Where the card is now, when it started, the elapsed time and the due date, as parts for " · ". */
-export function nowParts(e: CardExplanation, tz: string): string[] {
+/**
+ * Where the card is (now, or at `asof` when that is in the past: `asNow` false), when it started,
+ * the elapsed time and the due date, as parts for " · ".
+ */
+export function nowParts(e: CardExplanation, tz: string, asNow = true): string[] {
   const n = e.now;
   const parts: string[] = [];
   const where = n.column && n.column !== n.status ? `${n.status ?? "?"} (column ${n.column})` : (n.status ?? "?");
   const since = n.columnSince ?? n.statusSince;
   const secs = n.columnSince !== null ? n.columnSeconds : n.statusSeconds;
+  const at = asNow ? "now in" : `at ${formatDateTime(e.asof, tz, false)} in`;
   parts.push(
     since === null || secs === null
-      ? `now in ${sanitize(where, true)}`
-      : `now in ${sanitize(where, true)} for ${formatElapsed(secs)}, since ${formatDateTime(since, tz, false)}`,
+      ? `${at} ${sanitize(where, true)}`
+      : `${at} ${sanitize(where, true)} for ${formatElapsed(secs)}, since ${formatDateTime(since, tz, false)}`,
   );
   const c = e.cycle;
   if (c.reopenedAt !== null) parts.push(`reopened ${formatDateTime(c.reopenedAt, tz, false)}`);
@@ -185,7 +216,9 @@ export function emptyNote(e: CardExplanation, t: CardTimeline | null): string | 
   if (!t?.visits.length)
     return `No column stays recorded for ${sanitize(e.key, true)} in this cycle: no status change in its changelog, or its status is on no board column.`;
   if (t.visits.length === 1 && !t.gaps.length)
-    return `No column moves recorded in this cycle: ${sanitize(e.key, true)} has been in ${sanitize(t.visits[0]!.column, true)} all along.`;
+    return t.reopenedAt === null
+      ? `No column moves recorded in this cycle: ${sanitize(e.key, true)} has been in ${sanitize(t.visits[0]!.column, true)} all along.`
+      : `No column moves recorded since the reopening: ${sanitize(e.key, true)} has been in ${sanitize(t.visits[0]!.column, true)} since then.`;
   return null;
 }
 
@@ -267,9 +300,16 @@ export function axisTicks(from: number, to: number, cell: number, minCells: numb
 export interface ExplainViewOptions {
   /** Line width; drawn for 60 to 160 columns (narrower clips, wider stays at 160). */
   width: number;
-  /** Time zone for the dates people read. */
+  /** Time zone for the dates people read; named on the picture. */
   tz: string;
+  /** `asof` is now (default). False for a past --until: the picture names the time instead of "now". */
+  asNow?: boolean;
 }
+
+/** At most this many "moved back" lines under the timeline; the rest are counted. */
+export const MAX_BACK_LINES = 3;
+/** At most this many steps on the path line; the middle ones are counted. */
+export const MAX_PATH_STEPS = 12;
 
 const HEAT_ROLE: Role[] = ["heat0", "heat1", "heat2", "heat3", "heat4"];
 /** Without colour (or with only 8 colours), the glyph carries the heat. */
@@ -350,8 +390,9 @@ function wrapWords(s: string, w: number, indent?: string): string[] {
  * column's heat colour; otherwise the glyphs ░ ▒ ▓ █ carry the heat.
  */
 export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOptions): string[] {
-  const W = Math.max(40, Math.min(160, Math.floor(o.width)));
+  const W = Math.max(20, Math.min(160, Math.floor(o.width)));
   const tz = o.tz;
+  const asNow = o.asNow ?? true;
   const L: string[] = [];
   const rich = p.backgrounds;
   const glyph = (h: Heat): string => (rich ? "█" : HEAT_GLYPH[h]!);
@@ -369,7 +410,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
     ]),
   );
   for (const l of wrapParts(facts, " · ", W)) L.push(p.paint(l, "muted"));
-  const now = nowParts(e, tz);
+  const now = nowParts(e, tz, asNow);
   now[0] = now[0]!.charAt(0).toUpperCase() + now[0]!.slice(1);
   for (const l of wrapParts(now, " · ", W, "  ")) L.push(l);
   L.push("");
@@ -392,10 +433,15 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
       ...heading(
         p,
         "Where the time went",
-        `${formatDay(t.from, tz)} → ${formatDateTime(t.to, tz, false)} · 1 cell = ${spanName(cell)}`,
+        `${formatDay(t.from, tz)} → ${formatDateTime(t.to, tz, false)} · 1 cell = ${spanName(cell)} · ${sanitize(tz, true)}`,
         W,
       ),
     );
+    const bounds = [
+      t.reopenedAt === null ? "" : `Reopened ${formatDateTime(t.reopenedAt, tz, false)}: the axis starts there.`,
+      t.doneAt === null ? "" : `Done ${formatDateTime(t.doneAt, tz, false)}: the axis ends shortly after.`,
+    ].filter(Boolean);
+    for (const b of bounds) for (const l of wrapWords(b, W)) L.push(p.paint(l, "muted"));
     // Tick labels above the strip.
     const ticks = axisTicks(t.from, t.to, cell, 7, tz);
     const tickLine = Array.from({ length: n }, () => " ");
@@ -413,8 +459,10 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
       const cells: Array<Piece | null> = Array.from({ length: n }, () => null);
       for (const v of t.visits.filter((x) => x.column === c.column)) {
         const [a, b] = cellsOf(v.start, v.end, t.from, cell, n);
+        // ◀ marks a move back once per cell, and only in a cell no earlier visit drew.
+        const mark = v.back && cells[a] === null;
         for (let i = a; i < b; i++) cells[i] = [glyph(v.heat), HEAT_ROLE[v.heat]!];
-        if (v.back) cells[a] = [BACK, HEAT_ROLE[Math.max(1, v.heat)]!];
+        if (mark) cells[a] = [BACK, HEAT_ROLE[Math.max(1, v.heat)]!];
       }
       const tag: Piece | null =
         c.verdict === "slow" ? ["slow", "attn"] : c.verdict === "fast" ? ["fast", "after"] : null;
@@ -446,6 +494,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
     for (const k of conds) {
       const cells: Array<Piece | null> = Array.from({ length: n }, () => null);
       for (const per of k.periods) {
+        if (per.span[1] <= t.from || per.span[0] >= t.to) continue; // off the axis
         const [a, b] = cellsOf(per.span[0], per.span[1], t.from, cell, n);
         for (let i = a; i < b; i++) cells[i] = ["━", "cond"];
       }
@@ -459,7 +508,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
       );
     }
     const backs = t.visits.filter((v) => v.back);
-    for (const v of backs) {
+    for (const v of backs.slice(0, MAX_BACK_LINES)) {
       const who = v.backBy ? ` by ${sanitize(v.backBy, true)}` : "";
       for (const l of wrapWords(
         `${" ".repeat(LW + 1)}${BACK} moved back ${formatDateTime(v.start, tz, false)}: ${sanitize(v.backFrom ?? "?", true)} → ${sanitize(v.column, true)}${who}`,
@@ -468,6 +517,8 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
       ))
         L.push(p.paint(l, "muted"));
     }
+    if (backs.length > MAX_BACK_LINES)
+      L.push(p.paint(`${" ".repeat(LW + 1)}and ${backs.length - MAX_BACK_LINES} more moves back`, "muted"));
     // Legend: the heat steps, then the grey of columns that are not in progress.
     const heatSteps: Piece[] = rich
       ? [
@@ -487,7 +538,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
         ];
     const grey: Piece[] = [
       [rich ? "█" : "·", "heat0"],
-      [" not in progress", "muted"],
+      [" not in progress (To Do, Done)", "muted"],
     ];
     const width = (ps: Piece[]): number => ps.reduce((sum, [x]) => sum + strWidth(x), 0);
     if (width(heatSteps) + width(grey) <= W) L.push(line(p, [...heatSteps, ...grey]));
@@ -509,9 +560,18 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
       const lead = i === 0 ? "" : "v" in s && s.v.back ? `${BACK} ` : "→ ";
       if ("g" in s) return `${lead}? ${duration(Math.floor((s.g.end - s.g.start) / 1000))} not recorded`;
       const v = s.v;
-      return `${lead}${sanitize(v.column, true)} ${duration(Math.floor((v.end - v.start) / 1000))}${v.open ? " (now)" : ""}`;
+      return `${lead}${sanitize(v.column, true)} ${duration(v.seconds)}${v.open ? (asNow ? " (now)" : " (at the end)") : ""}`;
     });
-    for (const l of wrapParts(parts, " ", W - 2)) L.push(`  ${l}`);
+    // A long path keeps its first and last steps.
+    const shown =
+      parts.length > MAX_PATH_STEPS
+        ? [
+            ...parts.slice(0, MAX_PATH_STEPS / 2),
+            `… ${parts.length - MAX_PATH_STEPS} more …`,
+            ...parts.slice(parts.length - MAX_PATH_STEPS / 2),
+          ]
+        : parts;
+    for (const l of wrapParts(shown, " ", W - 2)) L.push(`  ${l}`);
 
     // Totals against the usual range.
     const judged = e.columns.filter((c) => c.verdict !== null);

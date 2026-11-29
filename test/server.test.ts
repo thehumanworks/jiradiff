@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   argsFromQuery,
   controlsHtml,
+  explainForm,
   queryFromArgs,
   scopeKey,
   serve,
@@ -35,6 +36,7 @@ const backend: Backend = {
     explainCalls.push([key, args]);
     if (key === "APP-999") throw new NotFoundError("APP-999 does not exist, or the API user cannot see it.");
     if (key === "OPS-1") throw new UsageError("OPS-1 is not in Team board (board 42).");
+    if (key === "FLAKY-1" && explainCalls.filter(([k]) => k === key).length === 1) throw new Error("Jira hiccup");
     return { explanation: sampleExplanation(), tz: "UTC", warnings: ["capped <b>"] };
   },
   async pickers() {
@@ -214,7 +216,8 @@ describe("explain", () => {
     expect(await j.json()).toMatchObject({ schemaVersion: 1, key: "APP-311", warnings: ["capped <b>"] });
     const text = await get("/api/explain?key=APP-311&board=42&format=text", bearer);
     expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
-    expect(await text.text()).toBe(explainText(sampleExplanation()));
+    // The text for agents byte for byte, then the warnings as lines.
+    expect(await text.text()).toBe(`${explainText(sampleExplanation())}warning capped <b>\n`);
     const missing = await get("/api/explain?key=APP-999&board=42", bearer);
     expect([missing.status, await missing.json()]).toEqual([
       404,
@@ -228,6 +231,24 @@ describe("explain", () => {
     expect(page.status).toBe(404);
     expect(await page.text()).toContain("APP-999 does not exist");
     expect((await get("/explain", cookie)).status).toBe(400);
+  });
+
+  test("the cache: another zone is another question; a failure is not kept", async () => {
+    const count = (): number => explainCalls.filter(([k]) => k === "APP-77").length;
+    await get("/api/explain?key=APP-77&board=42&tz=UTC", bearer);
+    await get("/api/explain?key=app-77&board=42&tz=UTC", bearer);
+    expect(count()).toBe(1);
+    await get("/api/explain?key=APP-77&board=42&tz=Europe/Berlin", bearer);
+    expect(count()).toBe(2);
+    expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(500);
+    expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(200);
+  });
+
+  test("the key form keeps the scope and escapes the key", () => {
+    const form = explainForm(`"><script>x</script>`, new URLSearchParams("board=42&key=old&tz=UTC"));
+    expect(form).toContain('value="&quot;&gt;&lt;script&gt;x&lt;/script&gt;"');
+    expect(form).not.toContain("<script>");
+    expect(form).toContain('<input type="hidden" name="board" value="42"><input type="hidden" name="tz" value="UTC">');
   });
 });
 

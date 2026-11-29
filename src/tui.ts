@@ -148,7 +148,7 @@ export interface ViewerOptions extends ViewOptions {
   /** Called to open an issue; may report failure later through `viewer.message`. */
   open?: (url: string) => void;
   /** Reads one card's explanation (the `e` key). Without it, `e` says it is not available. */
-  explain?: (key: string) => Promise<{ explanation: CardExplanation; tz: string }>;
+  explain?: (key: string) => Promise<{ explanation: CardExplanation; tz: string; asNow?: boolean }>;
   /** Called when something loaded in the background is ready to draw. */
   redraw?: () => void;
 }
@@ -159,6 +159,7 @@ interface ExplainScreen {
   state: "loading" | "ready" | "error";
   explanation?: CardExplanation;
   tz?: string;
+  asNow?: boolean;
   error?: string;
   top: number;
   /** The view to return to. */
@@ -185,7 +186,10 @@ export class Viewer {
   /** The explain screen, while it is open. */
   explaining: ExplainScreen | null = null;
   /** Explanations read so far, by key, so that going back and forth does not ask Jira again. */
-  private readonly explained = new Map<string, Promise<{ explanation: CardExplanation; tz: string }>>();
+  private readonly explained = new Map<
+    string,
+    Promise<{ explanation: CardExplanation; tz: string; asNow?: boolean }>
+  >();
   readonly report: Report;
   readonly p: Painter;
   readonly o: ViewerOptions;
@@ -388,6 +392,7 @@ export class Viewer {
         screen.state = "ready";
         screen.explanation = x.explanation;
         screen.tz = x.tz;
+        screen.asNow = x.asNow;
         if (this.explaining === screen) this.o.redraw?.();
       },
       (err: unknown) => {
@@ -406,18 +411,20 @@ export class Viewer {
         "",
         compose(
           this.p,
-          [[`  Reading ${x.key} from Jira: its changelog and the scope's history…`, "muted"]],
+          [[`  Reading ${sanitize(x.key, true)} from Jira: its changelog and the scope's history…`, "muted"]],
           this.width,
         ),
       ];
     if (x.state === "error")
       return [
         "",
-        compose(this.p, [[`  Could not explain ${x.key}: ${x.error}`, "warn"]], this.width),
+        compose(this.p, [[`  Could not explain ${sanitize(x.key, true)}: ${x.error}`, "warn"]], this.width),
         "",
         compose(this.p, [["  Press e or Esc to go back, or e again later to retry.", "muted"]], this.width),
       ];
-    return explainView(x.explanation!, this.p, { width: this.width - 2, tz: x.tz! }).map((l) => ` ${l}`);
+    return explainView(x.explanation!, this.p, { width: this.width - 2, tz: x.tz!, asNow: x.asNow }).map(
+      (l) => ` ${l}`,
+    );
   }
 
   private handleExplain(key: Key): void {
@@ -472,7 +479,7 @@ export class Viewer {
         const url = this.report.issues.find((d) => d.key === x.key)?.url ?? x.explanation?.url;
         if (url && this.o.open) {
           this.o.open(url);
-          this.message = `Opening ${x.key} in the browser`;
+          this.message = `Opening ${sanitize(x.key, true)} in the browser`;
         } else if (url) this.message = url;
         return;
       }
@@ -847,7 +854,7 @@ export class Viewer {
         "bar",
       );
       const pct = lines.length <= h ? 100 : Math.min(100, Math.round(((x.top + h) / lines.length) * 100));
-      const pos = ` ${x.key}  ${pct}% `;
+      const pos = ` ${sanitize(x.key, true)}  ${pct}% `;
       const left: Part = this.message
         ? [` ${this.message}`, "warn"]
         : [" e/Esc back  ↓↑ j/k scroll  Space/b page  o open  Ctrl-c quit", "muted"];
@@ -898,7 +905,8 @@ export function fitPainted(line: string, width: number): string {
     out += t;
     used += w;
   }
-  return `${out}\x1b[0m${" ".repeat(Math.max(0, width - used))}`;
+  // A reset only after colour, so a plain line stays plain.
+  return `${out}${out.includes("\x1b[") ? "\x1b[0m" : ""}${" ".repeat(Math.max(0, width - used))}`;
 }
 
 /** True on Windows Subsystem for Linux: its kernel names Microsoft, and WSL sets WSL_DISTRO_NAME. */

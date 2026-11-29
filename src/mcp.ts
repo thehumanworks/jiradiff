@@ -8,7 +8,7 @@ import { HistoryCache } from "./collect.ts";
 import { fieldCatalogListing, viewsListing, type Listing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
-import { Painter } from "./render/ansi.ts";
+import { Painter, sanitize } from "./render/ansi.ts";
 import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
@@ -479,7 +479,7 @@ export class McpServer {
         );
         if (format === "json") return explainJson(explanation, tz, warnings);
         const body = explainText(explanation);
-        return warnings.length ? [body, warnings.map((w) => `warning ${w}`).join("\n")] : body;
+        return warnings.length ? [body, warnings.map((w) => `warning ${sanitize(w, true)}`).join("\n")] : body;
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);
