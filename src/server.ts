@@ -4,7 +4,8 @@
 // server.
 //
 //   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
-//   GET  /api/diff            the same report as JSON (the --format json shape)
+//   GET  /api/diff            the same report as JSON (the --format json shape); format=markdown|html,
+//                             download=1 for a file (the page's Download links)
 //   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
@@ -30,6 +31,7 @@ import { renderExplainPage } from "./render/explainhtml.ts";
 import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
+import { renderMarkdown } from "./render/markdown.ts";
 import type { Report } from "./report.ts";
 import {
   NotFoundError,
@@ -44,7 +46,7 @@ import {
   type ClientFactory,
   type DiffArgs,
 } from "./service.ts";
-import { formatDateTime } from "./time.ts";
+import { formatDateTime, formatIsoDay } from "./time.ts";
 
 export interface Pickers {
   boards: Array<{ id: number; name: string; projectKey?: string }>;
@@ -385,6 +387,71 @@ export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], op
   return parts.join("");
 }
 
+/** What `/api/diff?format=` gives: the type, the file extension and the renderer. */
+const REPORT_FORMATS: Record<string, { type: string; ext: string }> = {
+  json: { type: "application/json; charset=utf-8", ext: "json" },
+  markdown: { type: "text/markdown; charset=utf-8", ext: "md" },
+  html: { type: "text/html; charset=utf-8", ext: "html" },
+};
+
+/** `textLines` from the query: a positive whole number, or undefined (each format's default). */
+function textLinesOf(q: URLSearchParams): number | undefined {
+  const n = Number(q.get("textLines") ?? Number.NaN);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+}
+
+/** A report in one of REPORT_FORMATS, as `jiradiff --format …` writes it (the HTML without the server's links). */
+function renderReport(format: string, r: Report, extras: BoardExtras | undefined, textLines?: number): string {
+  if (format === "markdown") return renderMarkdown(r, { brief: false, textLines: textLines ?? 4 });
+  if (format === "html") return renderHtml(r, { context: 2, maxRows: textLines ?? 60, brief: false, extras });
+  return renderJson(r);
+}
+
+/**
+ * The file name of a downloaded report: "jiradiff-<scopes>-<first day>[-to-<last day>].<ext>", the
+ * days in the report's zone. Only [A-Za-z0-9._-]: the scope titles are Jira text, so accents are
+ * dropped and anything else becomes "-".
+ */
+export function downloadName(r: Report, ext: string): string {
+  const scope =
+    r.scopes
+      .map((s) => s.title)
+      .join("_")
+      .normalize("NFKD")
+      .replace(/[^A-Za-z0-9._]+/g, (m) => (/^[̀-ͯ]+$/.test(m) ? "" : "-"))
+      .replace(/^[-._]+|[-._]+$/g, "")
+      .slice(0, 60)
+      .replace(/[-._]+$/, "") || "report";
+  const from = formatIsoDay(r.window.since, r.window.timezone);
+  const to = formatIsoDay(r.window.until, r.window.timezone);
+  const name = `jiradiff-${scope}-${from}${to === from ? "" : `-to-${to}`}.${ext}`;
+  return /^[A-Za-z0-9._-]+$/.test(name) ? name : `jiradiff-report.${ext}`;
+}
+
+/**
+ * The served report's Download control: plain links to /api/diff with the report's own options
+ * (the same cache entry, so no second Jira read within the cache time), as files.
+ */
+export function downloadControl(a: DiffArgs, textLines?: number): string {
+  const q = queryFromArgs(a);
+  if (textLines !== undefined) q.set("textLines", String(textLines));
+  // The server's Content-Disposition names the file; download="…" is the name if that is missing.
+  const link = (format: string, label: string): string => {
+    const f = new URLSearchParams(q);
+    f.set("format", format);
+    f.set("download", "1");
+    return `<a href="${esc(`/api/diff?${f}`, true)}" download="jiradiff-report.${REPORT_FORMATS[format]!.ext}">${label}</a>`;
+  };
+  return [
+    `<details class="controls"><summary>Download this report</summary><div class="ctl"><div class="actions">`,
+    link("html", "HTML file"),
+    link("markdown", "Markdown"),
+    link("json", "JSON"),
+    `<span class="hint">The HTML file is the whole report in one page: it opens without this server.</span>`,
+    `</div></div></details>`,
+  ].join("");
+}
+
 interface Cached {
   at: number;
   value: Promise<unknown>;
@@ -581,8 +648,19 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           : html(res, 401, signInPage());
 
       if (url.pathname === "/api/diff") {
+        const q = url.searchParams;
+        // The names --format takes: md and htm too.
+        const given = (q.get("format") ?? "json").toLowerCase();
+        const format = given === "md" ? "markdown" : given === "htm" ? "html" : given;
         try {
-          return json(res, 200, renderJson((await report(argsFromQuery(url.searchParams))).report));
+          const kind = Object.hasOwn(REPORT_FORMATS, format) ? REPORT_FORMATS[format]! : null;
+          if (!kind) throw new UsageError(`Unknown format "${q.get("format")}". Use json, markdown or html.`);
+          const { report: r, extras } = await report(argsFromQuery(q));
+          // download=1: a file, named only from the scope titles (reduced to safe characters) and the days.
+          const file = ["1", "true", "on", "yes"].includes((q.get("download") ?? "").toLowerCase())
+            ? { "Content-Disposition": `attachment; filename="${downloadName(r, kind.ext)}"` }
+            : undefined;
+          return send(res, 200, kind.type, renderReport(format, r, extras, textLinesOf(q)), file);
         } catch (err) {
           const f = failure(err);
           return json(res, f.status, { error: f.message });
@@ -807,13 +885,14 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             );
           }
         }
-        const maxRows = Number(url.searchParams.get("textLines") ?? 60);
+        const textLines = textLinesOf(url.searchParams);
         const page = renderHtml(r, {
           context: 2,
-          maxRows: Number.isInteger(maxRows) && maxRows > 0 ? maxRows : 60,
+          maxRows: textLines ?? 60,
           brief: false,
           extras,
-          controls: note + controlsHtml(args, p, views, false),
+          // The download links ask for this report's own options (last-visit resolved to its start).
+          controls: note + controlsHtml(args, p, views, false) + downloadControl(reportArgs, textLines),
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
           flowHref: flowHref(args),
         });
