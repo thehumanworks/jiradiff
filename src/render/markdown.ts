@@ -35,6 +35,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   if (stalled) out.push(`- **Stalled:** ${esc(stalled.message)}`);
   const slow = d.attention.find((a) => a.code === "slow_for_column");
   if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
+  const due = d.attention.find((a) => a.code === "due_date_at_risk");
+  if (due) out.push(`- **Due risk:** ${esc(due.message)}`);
   if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow))}`);
   for (const c of d.changes) {
     const col = describeColumn(c);

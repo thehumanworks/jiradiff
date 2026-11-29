@@ -17,6 +17,11 @@ const TIME_KEYS = new Set([
   "columnEnteredAt",
   "lastActivityAt",
   "statusEnteredAt",
+  "dueAt",
+  "p50At",
+  "p85At",
+  "p50LowAt",
+  "p85LowAt",
 ]);
 
 export function renderJson(report: Report): string {

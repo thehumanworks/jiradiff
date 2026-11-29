@@ -34,9 +34,10 @@ export interface Hunk {
 
 /**
  * N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity,
- * nothing changed), T slow (listed for its time in its column, nothing changed).
+ * nothing changed), T slow (listed for its time in its column, nothing changed), D due date at
+ * risk (listed for its forecast, nothing changed).
  */
-export type Letter = "N" | "M" | "J" | "L" | "S" | "T";
+export type Letter = "N" | "M" | "J" | "L" | "S" | "T" | "D";
 
 export interface IssueView {
   diff: IssueDiff;
@@ -251,7 +252,9 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
   const letter: Letter = d.unchanged
     ? d.stalled
       ? "S"
-      : "T"
+      : d.flow?.verdict === "slow"
+        ? "T"
+        : "D"
     : d.isNew
       ? "N"
       : d.leftScopeIds.length
@@ -440,6 +443,7 @@ export const LETTER_ROLE: Record<Letter, Role> = {
   L: "letterL",
   S: "attn",
   T: "attn",
+  D: "attn",
 };
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */

@@ -134,7 +134,7 @@ Names also forgive small differences:
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
 - A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down.
-- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed), `T` slow for its column (listed only for the `slow_for_column` rule; nothing changed).
+- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed), `T` slow for its column (listed only for the `slow_for_column` rule; nothing changed), `D` due date at risk (listed only for the `due_date_at_risk` rule; nothing changed).
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
 - Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
@@ -152,10 +152,11 @@ Names also forgive small differences:
 | `──▶` / `◀──` | A move: the red ghost (before) and the green card (after) on one row, the arrow pointing from the ghost to the card. A long move's arrow runs through the columns in between |
 | `!n` | Needs attention (n reasons) |
 | `T` | Slow for the column it is in (see [Slow for its column](#slow-for-its-column)); `slow` in the HTML report |
+| `D` | Its due date is at risk: overdue, likely late or at risk (see [Due dates at risk](#due-dates-at-risk)); `due` in the HTML report. The legend shows `D` only on reports that have one |
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
-- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note. So is a card slow for its column, with `T`, `!n` and its time against the usual one first in its note: `6d 4h ×2 · usual 1d–2d` (×2: over 2 visits), or `6d 4h ×2 vs 1d–2d` on a card too narrow for that.
+- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note. So is a card slow for its column, with `T`, `!n` and its time against the usual one first in its note: `6d 4h ×2 · usual 1d–2d` (×2: over 2 visits), or `6d 4h ×2 vs 1d–2d` on a card too narrow for that. A card whose due date is at risk shows `D`, `!n` and the risk with its due day: `likely late · due 27 Nov`.
 - A moved card's note starts with the time it spent in the column it left, for example `6d 4h in column Review` (in the HTML report, `after 6d 4h` below the move). A card that left its start column more than once shows the time of the first stay. Column times follow the board of the issue's primary scope (the section it is listed in); on other boards the card shows no time.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
@@ -192,7 +193,7 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 - **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
 - **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. On any screen, a board is drawn this way with two columns from 400 px wide, three columns from 598 px wide, four columns from 828 px wide, and five columns from 1026 px wide. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows: one column per row, two side by side from 524 px, three from 808 px. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
-- **Flow**, below the attention list: per scope, a small table of the usual time in each in-progress column (cards, the middle half, the median, and the time 85% of cards stay within), and the cards that passed a column quickly. Cards slow for their column carry a `slow` badge.
+- **Flow**, below the attention list: per scope, the due dates (see [Due dates at risk](#due-dates-at-risk)), a small table of the usual time in each in-progress column (cards, the middle half, the median, and the time 85% of cards stay within), and the cards that passed a column quickly. Cards slow for their column carry a `slow` badge, cards whose due date is at risk a `due` badge.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
@@ -248,7 +249,7 @@ All fields that Jira keeps in its change history are available. Select them with
 - field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
 - globs: `"Date-In*"`;
 - groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`, and `@all` for every field;
-- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) `scope` (issues that joined or left a scope), `stalled` (the `stalled` attention rule, see below) and `slow` (the flow verdicts: the `slow_for_column` rule and the cards that passed quickly; without it the history is not read).
+- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) `scope` (issues that joined or left a scope), `stalled` (the `stalled` attention rule, see below), `slow` (the flow verdicts: the `slow_for_column` rule and the cards that passed quickly; without it the history is not read) and `forecast` (the `due_date_at_risk` rule and the due dates of the flow section; it needs `slow` too).
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
@@ -275,8 +276,9 @@ These rules mark a change for attention. `jiradiff rules` lists them.
 | `new_high_priority` | New issue with one of the site's two highest priorities (on sites with three or more priorities) |
 | `stalled` | In progress with no change and no comment for `--stalled-days` days (default 5) at the end of the window. Checked only when the window ends now |
 | `slow_for_column` | In an in-progress column for much longer than the cards done there in the last `--history` (default 12 weeks). See below |
+| `due_date_at_risk` | Open, with a due date that is over (overdue), or before the time half (likely late) or about 85% (at risk) of the comparable cards done in the last `--history` took. Checked only when the window ends now. See below |
 
-The rules only look at the fields you selected.
+The rules only look at the fields you selected. Due dates at risk come first in the list, most at risk first (overdue, likely late, at risk, then the earliest due day); then the change items, the slow cards and the stalled work.
 
 **Stalled work.** The other rules look at what changed; `stalled` finds the cards that did not move. An issue is stalled when, at the end of the window:
 
@@ -303,6 +305,24 @@ The message says how long, and since when the issue has been in its status, or o
 - The verdicts are the pseudo-field `slow` (in `@workflow`), like `stalled`. `--history 0`, `--exclude slow`, or a `--fields` list without `slow` or `@workflow` turn them off, and the history is then not read.
 - **Past windows** work: the times are replayed from the changelog at `--until`, and later moves do not count. The history read finds every card in progress at a past `--until` (it changed status since, or is still in progress). Limits: the history is read with the scope's JQL as it matches now, so a card that left the scope since is missing; and the stalled rule does not run for past windows, so a past slow card always has a `slow_for_column` item.
 - It is checked only when the window ends now (the default `--until`). For a window in the past, a warning says it was not checked: Jira tells when an issue was last updated, not whether it was updated before `--until`.
+
+#### Due dates at risk
+
+Will a card make its due date? `due_date_at_risk` forecasts each open card with a due date from the same history, and says so when the due date is at risk. The forecast is the one `jiradiff explain` shows.
+
+- **The forecast.** The comparable cards are those done in the history period that were still not done after as long in the card's column as this card has been there (a card in a to-do column: every card started in the period, timed from its start, as if this card started now). Their remaining times give the day by which half, and about 85%, of them were done. Comparable cards still open count as later than every done one, so the forecast errs late, never early. With fewer than 10 comparable cards it is rough: the column's median time left plus the medians of the columns after it, with twice that as the allowance. With fewer than 10 done cards, or too few comparable cards for a card already past its column's median, there is no forecast.
+- **The due day** is a calendar day in the Jira profile's time zone (as Jira shows it to the API user, not `--tz`): done any time that day is on time.
+- **The risk**:
+  - *overdue*: the due day is over;
+  - *likely late*: it ends before half the comparable cards were done;
+  - *at risk*: otherwise, it ends before about 85% of them were done;
+  - *on track*: about 85% were done by the end of the due day;
+  - *unknown*: comparable cards still open could put the 85% either side of the due day, there is no forecast, or the due date is not a calendar day.
+- **Items** for overdue, likely late and at risk only, with the due phrase as the message: `due 27 Nov; half the comparable cards took until 28 Nov or later: likely late`, `due 29 Nov; half the comparable cards took until 28 Nov or later, the slowest of them until 2 Dec or later: at risk`, `due 24 Nov; overdue`. "Or later" when cards still open could only push the day later. A card with an item that did not change in the window is listed too (`D`, with no changes), and a done card never has one.
+- **In the flow section**, per scope, before the rest: `Due dates  5 open cards with a due date, forecast from the cards done in the last 12w`, then one line per group: overdue, likely late and at risk with each card's due phrase (5 per group, then "and N more"), then on track and unknown folded to their keys (10, then "and N more"). JSON has all. Nothing when no open card has a due date.
+- **Each card once**, by its primary scope, from that scope's history, like the slow cards.
+- It is the pseudo-field `forecast` (in `@workflow`): `--exclude forecast` turns it off. It needs the history and `slow`, so `--history 0` or `--exclude slow` turn it off too.
+- **Only when the window ends now**: the due dates read are today's, and a past `--until` would judge them against a forecast of then. No warning is shown for a past window; the due dates part is just absent.
 
 #### Compared with before
 
@@ -517,9 +537,10 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
   "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardId": 42, "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
   "fields": { "include": null, "exclude": [], "ignoreBots": false, "showReverted": false },  // the field selection
-  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "slow": 2, "byScope": [...] },  // byScope[] has "slow" too
+  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "slow": 2, "dueAtRisk": 1, "byScope": [...] },  // byScope[] has "slow" too; "dueAtRisk" (here and in byScope[]) only when due dates were judged
   "stalledDays": 5,                    // the stalled rule's days; null when it was not checked (off, not selected, or a window in the past)
-  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],  // change items, then slow_for_column (slowest first), then stalled (longest first)
+  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],  // due_date_at_risk (most at risk first), change items, then slow_for_column (slowest first), then stalled (longest first)
+                                       // due_date_at_risk items also have "risk": overdue | likely_late | at_risk
   "issues": [{
     "key": "APP-305", "id": "10305", "url": "...", "projectKey": "APP", "summary": "...", "issueType": "Story", "priority": "Medium",
     "status": "Done", "statusId": "10001", "statusCategory": "done", "assignee": "...",  // values at the end of the window
@@ -551,7 +572,8 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
       "ratio": 4.11,                                                                         // seconds / the column's median, 2 decimals; null when the median is 0
       "usual": { "n": 13, "p25Seconds": 86400, "medianSeconds": 129600, "p75Seconds": 172800, "p85Seconds": 178560 }  // the done cards of the column
     },
-    "unchanged": true                                                                        // only on issues listed just for being stalled or slow: "changes" and "comments" are empty
+    "due": { "risk": "likely_late", "dueDate": "2026-11-27", "dueAt": "...", "reason": "due before p50" },  // open cards with a due date the flow section judged, any risk; dueAt: end of the due day (null when not a calendar day)
+    "unchanged": true                                                                        // only on issues listed just for being stalled, slow or due at risk: "changes" and "comments" are empty
   }],
   "flow": [{                                                                                 // only when the history was read: per scope
     "scopeId": "board:42", "since": "...", "until": "...", "historyDays": 84,                // the history period: cards done in it make the baseline
@@ -560,6 +582,11 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
       "p15Seconds": 30000, "p25Seconds": 93600, "medianSeconds": 140400, "p75Seconds": 187200, "p85Seconds": 266400, "meanSeconds": 160000 }],  // null when n is 0
     "slow": [{ "issueKey": "APP-311", "summary": "...", "url": "...", "assignee": "...", "column": "Review", "seconds": 532800, "visits": 2, "verdict": "slow", "ratio": 4.11, "usual": {...} }],  // slowest first
     "fast": [{ "issueKey": "APP-330", ..., "column": "Review", "seconds": 180, "verdict": "fast", ... }],  // passed quickly in the window
+    "due": [{ "issueKey": "APP-340", "summary": "...", "url": "...", "assignee": "...",       // only when due dates were judged: the scope's open cards with a due date, most at risk first
+      "dueDate": "2026-11-27", "dueAt": "...", "risk": "likely_late", "reason": "due before p50",  // risk: overdue | likely_late | at_risk | unknown | on_track
+      "message": "due 27 Nov; half the comparable cards took until 28 Nov or later: likely late",
+      "method": "look_alike", "column": "In Progress", "lookAlikes": 12, "stillOpen": 3,     // method: look_alike | rough | none; the comparable cards, done and still open
+      "p50At": "...", "p85At": null, "p50LowAt": "...", "p85LowAt": "..." }],               // half / about 85% done by; null when unknown; Low: the earliest they can be
     "compare": {                                                                             // Compared with before (see that section)
       "windowMs": 86400000, "strideMs": 604800000,                                           // the window's length; the distance between the earlier windows
       "current":  { "since": "...", "until": "...", "done": 2, "cycleMedianSeconds": null, "cycleCards": 2,
@@ -582,7 +609,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
 }
 ```
 
-`issues[]` also holds stalled and slow issues that did not change (`unchanged: true`, `changes: []`). A stalled card that is also slow has a `stalled` item, not a `slow_for_column` one; find every slow card with `issues[].flow.verdict == "slow"` or `flow[].slow`. Each card is judged once, by its primary scope (`flow[].slow` lists what each scope's own history judged). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
+`issues[]` also holds stalled, slow and due-at-risk issues that did not change (`unchanged: true`, `changes: []`). A stalled card that is also slow has a `stalled` item, not a `slow_for_column` one; find every slow card with `issues[].flow.verdict == "slow"` or `flow[].slow`. Each card is judged once, by its primary scope (`flow[].slow` lists what each scope's own history judged). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
 
 All times are ISO 8601 with the offset of `window.timezone`.
 

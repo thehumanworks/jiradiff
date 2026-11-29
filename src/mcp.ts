@@ -91,10 +91,11 @@ export const TOOLS: Tool[] = [
     description:
       "What changed in Jira between two times for boards, saved filters, projects or JQL: per issue, the net change of each field " +
       "(status and board column, assignee, due dates, description, ...), issues that are new, joined or left the scope, comments, " +
-      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, slow for its column, ...). " +
+      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, slow for its column, due date at risk, ...). " +
       "With a history (default 12 weeks), `flow` per scope gives the usual time per in-progress column (median and percentiles of done cards), the slow cards and the ones that passed a column quickly, and `flow[].compare` this window against earlier windows of the same length " +
       "(done, cycle time, reopened, moved back, started, in progress; each with verdict higher, lower, usual or not_enough_history); " +
-      "issues[].flow judges one card. Read-only. Default window: the last 24 hours. " +
+      "issues[].flow judges one card. When the window ends now, `flow[].due` lists the open cards with a due date, most at risk first " +
+      "(risk overdue, likely_late, at_risk, unknown or on_track, from cards done in the history), and the first three are due_date_at_risk attention items. Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
       "Use brief=true on large scopes to get only the summary and the attention list.",
     inputSchema: {

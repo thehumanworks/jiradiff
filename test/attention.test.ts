@@ -395,3 +395,196 @@ describe("slow for its column", () => {
     expect(short.attention).toEqual([]);
   });
 });
+
+describe("due date at risk", () => {
+  /** Open cards with a due date, against the sample's done cards; the window ends now. */
+  const card = (id: string, dueDate: string | null, startedHoursAgo?: number, over: Partial<IssueRecord> = {}) =>
+    issue({
+      id,
+      key: `ABC-${id}`,
+      summary: `Card ${id}`,
+      status: STATUSES[startedHoursAgo === undefined ? 0 : 1]!,
+      dueDate,
+      created: T0 - 20 * 24 * H,
+      histories: startedHoursAgo === undefined ? [] : [hist(T0 - startedHoursAgo * H, [statusItem("1", "2")])],
+      ...over,
+    });
+  const report = (history: IssueRecord[], over: Partial<Parameters<typeof context>[0]> = {}, sel = {}) => {
+    const ctx = context({ untilIsNow: true, jiraTimeZone: "UTC", ...over }, sel);
+    return buildReport({
+      site: "https://example.atlassian.net",
+      mode: "net",
+      ctx,
+      now: ctx.until,
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      issues: [],
+      history: [
+        {
+          scopeId: "board:1",
+          since: ctx.until - 84 * 24 * H,
+          until: ctx.until,
+          issues: [...history, ...doneCards()],
+          truncated: false,
+          issuesRead: 0,
+          requests: 0,
+        },
+      ],
+    });
+  };
+  // Each alone against the done cards, so that no open card is a look-alike of another.
+  const cases: Array<[IssueRecord, string | null, string | null]> = [
+    // In Review for 2h, due in five weeks.
+    [
+      card("501", "2026-12-31", 48, {
+        status: STATUSES[2]!,
+        histories: [hist(T0 - 48 * H, [statusItem("1", "2")]), hist(at(22), [statusItem("2", "3")])],
+      }),
+      "on_track",
+      null,
+    ],
+    // Half-hours keep the percentiles off midnight, where a due day ends.
+    [card("502", "2026-11-28", 20.5), "at_risk", "due 28 Nov; likely done 28 Nov to 29 Nov: at risk"],
+    [card("503", "2026-11-27", 20), "likely_late", "due 27 Nov; likely done 28 Nov to 30 Nov: likely late"],
+    // The due day ended before the window did.
+    [card("504", "2026-11-25", 24), "overdue", "due 25 Nov; overdue"],
+    [card("506", "2026-02-30", 24), "unknown", null], // not a calendar day
+    [
+      card("507", "2026-11-20", 24, { status: STATUSES[3]!, histories: [hist(T0 - 48 * H, [statusItem("2", "4")])] }),
+      null,
+      null,
+    ], // done
+    [card("508", null, 24), null, null], // no due date
+  ];
+  const cards = cases.map(([c]) => c);
+
+  test("an item for overdue, likely late and at risk; none for on track, unknown, a done card or no due date", () => {
+    for (const [c, risk, message] of cases) {
+      const r = report([c]);
+      expect<unknown>([c.key, r.flow![0]!.due!.map((x) => x.risk)]).toEqual([c.key, risk ? [risk] : []]);
+      expect<unknown>([c.key, r.attention.map((a) => [a.code, a.risk, a.message])]).toEqual([
+        c.key,
+        message ? [["due_date_at_risk", risk, message]] : [],
+      ]);
+      // Listed though nothing changed in the window, with the risk on the issue.
+      expect<unknown>(r.issues.map((d) => [d.key, d.unchanged, d.due?.risk])).toEqual(
+        message ? [[c.key, true, risk]] : [],
+      );
+      expect(r.summary.dueAtRisk).toBe(message ? 1 : 0);
+    }
+  });
+
+  test("most at risk first: overdue, likely late, at risk, then unknown and on track; the earliest due first", () => {
+    const r = report([...cards, card("505", "2026-11-24", 24)]);
+    const due = r.flow![0]!.due!;
+    const rank = { overdue: 0, likely_late: 1, at_risk: 2, unknown: 3, on_track: 4 };
+    for (let k = 1; k < due.length; k++) {
+      const [a, b] = [due[k - 1]!, due[k]!];
+      expect(
+        rank[a.risk] < rank[b.risk] ||
+          (rank[a.risk] === rank[b.risk] && (a.dueAt ?? Infinity) <= (b.dueAt ?? Infinity)),
+      ).toBe(true);
+    }
+    expect(due.slice(0, 2).map((c) => c.issueKey)).toEqual(["ABC-505", "ABC-504"]);
+    expect(r.attention.map((a) => a.issueKey)).toEqual(
+      due.filter((c) => c.risk in { overdue: 1, likely_late: 1, at_risk: 1 }).map((c) => c.issueKey),
+    );
+  });
+
+  test("before the change items, slow cards and stalled work; a changed card keeps its changes", () => {
+    const ctx = context({ untilIsNow: true, jiraTimeZone: "UTC", stalledDays: 5 });
+    const slipped = card("509", "2026-11-27", 20, {
+      histories: [
+        hist(T0 - 20 * H, [statusItem("1", "2")]),
+        hist(at(3), [item("duedate", "2026-11-26", "2026-11-27")]),
+      ],
+    });
+    const r = buildReport({
+      site: "https://example.atlassian.net",
+      mode: "net",
+      ctx,
+      now: ctx.until,
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      issues: [slipped, stalledIssue()],
+      history: [
+        {
+          scopeId: "board:1",
+          since: ctx.until - 84 * 24 * H,
+          until: ctx.until,
+          issues: [slipped, stalledIssue(), card("505", "2026-11-24", 24), ...doneCards()],
+          truncated: false,
+          issuesRead: 0,
+          requests: 0,
+        },
+      ],
+    });
+    expect(r.attention.map((a) => [a.issueKey, a.code, a.risk ?? null])).toEqual([
+      ["ABC-505", "due_date_at_risk", "overdue"],
+      ["ABC-509", "due_date_at_risk", "likely_late"],
+      ["ABC-509", "due_date_slipped", null],
+      ["ABC-106", "stalled", null],
+    ]);
+    const d = r.issues.find((x) => x.key === "ABC-509")!;
+    expect([d.unchanged, d.due?.risk, d.changes.map((c) => c.fieldId)]).toEqual([
+      undefined,
+      "likely_late",
+      ["duedate"],
+    ]);
+  });
+
+  test("judged by the primary scope only, from that scope's baseline", () => {
+    const BOARD2 = { ...BOARD, id: "board:2", label: "Ops" };
+    const ctx = context({ untilIsNow: true, jiraTimeZone: "UTC", scopes: [BOARD, BOARD2] });
+    const scopeHistory = (scopeId: string, issues: IssueRecord[]) => ({
+      scopeId,
+      since: ctx.until - 84 * 24 * H,
+      until: ctx.until,
+      issues: issues.map((i) => ({ ...i, inScopeIds: [scopeId] })),
+      truncated: false,
+      issuesRead: 0,
+      requests: 0,
+    });
+    // In both histories: board 1 lists it first, so only board 1 judges it.
+    const both = card("510", "2026-11-25", 24);
+    // In the window on board 2 only (its primary scope), though board 1's history has it too.
+    const second = card("511", "2026-11-24", 24, {
+      inScopeIds: ["board:2"],
+      histories: [
+        hist(T0 - 24 * H, [statusItem("1", "2")]),
+        hist(at(2), [item("priority", "3", "4", { fromText: "Medium", toText: "Low" })]),
+      ],
+    });
+    const r = buildReport({
+      site: "https://example.atlassian.net",
+      mode: "net",
+      ctx,
+      now: ctx.until,
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      issues: [second],
+      history: [
+        scopeHistory("board:1", [both, second, ...doneCards()]),
+        scopeHistory("board:2", [both, second, ...doneCards()]),
+      ],
+    });
+    expect(r.flow!.map((f) => f.due!.map((c) => c.issueKey))).toEqual([["ABC-510"], ["ABC-511"]]);
+    expect(r.attention.map((a) => [a.issueKey, a.scopeId, a.code])).toEqual([
+      ["ABC-511", "board:2", "due_date_at_risk"],
+      ["ABC-510", "board:1", "due_date_at_risk"],
+    ]);
+    expect(r.summary.byScope.map((s) => s.dueAtRisk)).toEqual([1, 1]);
+  });
+
+  test("not judged for a past window, without the profile zone, or with forecast left out", () => {
+    for (const r of [
+      report(cards, { untilIsNow: false }),
+      report(cards, { jiraTimeZone: undefined }),
+      report(cards, {}, { exclude: ["forecast"] }),
+    ]) {
+      expect(r.attention).toEqual([]);
+      expect(r.flow![0]).not.toHaveProperty("due");
+      expect(r.summary).not.toHaveProperty("dueAtRisk");
+    }
+  });
+});

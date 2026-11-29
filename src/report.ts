@@ -5,10 +5,22 @@ import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "
 import type { ScopeHistory } from "./collect.ts";
 import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
-import { compareSlow, scopeFlow, slowMessage, type FlowCard, type Judged, type ScopeFlow } from "./flowreport.ts";
+import { duePhrase, dueRisk, forecastCard } from "./forecast.ts";
+import {
+  compareDue,
+  compareSlow,
+  dueAtRisk,
+  scopeFlow,
+  slowMessage,
+  type DueCard,
+  type FlowCard,
+  type Judged,
+  type ScopeFlow,
+} from "./flowreport.ts";
+import type { Baseline } from "./flow.ts";
 import { scopeTitle } from "./scope.ts";
 import { scopeTrend } from "./trend.ts";
-import type { IssueRecord } from "./types.ts";
+import type { IssueRecord, Scope } from "./types.ts";
 
 export type Mode = "net" | "log";
 
@@ -27,6 +39,8 @@ export interface ScopeSummary {
   stalled: number;
   /** Issues listed in this scope that are slow for their column (see `flow`), changed in the window or not. */
   slow: number;
+  /** Issues listed in this scope with a due_date_at_risk item. Only when due dates were judged (see `flow[].due`). */
+  dueAtRisk?: number;
 }
 
 export interface AttentionItem extends Attention {
@@ -65,6 +79,8 @@ export interface Report {
     attention: number;
     stalled: number;
     slow: number;
+    /** Issues with a due_date_at_risk item. Only when due dates were judged (see `flow[].due`). */
+    dueAtRisk?: number;
     byScope: ScopeSummary[];
   };
   /** Days without activity for the stalled rule; null when the rule was not checked (off, not selected, or a window that ends in the past). */
@@ -103,7 +119,7 @@ function lastActivity(issue: IssueRecord, until: number): number {
   return times.length ? Math.max(...times) : issue.created;
 }
 
-/** A diff with no changes, for an issue listed only for an attention rule that needs no change (stalled, slow). */
+/** A diff with no changes, for an issue listed only for an attention rule that needs no change (stalled, slow, due at risk). */
 function unchangedDiff(
   issue: IssueRecord,
   ctx: DiffContext,
@@ -212,6 +228,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       d.attention.push({ code: "slow_for_column", message: slowMessage(d.flow) });
     }
   }
+  const due = dueOn(ctx) ? addDue(results, inHistory, byIssueId, ctx, ctx.jiraTimeZone!) : undefined;
   // The section's cards with their values at the end of the window, as the issues show them.
   const byKey = new Map([...byIssueId.values()].map((d) => [d.key, d]));
   // Compared with before: each card counts in its primary scope only.
@@ -236,8 +253,77 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
     };
     const mine = (c: FlowCard): boolean => own.get(flow.scopeId)!.has(c.issueKey);
-    return { ...flow, slow: flow.slow.filter(mine).map(named), fast: flow.fast.filter(mine).map(named), compare };
+    const dueCards = due?.get(flow.scopeId);
+    return {
+      ...flow,
+      slow: flow.slow.filter(mine).map(named),
+      fast: flow.fast.filter(mine).map(named),
+      compare,
+      ...(dueCards ? { due: dueCards } : {}),
+    };
   });
+}
+
+/** Due dates are judged when the window ends now (the due dates read are today's), in the Jira profile's zone, with `forecast` selected. */
+const dueOn = (ctx: DiffContext): boolean =>
+  ctx.untilIsNow && Boolean(ctx.jiraTimeZone) && ctx.selector(PSEUDO_FIELDS.forecast);
+
+/**
+ * The due-date risk (see forecast.ts), per scope that has a history: every open card of the
+ * history with a due date, judged by its primary scope as in addFlow, is forecast from that
+ * scope's baseline at the end of the window. Its diff gets `due`; an overdue, likely late or at
+ * risk card gets a due_date_at_risk item, on a diff of its own with no changes when it did not
+ * change. Returns each scope's cards, most at risk first.
+ */
+function addDue(
+  results: Array<{ scope: Scope; h: ScopeHistory; baseline: Baseline }>,
+  inHistory: (id: string) => string[],
+  byIssueId: Map<string, IssueDiff>,
+  ctx: DiffContext,
+  timeZone: string,
+): Map<string, DueCard[]> {
+  const out = new Map<string, DueCard[]>();
+  for (const r of results) {
+    const cards: DueCard[] = [];
+    for (const issue of r.h.issues) {
+      if (!issue.dueDate || !issue.inScopeIds.includes(r.scope.id)) continue;
+      let d = byIssueId.get(issue.id);
+      const scopeIds = d ? d.scopeIds : inHistory(issue.id);
+      if ((d?.primaryScopeId ?? scopeIds[0]) !== r.scope.id) continue;
+      if (d?.statusCategory === "done") continue;
+      const f = forecastCard(issue, r.baseline, r.scope.columns, ctx.until, ctx.statuses);
+      const risk = dueRisk(f, issue.dueDate, timeZone);
+      if (!f || !risk) continue;
+      const message = duePhrase(risk, f, timeZone);
+      if (dueAtRisk(risk.risk)) {
+        d ??= unchangedDiff(issue, ctx, r.scope.id, scopeIds, lastActivity(issue, ctx.until));
+        byIssueId.set(issue.id, d);
+        d.attention.push({ code: "due_date_at_risk", message, risk: risk.risk });
+      }
+      if (d) d.due = risk;
+      cards.push({
+        issueKey: issue.key,
+        summary: d?.summary ?? issue.summary,
+        url: issue.url,
+        assignee: d ? d.assignee : issue.assignee,
+        dueDate: risk.dueDate,
+        dueAt: risk.dueAt,
+        risk: risk.risk,
+        reason: risk.reason,
+        message,
+        method: f.method,
+        column: f.column,
+        lookAlikes: f.lookAlikes,
+        stillOpen: f.stillOpen,
+        p50At: f.p50At,
+        p85At: f.p85At,
+        p50LowAt: f.p50LowAt,
+        p85LowAt: f.p85LowAt,
+      });
+    }
+    out.set(r.scope.id, cards.sort(compareDue));
+  }
+  return out;
 }
 
 /** Stalled issues, and slow ones, shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
@@ -276,7 +362,7 @@ export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
   return {
     ...r,
     issues: r.issues
-      .filter((d) => !(d.unchanged && hidden.has(d)))
+      .filter((d) => !(d.unchanged && hidden.has(d) && d.attention.every((a) => a.code === hidden.get(d))))
       .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== hidden.get(d)) } : d)),
     attention: r.attention.filter((a) => dropped.get(a.issueKey) !== a.code),
     stalledHidden,
@@ -301,13 +387,18 @@ export function buildReport(input: ReportInput): Report {
   addStalled(input.issues, byIssueId, ctx);
   const flow = input.history && ctx.selector(PSEUDO_FIELDS.slow) ? addFlow(input.history, byIssueId, ctx) : undefined;
   const stalledSeconds = (d: IssueDiff): number => d.stalled?.seconds ?? 0;
+  const dueItem = (d: IssueDiff): Attention | undefined => d.attention.find((a) => a.code === "due_date_at_risk");
+  const dueKey = (d: IssueDiff) => ({ risk: d.due!.risk, dueAt: d.due!.dueAt, issueKey: d.key });
+  const byDue = (a: IssueDiff, b: IssueDiff): number =>
+    Number(Boolean(dueItem(b))) - Number(Boolean(dueItem(a))) ||
+    (dueItem(a) && dueItem(b) ? compareDue(dueKey(a), dueKey(b)) : 0);
   const bySlow = (a: IssueDiff, b: IssueDiff): number =>
     Number(slowItem(b)) - Number(slowItem(a)) || (slowItem(a) && slowItem(b) ? compareSlow(a.flow!, b.flow!) : 0);
   const diffs = [...byIssueId.values()].sort(
     (a, b) =>
       scopeOrder.indexOf(a.primaryScopeId) - scopeOrder.indexOf(b.primaryScopeId) ||
       Number(Boolean(a.unchanged)) - Number(Boolean(b.unchanged)) ||
-      (a.unchanged ? bySlow(a, b) || stalledSeconds(b) - stalledSeconds(a) : 0) ||
+      (a.unchanged ? byDue(a, b) || bySlow(a, b) || stalledSeconds(b) - stalledSeconds(a) : 0) ||
       b.attention.length - a.attention.length ||
       Number(b.isNew) - Number(a.isNew) ||
       b.lastChangeAt - a.lastChangeAt,
@@ -315,6 +406,7 @@ export function buildReport(input: ReportInput): Report {
   // Issues listed only because they are stalled did not change: they are not counted as changed.
   const changed = diffs.filter((d) => !d.unchanged);
 
+  const dueJudged = Boolean(flow?.some((f) => f.due));
   const byScope: ScopeSummary[] = ctx.scopes.map((s) => {
     const own = diffs.filter((d) => d.primaryScopeId === s.id);
     return {
@@ -329,10 +421,12 @@ export function buildReport(input: ReportInput): Report {
       attention: own.filter((d) => d.attention.length).length,
       stalled: own.filter((d) => d.stalled).length,
       slow: own.filter((d) => d.flow?.verdict === "slow").length,
+      ...(dueJudged ? { dueAtRisk: own.filter(dueItem).length } : {}),
     };
   });
 
-  // Change-based items first, in issue order; then slow cards, slowest first; then stalled work, longest without activity first.
+  // Due dates at risk first, most at risk first; then change-based items, in issue order; then
+  // slow cards, slowest first; then stalled work, longest without activity first.
   const item = (d: IssueDiff, a: Attention): AttentionItem => ({
     ...a,
     issueKey: d.key,
@@ -341,10 +435,13 @@ export function buildReport(input: ReportInput): Report {
     assignee: d.assignee,
     scopeId: d.primaryScopeId,
   });
+  const late = new Set<AttentionCode>(["stalled", "slow_for_column", "due_date_at_risk"]);
   const attention: AttentionItem[] = [
-    ...diffs.flatMap((d) =>
-      d.attention.filter((a) => a.code !== "stalled" && a.code !== "slow_for_column").map((a) => item(d, a)),
-    ),
+    ...diffs
+      .filter(dueItem)
+      .sort((a, b) => compareDue(dueKey(a), dueKey(b)))
+      .map((d) => item(d, dueItem(d)!)),
+    ...diffs.flatMap((d) => d.attention.filter((a) => !late.has(a.code)).map((a) => item(d, a))),
     ...diffs
       .filter(slowItem)
       .sort((a, b) => compareSlow(a.flow!, b.flow!))
@@ -382,6 +479,7 @@ export function buildReport(input: ReportInput): Report {
       attention: diffs.filter((d) => d.attention.length).length,
       stalled: diffs.filter((d) => d.stalled).length,
       slow: diffs.filter((d) => d.flow?.verdict === "slow").length,
+      ...(dueJudged ? { dueAtRisk: diffs.filter(dueItem).length } : {}),
       byScope,
     },
     stalledDays: ctx.stalledDays ? ctx.stalledDays : null,

@@ -10,10 +10,10 @@ import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
 import type { Seg } from "../textdiff.ts";
-import { fastPhrase } from "../flowreport.ts";
+import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
 import { sanitize } from "./ansi.ts";
-import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
+import { alignBand, buildBoard, hasDueMark, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
 import { plural, timeSuffix } from "./common.ts";
 import {
   foldedNotEnough,
@@ -27,7 +27,15 @@ import {
   trendSeries,
   trendValue,
 } from "../trend.ts";
-import { FAST_SHOWN, historyLength, scopeExtras, stalledMoreLines } from "./text.ts";
+import {
+  DUE_KEYS_SHOWN,
+  dueGroups,
+  FAST_SHOWN,
+  historyLength,
+  moreThan,
+  scopeExtras,
+  stalledMoreLines,
+} from "./text.ts";
 import { issueView, type Cell, type Hunk, type IssueView, type Letter, type Row } from "./visual.ts";
 
 export interface HtmlOptions {
@@ -70,12 +78,14 @@ const LETTER_TITLE: Record<Letter, string> = {
   L: "Left the scope",
   S: "Stalled: no change in the window",
   T: "Slow for its column: no change in the window",
+  D: "Due date at risk: no change in the window",
 };
 
-/** The badges of an issue or card: slow for its column, and the attention count. */
-function badges(attention: number, slow: boolean): string {
+/** The badges of an issue or card: slow for its column, due date at risk, and the attention count. */
+function badges(attention: number, slow: boolean, due = false): string {
   const b = [
     slow ? `<span class="badge slow" title="Slow for its column">slow</span>` : "",
+    due ? `<span class="badge due" title="Due date at risk">due</span>` : "",
     attention ? `<span class="badge" title="Needs attention">!${attention}</span>` : "",
   ].join("");
   return `<span class="badges">${b}</span>`;
@@ -117,7 +127,11 @@ function issue(v: IssueView, boardLink: string | null): string {
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"]
     .filter(Boolean)
     .map((s) => esc(s!, true));
-  const attn = badges(d.attention.length, d.flow?.verdict === "slow");
+  const attn = badges(
+    d.attention.length,
+    d.flow?.verdict === "slow",
+    d.attention.some((a) => a.code === "due_date_at_risk"),
+  );
   return [
     `<article class="issue${d.attention.length ? " attn" : ""}" id="${issueId(d.key)}">`,
     `<header class="ih"><span class="letter ${v.letter}" title="${LETTER_TITLE[v.letter]}">${v.letter}</span>`,
@@ -151,7 +165,7 @@ function card(c: Card, scope: number, ownsId: boolean): string {
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,
-    badges(c.attention, Boolean(c.slow) && c.kind !== "gone"),
+    badges(c.attention, Boolean(c.slow) && c.kind !== "gone", Boolean(c.due) && c.kind !== "gone"),
     `<span class="sum">${esc(c.summary || "(no summary)", true)}</span>`,
     c.move ? moveChip(c.move) : "",
     note ? `<span class="nt">${esc(note, true)}</span>` : "",
@@ -280,6 +294,7 @@ function summary(r: Report): string {
     [s.comments, s.comments === 1 ? "comment" : "comments"],
     [s.stalled, "stalled"],
     [s.slow, "slow"],
+    [s.dueAtRisk ?? 0, "due at risk"],
     [s.attention, s.attention === 1 ? "needs attention" : "need attention", true],
   ];
   const tiles = stats
@@ -315,8 +330,17 @@ function flowSection(r: Report): string {
   const inReport = new Set(r.issues.map((d) => d.key));
   const scopeTitle = (id: string): string =>
     r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === id)?.title ?? id, true)}: ` : "";
+  const link = (c: { issueKey: string; url: string }): string => {
+    const key = `<code>${esc(c.issueKey, true)}</code>`;
+    return inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
+  };
+  const due = r.flow.flatMap((f) => (f.due?.length ? [dueBlock(f, scopeTitle(f.scopeId), link)] : []));
   const compare = r.flow.flatMap((f) => (f.compare ? [compareBlock(f.compare, scopeTitle(f.scopeId))] : []));
-  const out = compare.length ? [`<h2>Compared with before</h2>`, ...compare, `<h2>Flow</h2>`] : [`<h2>Flow</h2>`];
+  const out = [
+    ...(due.length ? [`<h2>Due dates</h2>`, ...due] : []),
+    ...(compare.length ? [`<h2>Compared with before</h2>`, ...compare] : []),
+    `<h2>Flow</h2>`,
+  ];
   for (const f of r.flow) {
     const title = scopeTitle(f.scopeId);
     const rows = f.columns.map((c) =>
@@ -330,16 +354,36 @@ function flowSection(r: Report): string {
       `<tbody>${rows.join("") || `<tr><td colspan="5" class="muted">Not enough history.</td></tr>`}</tbody></table>`,
     );
     if (f.fast.length) {
-      const items = f.fast.slice(0, FAST_SHOWN).map((c) => {
-        const key = `<code>${esc(c.issueKey, true)}</code>`;
-        const link = inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
-        return `<li>${link} ${esc(fastPhrase(c), true)}</li>`;
-      });
+      const items = f.fast.slice(0, FAST_SHOWN).map((c) => `<li>${link(c)} ${esc(fastPhrase(c), true)}</li>`);
       const more =
         f.fast.length > FAST_SHOWN
           ? `<li class="muted">and ${f.fast.length - FAST_SHOWN} more (JSON has all)</li>`
           : "";
       out.push(`<p class="fast-h">Passed quickly</p><ul class="fast">${items.join("")}${more}</ul>`);
+    }
+  }
+  return out.join("");
+}
+
+/** A scope's due dates: overdue, likely late and at risk listed with their due phrase, on track and unknown folded to keys. */
+function dueBlock(f: ScopeFlow, title: string, link: (c: DueCard) => string): string {
+  const n = f.due!.length;
+  const out = [
+    `<p class="due-h">${title}${plural(n, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}</p>`,
+  ];
+  for (const g of dueGroups(f)) {
+    if (g.folded) {
+      const keys = g.cards.slice(0, DUE_KEYS_SHOWN).map(link).join(", ");
+      out.push(
+        `<p class="due-f"><b>${esc(g.label, true)}:</b> ${keys}${esc(moreThan(g.cards.length, DUE_KEYS_SHOWN, ", "), true)}</p>`,
+      );
+    } else {
+      const items = g.cards.slice(0, FAST_SHOWN).map((c) => `<li>${link(c)} ${esc(c.message, true)}</li>`);
+      const more =
+        g.cards.length > FAST_SHOWN
+          ? `<li class="muted">${esc(moreThan(g.cards.length, FAST_SHOWN, ""), true)}</li>`
+          : "";
+      out.push(`<p class="due-g">${esc(g.label, true)}</p><ul class="due-l">${items.join("")}${more}</ul>`);
     }
   }
   return out.join("");
@@ -470,7 +514,7 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       blocks.join(""),
       `</div></div>`,
       `<div class="panel board" id="board">`,
-      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="mv" aria-hidden="true"><span class="from">A</span><span class="arr">→</span><span class="to">B</span></span> moved from column A to column B; when all the columns fit, the ghost and the card share a row, joined by an arrow · <span class="badge">!n</span> needs attention · <span class="badge slow">slow</span> slow for its column · tap a card for its changes</p>`,
+      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="mv" aria-hidden="true"><span class="from">A</span><span class="arr">→</span><span class="to">B</span></span> moved from column A to column B; when all the columns fit, the ghost and the card share a row, joined by an arrow · <span class="badge">!n</span> needs attention · <span class="badge slow">slow</span> slow for its column${hasDueMark(r) ? ` · <span class="badge due">due</span> due date at risk` : ""} · tap a card for its changes</p>`,
       boards.map((b, i) => board(b, i, r)).join(""),
       `</div>`,
     );
@@ -482,10 +526,11 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   if (interactive) body.push(`<script>${SCRIPT}</script>`);
 
   const compare = r.flow?.some((f) => f.compare) ?? false;
-  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body, compare);
+  const due = hasDueMark(r) || (r.flow?.some((f) => f.due?.length) ?? false);
+  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body, compare, due);
 }
 
-function htmlDocument(title: string, body: string[], compare = false): string {
+function htmlDocument(title: string, body: string[], compare = false, due = false): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -498,6 +543,7 @@ function htmlDocument(title: string, body: string[], compare = false): string {
     `<title>${esc(title, true)}</title>`,
     `<style>${CSS}</style>`,
     ...(compare ? [`<style>${COMPARE_CSS}</style>`] : []),
+    ...(due ? [`<style>${DUE_CSS}</style>`] : []),
     "</head>",
     `<body>`,
     ...body,
@@ -833,12 +879,24 @@ const COMPARE_CSS = `
 .cmp-f b{font-weight:500;color:var(--fg)}
 `;
 
+/** Styles for due dates (the flow section's part, the D letter, the due badge), in a style element of their own, as COMPARE_CSS. */
+const DUE_CSS = `
+.letter.D{color:var(--attn);box-shadow:inset 0 0 0 1px var(--attn)}
+.badge.due{background:transparent;box-shadow:inset 0 0 0 1px var(--attn)}
+.due-h{margin:0 0 6px;color:var(--muted);font-size:13px}
+.due-g{margin:10px 0 4px;color:var(--attn);font:500 11px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.due-l{margin:0 0 8px;padding:0 0 0 18px}
+.due-l li{margin:2px 0;overflow-wrap:anywhere}
+.due-f{margin:6px 0;color:var(--muted);font-size:13px}
+.due-f b{font-weight:500;color:var(--fg)}
+`;
+
 const sha256 = (s: string): string => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
 
 /** Content-Security-Policy for pages served by `jiradiff serve`: only this file's own style and script run. */
 export const CSP = [
   "default-src 'none'",
-  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)}`,
+  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)} ${sha256(DUE_CSS)}`,
   `script-src ${sha256(SCRIPT)}`,
   "img-src 'self' data:",
   "form-action 'self'",
