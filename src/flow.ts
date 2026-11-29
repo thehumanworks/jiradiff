@@ -84,6 +84,8 @@ export interface ColumnStats {
  * not done then.
  */
 export interface ToDone {
+  /** The card, so a forecast can leave out the card it is about. */
+  issueId: string;
   /** Informational: whole seconds in the column, over the cycle's visits, until the clock stops. */
   staySeconds: number;
   /** Whole seconds from the first entry to the done that ends the cycle; null when not done by `until`. */
@@ -107,6 +109,12 @@ export interface Baseline {
   columns: ColumnStats[];
   /** Per in-progress column, one entry per card and cycle: done in the history, or not done by `until`. */
   toDone: Map<string, ToDone[]>;
+  /**
+   * The same per card and cycle from the start of work: the clock starts at the cycle's first
+   * entry into an in-progress column, and `staySeconds` is the time in in-progress columns. Only
+   * cards that started, from cycles without a gap. For the forecast of a card not started yet.
+   */
+  startToDone: ToDone[];
 }
 
 export type VerdictKind = "slow" | "fast" | "usual" | "unknown";
@@ -413,12 +421,15 @@ export interface BaselineOptions {
  * done by `until` are no samples: their times are still growing.
  *
  * `toDone`: one entry per card, column and cycle, for the cycle ending at that first done in the
- * window, and for the open cycle of a card not done at `until`.
+ * window, and for the open cycle of a card not done at `until`. `startToDone`: the same cycles,
+ * one entry per card, timed from the first entry into an in-progress column (cycles with a gap,
+ * and cards that never started, give none).
  */
 export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: BaselineOptions): Baseline {
   const { since, statuses } = o;
   const samples = new Map<string, number[]>();
   const toDone = new Map<string, ToDone[]>();
+  const startToDone: ToDone[] = [];
   const add = <T>(m: Map<string, T[]>, key: string, value: T): void => {
     const list = m.get(key);
     if (list) list.push(value);
@@ -435,23 +446,48 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     const { done, doneAtEnd } = doneMoves(issue, until, statuses);
     const seconds = (from: number, to: number): number => Math.floor((to - from) / 1000);
 
+    const id = issue.id;
+    /** The cycle's start of work and its time in progress, when every column time is known. */
+    const started = (times: ColumnTime[]): { at: number; seconds: number } | null => {
+      const work = times.filter((t) => progress.has(t.column));
+      if (!work.length || !times.every((t) => t.complete)) return null;
+      return { at: Math.min(...work.map((t) => t.firstEnteredAt)), seconds: work.reduce((a, t) => a + t.seconds, 0) };
+    };
+
     const doneInWindow = done.find((d) => d.at > since)?.at;
     if (doneInWindow !== undefined) {
-      for (const t of cardColumnTimes(issue, scope.columns, doneInWindow, statuses)) {
+      const times = cardColumnTimes(issue, scope.columns, doneInWindow, statuses);
+      for (const t of times) {
         if (!progress.has(t.column) || !t.complete) continue;
         add(samples, t.column, t.seconds);
-        add(toDone, t.column, { staySeconds: t.seconds, toDoneSeconds: seconds(t.firstEnteredAt, doneInWindow) });
+        add(toDone, t.column, {
+          issueId: id,
+          staySeconds: t.seconds,
+          toDoneSeconds: seconds(t.firstEnteredAt, doneInWindow),
+        });
       }
+      const s = started(times);
+      if (s) startToDone.push({ issueId: id, staySeconds: s.seconds, toDoneSeconds: seconds(s.at, doneInWindow) });
     }
     if (!doneAtEnd) {
-      for (const t of cardColumnTimes(issue, scope.columns, until, statuses)) {
+      const times = cardColumnTimes(issue, scope.columns, until, statuses);
+      for (const t of times) {
         if (!progress.has(t.column) || !t.complete) continue;
         add(toDone, t.column, {
+          issueId: id,
           staySeconds: t.seconds,
           toDoneSeconds: null,
           openSeconds: seconds(t.firstEnteredAt, until),
         });
       }
+      const s = started(times);
+      if (s)
+        startToDone.push({
+          issueId: id,
+          staySeconds: s.seconds,
+          toDoneSeconds: null,
+          openSeconds: seconds(s.at, until),
+        });
     }
   }
   const columns = order.flatMap((name) => columnStats(name, samples.get(name) ?? []) ?? []);
@@ -464,6 +500,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     minCards: o.minCards ?? MIN_CARDS,
     columns,
     toDone,
+    startToDone,
   };
 }
 

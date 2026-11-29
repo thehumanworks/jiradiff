@@ -691,6 +691,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
 | `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
+| `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
 | `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
