@@ -6,6 +6,7 @@
 //   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
 //   GET  /api/diff            the same report as JSON (the --format json shape); format=markdown|html,
 //                             download=1 for a file (the page's Download links)
+//   GET  /api/briefing        the top risks as text for agents (see briefing.ts); format=json, limit=N
 //   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
@@ -23,6 +24,7 @@ import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
+import { briefingJson, briefingLimit, briefingText } from "./briefing.ts";
 import { columnFlowJson, columnFlowText, type ColumnFlow } from "./columnflow.ts";
 import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
@@ -661,6 +663,22 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             ? { "Content-Disposition": `attachment; filename="${downloadName(r, kind.ext)}"` }
             : undefined;
           return send(res, 200, kind.type, renderReport(format, r, extras, textLinesOf(q)), file);
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
+      if (url.pathname === "/api/briefing") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "text").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text or json.`);
+          const limit = briefingLimit(q.get("limit"));
+          // The same report as /api/diff, from the same cache.
+          const { report: r } = await report(argsFromQuery(q));
+          if (format === "json") return json(res, 200, briefingJson(r, limit));
+          return send(res, 200, "text/plain; charset=utf-8", briefingText(r, limit));
         } catch (err) {
           const f = failure(err);
           return json(res, f.status, { error: f.message });

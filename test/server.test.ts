@@ -237,6 +237,26 @@ describe("pages and API", () => {
     expect((await (await get("/api/diff?board=bad", bearer)).json()).error).toContain("No board matches");
   });
 
+  test("briefing: text by default, JSON on request, from the report's cache", async () => {
+    const before = calls.length;
+    await get("/api/diff?board=due,brief", bearer);
+    const r = await get("/api/briefing?board=due,brief&limit=2", bearer);
+    expect(calls.length - before).toBe(1);
+    expect(r.headers.get("content-type")).toContain("text/plain");
+    const text = await r.text();
+    expect(text).toStartWith("briefing | Team board (board 1) | ");
+    expect(text).toContain("\nAt risk | attention | 1 overdue, 1 likely late, 1 at risk");
+    expect(text).toContain("\n2 | ABC-112 | Ship the holiday banner | ");
+    expect(text).toMatch(/\nand \d+ more cards \(.*\) \| limit 2; raise it to list them\n$/);
+    const j = await (await get("/api/briefing?board=due&format=json", bearer)).json();
+    expect(j).toMatchObject({ schemaVersion: 1, limit: 10, cards: 5 });
+    expect(j.items[0].issueKey).toBe("ABC-111");
+    expect((await get("/api/briefing?board=due&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/briefing?board=due&limit=0", bearer)).status).toBe(400);
+    expect((await get("/api/briefing?board=bad", bearer)).status).toBe(400);
+    expect((await get("/api/briefing?board=due")).status).toBe(401);
+  });
+
   test("the same question within the cache time is computed once", async () => {
     const before = calls.length;
     await get("/api/diff?board=cache-me", bearer);
