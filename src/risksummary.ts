@@ -66,7 +66,7 @@ function readsOf(r: RiskInput, kind: ReadKind, state: "failed" | "truncated"): s
 }
 
 /** Why a scope has no history: its read failed, or it was not read. */
-const noHistoryWhy = (r: RiskInput, ids: string[]): string =>
+export const noHistoryWhy = (r: RiskInput, ids: string[]): string =>
   ids.length && ids.every((id) => readsOf(r, "history", "failed").includes(id)) ? HISTORY_FAILED : NO_HISTORY;
 
 /** With a history read for some scopes only: "unknown in A (…)" per reason, for the scopes without one. */
