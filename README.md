@@ -397,6 +397,24 @@ Not enough history  cycle time (1 done card with a known start; 5 needed)
 - A card in two scopes counts in its primary scope only, as in the flow section.
 - **Limits**: the counts see only the moves the changelogs record, so a gap in a changelog hides moves (and makes a cycle time or the status at a window's end unknown). The history is read with the scope's JQL as it matches now, so cards that have left the scope since are missing from the earlier windows, which can make the past look quieter than it was.
 
+##### Rework
+
+Reopened and Moved back above count moves for the whole scope. **Rework** follows them, per column and as shares, with the cards behind them:
+
+```
+Rework  moved back or reopened, against 11 earlier windows
+Back from Review  5 of 6 that left (83%): ABC-103, ABC-2001, ABC-2002, ABC-2003, ABC-2004; usual 0% to 17%: more than usual
+Reopened  1 of 4 done or reopened (25%): ABC-930; usual 0% to 20%: no notable change
+```
+
+- **Back**: a status change to an earlier column in the board's column order. A change between two statuses of one column is no move; a change to or from a status on no column is left out. Without a board there is no column order, so only the reopened share is given.
+- **The columns**: every board column except to-do columns (all statuses in the To Do category: going back from there is not rework) and done columns (all Done: the reopened share covers them). A move out of a Done status is a reopening, or the end of a done shorter than 24 hours, never a move back.
+- **The share of a column**: the cards with a move back out of it in the window, of the cards that left it for another column in the window, in either direction. A card that bounces several times counts once (`ABC-1 ×2` says how often; JSON has each card's `moves` and the columns it went back `to`).
+- **Reopened**: the cards reopened in the window (out of a done that counts: it lasted 24 hours or is still done, at any earlier time), of the cards done (such a done) or reopened in the window, each card once. These are the cards behind the Reopened count above.
+- **The verdict**, against the same share in the earlier windows of Compared with before that have a card leaving the column (a card done or reopened): *more* than usual when the window has at least 3 cards more than the highest earlier share would give on its cards (5 of 6 against at most 17%: 5 − 1 = 4), *fewer* when at least 3 fewer than the lowest would; else no notable change. Not enough history with fewer than 6 such windows, or when Compared with before has none. On a steady board a share is still flagged now and then by chance: a few percent of windows per direction in simulations, up to about 5% on busy boards (7-day windows, 15 cards a day, a fifth of them reopened). The rule is strict, so a rise is seldom caught in a 24-hour window on a small board: with 5 cards a day and moves back from Review doubled from 20% to 40%, under 1% of 24-hour windows and about half of 7-day windows were flagged. Use `--since 7d` for this question.
+- **Shown**: only the columns with a move back or a verdict (more first, then fewer, then the larger share; at most 3, then "and N more columns"), and reopened when a card was reopened or it has a verdict. With none, one line: `...: none (no card moved back; 0 of 5 done cards reopened)`. Every output that shows Compared with before shows it (text, brief, Markdown, the board, split and unified views, the viewer, HTML and the served page, MCP text); JSON has every judged column in `flow[].rework` (`columns[]`, `reopened`, and the earlier windows' counts in `earlier[]`).
+- **Gaps**: a gap in a card's changelog that may hide a move makes that window unknown: an earlier window is then left out of the usual range, and for this window the line names the cards (`unknown in the last 24h: a gap in the changelog of ABC-5 may hide moves`). A gap in any card's changelog makes the whole Rework window unknown, while Moved back above still shows its count of the moves recorded. Working days and hours change no count.
+
 ### Config file and saved views
 
 `jiradiff` reads the first of `./jiradiff.json` and `~/.config/jiradiff/config.json` (`$XDG_CONFIG_HOME/jiradiff/config.json` when that is set) that exists, or `--config <path>`. See [`jiradiff.example.json`](jiradiff.example.json).

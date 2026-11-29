@@ -21,7 +21,7 @@ import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -79,7 +79,7 @@ const report = sampleReport(
   },
   true,
   // The diff view shows "Compared with before" over earlier cards; the board view (docs/board.png) keeps the plain sample.
-  [...(view === "diff" ? trendCards() : []), ...(o.due ? dueCards() : [])],
+  [...(view === "diff" ? [...trendCards(), ...reworkCards()] : []), ...(o.due ? dueCards() : [])],
 );
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
 const viewer = new Viewer(report, new Painter("truecolor", theme), {
