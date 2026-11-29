@@ -528,6 +528,29 @@ export async function loadReport(
 }
 
 /**
+ * `jiradiff weekly`: the options of its report, the 7 days up to --until (default now). The start
+ * is fixed, so --since and --from are refused; the mode is always the net change.
+ */
+export function weeklyArgs(args: DiffArgs): DiffArgs {
+  if (args.since !== undefined || args.from !== undefined)
+    throw new UsageError(
+      "weekly covers the 7 days up to --until (default now); give the end with --until, not --since.",
+    );
+  return { ...args, since: "7d", until: args.until ?? args.to, to: undefined, log: undefined };
+}
+
+/** The report a weekly summary is made from (see weekly.ts): the normal report of its 7 days, with the history; no board extras. */
+export async function loadWeekly(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<Report> {
+  return (await loadReport(weeklyArgs(args), config, log, makeClient, opts)).report;
+}
+
+/**
  * `jiradiff explain KEY`: the scope with its history, the scope's baseline, and the card's
  * explanation at --until. The card comes from the window read (with comments), else from the
  * history read (one search for its comments, which also checks the scope), else from one search

@@ -27,12 +27,14 @@ import {
   loadColumnFlow,
   loadExplanation,
   loadReport,
+  loadWeekly,
   runChangedFields,
   runLookup,
   type ClientFactory,
   type DiffArgs,
 } from "./service.ts";
 import { VERSION } from "./version.ts";
+import { weeklyJson, weeklyMarkdown, weeklyText } from "./weekly.ts";
 
 /** Protocol versions this server speaks, newest first. */
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -312,6 +314,43 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "jira_weekly",
+    title: "Weekly summary",
+    description:
+      "One page on the last 7 days (up to `until`, default now) for a manager's staff meeting, from the same reads as jira_diff with since=7d: " +
+      "the period and its time zone; the risk lines (at risk, slow, changed; `unknown` with the reason where something could not be judged); " +
+      "the cards that moved to done; the cards with a due date at risk, slow for their column or stalled, each with its evidence in numbers; " +
+      "and the week against the weeks before (done, started, moved back, reopened, cycle time, in progress, each with its usual range; rework shares per column), " +
+      "then the Jira reads that failed or were cut. It says what the data shows, never why, and gives no advice. Read-only. " +
+      "format=text (default) is compact text for agents: a fixed line order, 'key value' pairs and '|' columns, lists capped with 'and N more'; " +
+      "json has every card; markdown is the page to paste into a document or chat.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        until: str("The end of the 7 days. Same formats as jira_diff's until. Default: now."),
+        timezone: WINDOW.timezone,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json", "markdown"], description: "Output format. Default text." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Stalled: in-progress cards with no change or comment for this many days (default 5, 0 turns it off).",
+        },
+        history: str("How far back the usual times and earlier weeks go, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+        max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "jira_blocked",
     title: "Blocked time by cause",
     description:
@@ -551,7 +590,8 @@ export class McpServer {
             instructions:
               "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_unplanned lists the cards started soon after creation, with evidence for you to judge; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
-              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause.",
+              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause; " +
+              "jira_weekly summarises the last 7 days for a staff meeting.",
           });
         }
         case "ping":
@@ -683,6 +723,19 @@ export class McpServer {
         });
         if (format === "json") return columnFlowJson(flows, tz, warnings);
         return explainToolText(columnFlowText(flows), warnings);
+      }
+      case "jira_weekly": {
+        const format = (text(a.format) ?? "text").toLowerCase();
+        if (!["text", "json", "markdown"].includes(format))
+          throw new UsageError(`Unknown format "${format}". Use text, json or markdown.`);
+        const report = await loadWeekly(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        return format === "json"
+          ? weeklyJson(report)
+          : format === "markdown"
+            ? weeklyMarkdown(report)
+            : weeklyText(report);
       }
       case "jira_blocked": {
         const format = text(a.format) ?? "text";

@@ -57,6 +57,7 @@ describe("MCP protocol", () => {
       "jira_unplanned",
       "jira_explain",
       "jira_flow",
+      "jira_weekly",
       "jira_blocked",
       "list_boards",
       "list_filters",
@@ -599,6 +600,28 @@ describe("MCP jira_diff with a history", () => {
     );
     expect((await flow({ jql: ["project = ABC"], history: "0" })).result).toMatchObject({ isError: true });
     expect((await flow({ jql: ["project = ABC"], format: "board" })).result.isError).toBe(true);
+
+    // jira_weekly: the same Jira requests as jira_diff over 7 days (each on a fresh server, so no
+    // history from the cache), and no more; the text for agents by default.
+    const asked = async (tool: string, args: Record<string, unknown>): Promise<[string[], string]> => {
+      calls.length = 0;
+      jqls.length = 0;
+      const r = ((await call(mcpServer(), tool, { jql: ["project = ABC"], ...args })) as any).result;
+      return [[...calls, ...jqls.map((j) => j.replace(/\d{4}\/\d\d\/\d\d \d\d:\d\d/g, "<time>"))], r.content[0].text];
+    };
+    const [diffAsked] = await asked("jira_diff", { since: "7d" });
+    const [weeklyAsked, weekly] = await asked("jira_weekly", {});
+    expect(weeklyAsked).toEqual(diffAsked);
+    expect(weekly).toMatch(/^weekly JQL: project = ABC \| period .* \(7d to now, UTC\) \| utc /);
+    expect(weekly).not.toContain("\nwatch unknown"); // At risk and Slow were judged; Changed is not the watch list's
+    expect(weekly).toContain("\nwatch due_date_at_risk 1\n  ABC-50 | due ");
+    expect(weekly).toContain("\nwatch stalled 1\n  ABC-50 | No activity for 10d");
+    expect(JSON.parse((await asked("jira_weekly", { format: "JSON" }))[1]).finished.count).toBe(0);
+    expect((await asked("jira_weekly", { format: "markdown" }))[1]).toStartWith("# Weekly summary: ");
+    expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], since: "1d" })) as any).result.isError).toBe(true);
+    expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], format: "board" })) as any).result.isError).toBe(
+      true,
+    );
 
     // --history 0: no history read, no flow.
     calls.length = 0;

@@ -15,6 +15,7 @@ import {
   loadColumnFlow,
   loadExplanation,
   loadReport,
+  loadWeekly,
   parseDisplay,
   positiveInt,
   runChangedFields,
@@ -33,6 +34,8 @@ import { blockedView } from "./render/blockedview.ts";
 import { flowView } from "./render/flowchart.ts";
 import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
+import { renderWeeklyPage } from "./render/weeklyhtml.ts";
+import { weeklyJson, weeklyMarkdown, weeklyText } from "./weekly.ts";
 import { runViewer } from "./tui.ts";
 import { HistoryCache } from "./collect.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
@@ -70,6 +73,12 @@ Usage
                                           Cards per column per day over the
                                           history: where work piles up, with
                                           findings (see "Cards per column")
+  jiradiff weekly [scope] [--until <time>] [-o markdown|text|json|html]
+                                          One page for a staff meeting: the 7
+                                          days to --until (default now): what
+                                          finished, what is slow, stalled or
+                                          at risk, and the week against the
+                                          weeks before. Markdown by default
   jiradiff blocked [scope] [--until <time>] [-o visual|text|json]
                                           Blocked time by cause over the
                                           history: per blocking issue, flags
@@ -245,6 +254,7 @@ Examples
   jiradiff -b 42 --format json --ignore-bots > diff.json
   jiradiff explain APP-311 -b 42 --format json
   jiradiff flow -b 42 --history 8w
+  jiradiff weekly -b 42 > week.md
   jiradiff blocked -b 42 --working-hours 09:00-17:00
 `;
 
@@ -440,6 +450,24 @@ async function runFlow(
   out(columnFlowText(flows));
 }
 
+async function runWeekly(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  // Markdown by default: made to paste into a document or a chat.
+  const format = parseFormat(args.format ?? "markdown");
+  if (rest.length)
+    throw new UsageError(`weekly takes no other words; give the scope with -b, -F, -p or -q, got "${rest.join(" ")}".`);
+  const report = await loadWeekly(args, config, log);
+  if (format === "json") return out(weeklyJson(report));
+  if (format === "html") return out(renderWeeklyPage(report));
+  if (format === "text") return out(weeklyText(report));
+  out(weeklyMarkdown(report));
+}
+
 async function runBlocked(
   args: Args,
   config: FileConfig,
@@ -553,7 +581,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", "blocked", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", "weekly", "blocked", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -609,7 +637,7 @@ export async function main(argv: string[]): Promise<number> {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "blocked"].includes(command)
+    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "weekly", "blocked"].includes(command)
       ? null
       : await runLookup(command, args, rest, log);
     if (lookup) {
@@ -623,6 +651,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (command === "serve") await runServe(args, config, path, log);
     else if (command === "explain") await runExplain(args, config, rest, out, log);
     else if (command === "flow") await runFlow(args, config, rest, out, log);
+    else if (command === "weekly") await runWeekly(args, config, rest, out, log);
     else if (command === "blocked") await runBlocked(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();

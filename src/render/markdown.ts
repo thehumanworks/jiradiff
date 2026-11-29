@@ -28,7 +28,7 @@ export interface MarkdownOptions {
  * break and cannot start a heading, list item or code fence): backslash, code, emphasis, link
  * brackets, table pipes and HTML angle brackets. Without `[` no text can make a link.
  */
-const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
+export const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
 
 /** An issue's link: the configured site and the key, never a URL from Jira. */
 const issueLink = (r: Report, key: string): string => `[${esc(key)}](${r.site}/browse/${encodeURIComponent(key)})`;

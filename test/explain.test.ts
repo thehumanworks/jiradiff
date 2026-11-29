@@ -811,6 +811,31 @@ describe("jiradiff explain", () => {
       globalThis.fetch = fetch0;
     }
   });
+
+  test("prints Markdown by default from the reads of a 7-day report, and no more; refuses --since", async () => {
+    const fetch0 = globalThis.fetch;
+    try {
+      const calls = fakeJira();
+      const until = ["-b", "1", "--until", "2026-11-28T09:00:00Z", "--stalled-days", "0"];
+      const diff = await run(["-b", "1", "--until", "2026-11-28T09:00:00Z", "--stalled-days", "0", "--since", "7d"]);
+      expect(diff.code).toBe(0);
+      const asked = calls.splice(0);
+      const md = await run(["weekly", ...until]);
+      expect([md.code, md.err]).toEqual([0, ""]);
+      expect(calls).toEqual(asked);
+      expect(md.out).toStartWith(
+        "# Weekly summary: Team board (board 1)\n\n_Sat 21 Nov 2026 09:00 → Sat 28 Nov 2026 09:00 (7d, UTC)_\n",
+      );
+      expect((await run(["weekly", ...until, "-o", "text"])).out).toStartWith("weekly Team board (board 1) | period ");
+      expect(JSON.parse((await run(["weekly", ...until, "-o", "json"])).out)).toMatchObject({ schemaVersion: 1 });
+      expect((await run(["weekly", ...until, "-o", "html"])).out).toContain("<h1>Weekly summary</h1>");
+      const since = await run(["weekly", ...until, "--since", "monday"]);
+      expect([since.code, since.err]).toEqual([2, expect.stringContaining("weekly covers the 7 days up to --until")]);
+      expect((await run(["weekly", "extra", ...until])).code).toBe(2);
+    } finally {
+      globalThis.fetch = fetch0;
+    }
+  });
 });
 
 const GOLDEN = `card APP-311 | Checkout fails on retry | Bug | High | assignee Sam Lee
