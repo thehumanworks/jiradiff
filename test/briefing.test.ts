@@ -34,6 +34,19 @@ const events = [
       hist(T0 + 5 * H, [statusItem("4", "2")]),
     ],
   }),
+  // Reopened and done again in the window: no attention item (done at both ends), but rework counts it.
+  issue({
+    id: "123",
+    key: "ABC-123",
+    summary: "Translate the help pages",
+    status: { id: "4", name: "Done", category: "done" },
+    histories: [
+      hist(T0 - 50 * H, [statusItem("1", "2")]),
+      hist(T0 - 40 * H, [statusItem("2", "4")]),
+      hist(T0 + 5 * H, [statusItem("4", "2")]),
+      hist(T0 + 8 * H, [statusItem("2", "4")]),
+    ],
+  }),
 ];
 
 const rich = (): Report =>
@@ -52,16 +65,18 @@ describe("briefing", () => {
         "At risk | attention | 1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): ABC-111, ABC-112, ABC-115",
         "Slow | attention | 3 slow for their column (2 in In Progress, 1 in Review): ABC-106, ABC-107, ABC-103; 1 stalled (named above); 2 blocked or flagged in the window: ABC-121, ABC-120",
         "Changed | attention | against the earlier 24h windows: in progress at the end more than usual (10; usual 0 to 3; as in the previous 24h)",
-        "cards 9 with a risk, most serious first",
+        "cards 10 with a risk, most serious first",
         "1 | ABC-111 | Renew the payment provider certificate | Bob Ray | due 24 Nov; overdue",
         "2 | ABC-112 | Ship the holiday banner | Ann Lee | due 27 Nov; half the comparable cards took until 28 Nov or later: likely late",
         "3 | ABC-115 | Export invoices for the auditors | Cara Diaz | due 29 Nov; half the comparable cards took until 27 Nov or later, the slowest of them until 1 Dec or later: at risk",
         "4 | ABC-121 | Fix the red report line | unassigned | Flagged: Impediment; since 2026-11-25T16:00Z",
         "5 | ABC-120 | Rotate the API keys | Ann | blocked: Status is now Blocked; since 2026-11-25T15:00Z",
-        "6 | ABC-106 | Migrate the audit log to the new storage cluster | Dan Moss | stalled: No activity for 10d · 13d in column In Progress; usual 1d to 2d 17h; last activity 2026-11-16T12:00Z",
+        "6 | ABC-106 | Migrate the audit log to the new storage cluster | Dan Moss | stalled: No activity for 10d · 13d in column In Progress; usual 22h to 2d 10h; last activity 2026-11-16T12:00Z",
         "7 | ABC-107 | Retry failed payment webhooks | Ann Lee | slow: 6d 4h in Review over 2 visits; usual 1d to 2d",
-        "8 | ABC-103 | Move billing jobs to the new queue | unassigned | slow: 4d 20h in In Progress over 2 visits; usual 1d to 2d 17h",
+        "8 | ABC-103 | Move billing jobs to the new queue | unassigned | slow: 4d 20h in In Progress over 2 visits; usual 22h to 2d 10h",
         "9 | ABC-122 | Send the welcome email | Ann | Reopened: Done → In Progress",
+        // Not in the report's issues (no net change): rework gives its key, not its title.
+        "10 | ABC-123 | - | unassigned | reopened in the window; rework: 2 of 3 done or reopened (67%)",
         "",
       ].join("\n"),
     );
@@ -84,12 +99,12 @@ describe("briefing", () => {
     const text = briefingText(rich(), 3);
     expect(text.split("\n").filter((l) => /^\d+ \| /.test(l))).toHaveLength(3);
     expect(text).toContain(
-      "\nand 6 more cards (1 blocked, 1 flagged, 1 stalled, 2 slow, 1 reopened) | limit 3; raise it to list them\n",
+      "\nand 7 more cards (1 blocked, 1 flagged, 1 stalled, 2 slow, 2 reopened) | limit 3; raise it to list them\n",
     );
     // A slow card also flagged counts once, as flagged.
     const r = rich();
     r.attention.push({ ...r.attention.find((a) => a.issueKey === "ABC-107")!, code: "flagged", message: "Flagged" });
-    expect(briefing(r, 3).more).toEqual({ blocked: 1, flagged: 2, stalled: 1, slow: 1, reopened: 1 });
+    expect(briefing(r, 3).more).toEqual({ blocked: 1, flagged: 2, stalled: 1, slow: 1, reopened: 2 });
     const j = JSON.parse(briefingJson(rich(), 3));
     expect(Object.keys(j)).toEqual([
       "schemaVersion",
@@ -102,15 +117,16 @@ describe("briefing", () => {
       "items",
       "more",
       "unknown",
+      "reopenedUnknown",
       "reads",
       "warnings",
     ]);
     expect(j).toMatchObject({
       schemaVersion: 1,
       window: { since: "2026-11-25T12:00:00+00:00", timezone: "UTC" },
-      cards: 9,
+      cards: 10,
       limit: 3,
-      more: { blocked: 1, flagged: 1, stalled: 1, slow: 2, reopened: 1 },
+      more: { blocked: 1, flagged: 1, stalled: 1, slow: 2, reopened: 2 },
       unknown: [],
       reads: [],
     });
@@ -163,13 +179,25 @@ describe("briefing", () => {
       "the history read was cut at --history-max",
     ])
       expect(text).toContain(`\nread | Team board (board 1) | ${w}\n`);
-    expect(briefingText({ ...r, attention: [], reads: [{ scopeId: "board:1", stalled: "failed" }] })).toContain(
-      "\ncards none found in what could be judged;",
-    );
-    // Only the single all-clear line, and every read whole: none with a risk.
-    const clear: Report = {
+    // No card found: the line says so only for what could be judged.
+    const quiet = (rework?: NonNullable<Report["flow"]>[number]["rework"]): Report => ({
       ...r,
       attention: [],
+      flow: r.flow!.map((f) => ({ ...f, rework })),
+    });
+    expect(briefingText({ ...quiet(), reads: [{ scopeId: "board:1", stalled: "failed" }] })).toContain(
+      "\ncards none found in what could be judged;",
+    );
+    // A changelog gap leaves the reopened cards unknown: said, and no all-clear.
+    const gap = quiet({ ...r.flow![0]!.rework!, reopened: null, gapCards: ["ABC-5"] });
+    expect(briefingText(gap)).toContain(
+      "\ncards none found in what could be judged; see the lines above and below\n" +
+        "not judged | Reopened | Team board (board 1): a gap in the changelog of ABC-5 may hide a reopening\n",
+    );
+    expect(briefing(gap).reopenedUnknown).toEqual([{ scopeId: "board:1", issueKeys: ["ABC-5"] }]);
+    // Only the single all-clear line, and every read whole: none with a risk.
+    const clear: Report = {
+      ...quiet(),
       summary: {
         ...r.summary,
         risk: [{ question: "all", level: "ok", label: "Risk", text: ALL_CLEAR, issueKeys: [] }],

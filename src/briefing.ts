@@ -3,15 +3,17 @@
 //
 // - The risk summary lines first, as every output prints them (risksummary.ts).
 // - Then one item per card with a risk: due date overdue, likely late or at risk; became blocked
-//   or flagged in the window; stalled; slow for its column; reopened in the window. Each risk
-//   carries its evidence, the attention item's message (days in the column against the usual,
-//   the due date against the forecast, the time without activity), and since when where the
-//   report knows it.
+//   or flagged in the window; stalled; slow for its column; reopened in the window (the
+//   attention item, and the cards behind the reopened share of Rework, `flow[].rework`). Each
+//   risk carries its evidence, the attention item's message (days in the column against the
+//   usual, the due date against the forecast, the time without activity) or the rework count,
+//   and since when where the report knows it.
 // - Most serious first: by the card's worst risk (KIND_RANK), then by that risk's place in the
 //   attention list (due dates by risk and day, slow cards by ratio, stalled cards by time).
 // - At most `limit` items, then one line that counts the rest by their worst risk.
 // - Never an all-clear over what could not be judged: the unknown lines are named again, and
-//   every Jira read that failed or was cut gets a line in words.
+//   every Jira read that failed or was cut gets a line in words, as does a scope whose reopened
+//   cards a changelog gap leaves unknown.
 // - Text for agents (briefingText) is built from cleanReport and `cell`; the JSON (briefingJson)
 //   keeps the raw Jira text, as the report's JSON does.
 
@@ -22,6 +24,7 @@ import type { DueRiskKind } from "./forecast.ts";
 import { cleanReport } from "./render/clean.ts";
 import { jsonWithTimes } from "./render/json.ts";
 import type { Report } from "./report.ts";
+import { reworkParts } from "./rework.ts";
 import type { RiskLine, RiskQuestion } from "./risksummary.ts";
 
 /** The risks a briefing lists: the due-date risks of an attention item, and the other risks. */
@@ -93,6 +96,8 @@ export interface Briefing {
   more: Partial<Record<BriefingKind, number>>;
   /** The questions of the risk summary that were not (fully) judged: their line says why. */
   unknown: RiskQuestion[];
+  /** Scopes whose reopened cards are unknown: a gap in these cards' changelogs may hide a reopening in the window (`flow[].rework.gapCards`). */
+  reopenedUnknown: Array<{ scopeId: string; issueKeys: string[] }>;
   /** The Jira reads that failed or were cut, as in the report. */
   reads: ScopeReads[];
   warnings: string[];
@@ -111,6 +116,26 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
   const byKey = new Map(r.issues.map((d) => [d.key, d]));
   // Per card: its item, and the attention list's index of each risk (for ties in rank).
   const cards = new Map<string, { item: BriefingItem; index: Map<BriefingRisk, number> }>();
+  const add = (
+    a: Pick<BriefingItem, "issueKey" | "summary" | "url" | "assignee" | "scopeId">,
+    risk: BriefingRisk,
+    i: number,
+  ): void => {
+    const card = cards.get(a.issueKey) ?? {
+      item: {
+        issueKey: a.issueKey,
+        summary: a.summary,
+        url: a.url,
+        assignee: a.assignee,
+        scopeId: a.scopeId,
+        risks: [],
+      },
+      index: new Map<BriefingRisk, number>(),
+    };
+    card.item.risks.push(risk);
+    card.index.set(risk, i);
+    cards.set(a.issueKey, card);
+  };
   r.attention.forEach((a, i) => {
     const kind: BriefingKind | null =
       a.code === "due_date_at_risk" && a.risk && a.risk in KIND_RANK
@@ -130,22 +155,28 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
         : (kind === "blocked" && change?.fieldId === "status") || kind === "flagged"
           ? change?.lastAt
           : undefined;
-    const card = cards.get(a.issueKey) ?? {
-      item: {
-        issueKey: a.issueKey,
-        summary: a.summary,
-        url: a.url,
-        assignee: a.assignee,
-        scopeId: a.scopeId,
-        risks: [] as BriefingRisk[],
-      },
-      index: new Map<BriefingRisk, number>(),
-    };
-    const risk: BriefingRisk = { kind, message: a.message, ...(since !== undefined ? { since } : {}) };
-    card.item.risks.push(risk);
-    card.index.set(risk, i);
-    cards.set(a.issueKey, card);
+    add(a, { kind, message: a.message, ...(since !== undefined ? { since } : {}) }, i);
   });
+  // Rework's reopened cards: a done that counts (24 hours, or still done) reopened in the window.
+  for (const f of r.flow ?? []) {
+    const row = f.rework?.reopened;
+    for (const c of row?.cards ?? []) {
+      if (cards.get(c.issueKey)?.item.risks.some((k) => k.kind === "reopened")) continue;
+      const d = byKey.get(c.issueKey);
+      const times = c.moves > 1 ? ` ${c.moves} times` : "";
+      add(
+        {
+          issueKey: c.issueKey,
+          summary: d?.summary ?? "",
+          url: c.url,
+          assignee: d?.assignee ?? null,
+          scopeId: d?.primaryScopeId ?? f.scopeId,
+        },
+        { kind: "reopened", message: `reopened in the window${times}; rework: ${reworkParts(row!)[0]}` },
+        r.attention.length,
+      );
+    }
+  }
   // Each card's risks worst first (ties in list order); cards by their worst risk, then its place in the list.
   const ranked = [...cards.values()]
     .map((c) => {
@@ -170,6 +201,9 @@ export function briefing(r: Report, limit = BRIEFING_LIMIT): Briefing {
     items: ranked.slice(0, limit),
     more,
     unknown: r.summary.risk.filter((l) => l.level === "unknown").map((l) => l.question),
+    reopenedUnknown: (r.flow ?? []).flatMap((f) =>
+      f.rework?.gapCards?.length ? [{ scopeId: f.scopeId, issueKeys: f.rework.gapCards }] : [],
+    ),
     reads: r.reads ?? [],
     warnings: r.warnings,
   };
@@ -210,7 +244,7 @@ export function briefingText(report: Report, limit = BRIEFING_LIMIT): string {
   if (b.cards) L.push(`cards ${b.cards} with a risk, most serious first`);
   else
     L.push(
-      b.unknown.length || b.reads.length
+      b.unknown.length || b.reads.length || b.reopenedUnknown.length
         ? "cards none found in what could be judged; see the lines above and below"
         : "cards none with a risk",
     );
@@ -229,6 +263,10 @@ export function briefingText(report: Report, limit = BRIEFING_LIMIT): string {
   const unknown = b.risk.filter((l) => l.level === "unknown").map((l) => l.label);
   if (unknown.length)
     L.push(`not judged | ${unknown.join(", ")} | not fully judged (the line says why): cards may be missing`);
+  for (const x of b.reopenedUnknown)
+    L.push(
+      `not judged | Reopened | ${cell(title(x.scopeId))}: a gap in the changelog of ${x.issueKeys.map(cell).join(", ")} may hide a reopening`,
+    );
   for (const x of b.reads) for (const w of readWords(x)) L.push(`read | ${cell(title(x.scopeId))} | ${w}`);
   for (const w of b.warnings) L.push(`warning ${cell(w)}`);
   return `${L.join("\n")}\n`;
