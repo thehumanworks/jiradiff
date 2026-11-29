@@ -187,7 +187,7 @@ describe("forecastCard", () => {
     expect(risks.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
     expect(risks.map((r) => duePhrase(r, stuck, "UTC"))).toEqual([
       "due 6 Dec; half the comparable cards took until 8 Dec or later: likely late",
-      "due 7 Dec; half the comparable cards took until 8 Dec or later, the slowest of them until 18 Dec or later: at risk",
+      "due 7 Dec; half the comparable cards took until 7 Dec or later, the slowest of them until 18 Dec or later: at risk",
       "due 17 Dec; half the comparable cards took until 8 Dec or later, the slowest of them until 18 Dec or later: at risk",
       "due 18 Dec; the slowest comparable cards took until 18 Dec or later; comparable cards are still open, so it could go either way: risk unknown",
     ]);
@@ -224,7 +224,8 @@ describe("forecastCard", () => {
     const rm = ["2026-11-25", "2026-11-26", "2026-12-02", "2026-12-03"].map((d) => dueRisk(mixed, d, "UTC")!);
     expect(rm.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
     expect(duePhrase(rm[1]!, mixed, "UTC")).toBe(
-      "due 26 Nov; half the comparable cards took until 27 Nov or later, the slowest of them until 3 Dec or later: at risk",
+      // The earliest p50 is 27 Nov 00:00, the end of the due day: on time, so shown as 26 Nov.
+      "due 26 Nov; half the comparable cards took until 26 Nov or later, the slowest of them until 3 Dec or later: at risk",
     );
     // None done yet.
     const allOpen = forecastCard(card(), base(range(10, (i) => open(10 + i))), BOARD.columns, NOW, statuses)!;
@@ -404,7 +405,7 @@ describe("dueRisk", () => {
     expect([at1("2026-11-30"), at1("2026-12-01"), at1("2026-12-02")]).toEqual(["at_risk", "unknown", "on_track"]);
     const w = wide();
     expect(duePhrase(dueRisk(w, "2026-12-02", TZ)!, w, TZ)).toBe(
-      "due 2 Dec; about 85% of the comparable cards were done by 3 Dec: on track",
+      "due 2 Dec; about 85% of the comparable cards were done by 2 Dec: on track", // the p85 is the end of 2 Dec
     );
     expect(dueRisk(f(end, end), null, TZ)).toBeNull();
     expect(dueRisk(null, "2026-12-01", TZ)).toBeNull();
@@ -420,6 +421,15 @@ describe("dueRisk", () => {
       "likely_late",
       "due 1 Dec; half the comparable cards took until 3 Dec or later: likely late",
     ]);
+    // A percentile exactly at the end of the due day is on time for its share: shown as the due day, not the next.
+    const atEnd = f(end, end + D);
+    expect(duePhrase(dueRisk(atEnd, "2026-12-01", TZ)!, atEnd, TZ)).toBe(
+      "due 1 Dec; likely done 1 Dec to 3 Dec: at risk",
+    );
+    const bothAtEnd = f(end, end);
+    expect(duePhrase(dueRisk(bothAtEnd, "2026-12-01", TZ)!, bothAtEnd, TZ)).toBe(
+      "due 1 Dec; likely done 1 Dec: on track",
+    );
     const o = dueRisk(f(end, end, end + H), "2026-12-01", TZ)!;
     expect(duePhrase(o, g, TZ)).toBe("due 1 Dec; overdue");
     // Both ends on one day: said once. Names from Jira are sanitised.
