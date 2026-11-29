@@ -11,9 +11,10 @@ import type { StatusCategory } from "../types.ts";
 import { clip, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
 import { usualPhrase } from "../flow.ts";
 import { formatElapsed } from "../time.ts";
-import { plural } from "./common.ts";
+import { dayOf, plural } from "./common.ts";
 import { compose, scopeRule, type Part } from "./visual.ts";
 import { renderText } from "./text.ts";
+import { cleanReport } from "./clean.ts";
 
 export type CardKind = "added" | "moved" | "changed" | "gone" | "same";
 
@@ -177,15 +178,15 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       // Stalled or slow: unchanged, so drawn like an unchanged card, with its attention mark, how
       // long it has been quiet, and its time in the column against the usual.
       const f = d.flow?.verdict === "slow" ? d.flow : null;
-      const time = f ? `${formatElapsed(f.seconds)}${f.visits > 1 ? ` ×${f.visits}` : ""}` : null;
+      const time = f ? `${formatElapsed(f.seconds, dayOf(r))}${f.visits > 1 ? ` ×${f.visits}` : ""}` : null;
       const range = f
-        ? usualPhrase(f.usual)
+        ? usualPhrase(f.usual, dayOf(r))
             .replace(" to ", "–")
             .replace(/^usual /, "")
         : null;
       const rest = [
         dueItem ? dueNote(dueItem.message) : null,
-        d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null,
+        d.stalled ? `no activity ${formatElapsed(d.stalled.seconds, dayOf(r))}` : null,
         d.assignee ?? "Unassigned",
       ];
       place(end, {
@@ -214,7 +215,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
             ? (st.steps.find((s) => s.columnSeconds !== undefined)?.columnSeconds ?? null)
             : null;
       // "6d 4h in column Review" says where the card came from, and comes first so a narrow card keeps it.
-      const time = seconds === null || start === null ? undefined : formatElapsed(seconds);
+      const time = seconds === null || start === null ? undefined : formatElapsed(seconds, dayOf(r));
       place(end, {
         ...base,
         kind: "moved",
@@ -236,7 +237,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     const k = col(c.statusId, c.status);
     if (k === null && !byStatus) continue; // Not shown on the board in Jira either.
     place(k, {
-      key: c.key,
+      key: sanitize(c.key, true),
       summary: sanitize(c.summary, true),
       url: c.url,
       kind: "same",
@@ -641,7 +642,8 @@ export interface BoardRenderOptions {
 }
 
 /** The report as boards, for printing. */
-export function renderBoards(report: Report, p: Painter, o: BoardRenderOptions): string {
+export function renderBoards(raw: Report, p: Painter, o: BoardRenderOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   // The untrimmed report: renderText trims it the same way, and folds due dates from all of them.
   const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });

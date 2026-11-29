@@ -47,6 +47,7 @@ import {
 import { buildReport, type Mode, type Report } from "./report.ts";
 import { resolveScopes, scopeTitle } from "./scope.ts";
 import { assertTimeZone, formatDateTime, parseDuration, parseTime } from "./time.ts";
+import { clockOf, parseWorkingDays, parseWorkingHours, type Weekday, type WorkingTime } from "./workingtime.ts";
 import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
 
 /** The options a diff or a lookup takes, named as on the command line. */
@@ -62,6 +63,9 @@ export interface DiffArgs {
   until?: string;
   to?: string;
   tz?: string;
+  "working-days"?: string;
+  "working-hours"?: string;
+  "working-tz"?: string;
   fields?: string[];
   exclude?: string[];
   "all-fields"?: boolean;
@@ -147,6 +151,12 @@ export interface Settings {
   history: number;
   /** Cards per scope the history read takes at most. */
   historyMax: number;
+  /**
+   * Working time, when --working-days or --working-hours (or the config's workingDays,
+   * workingHours) turn it on: the days and hours, and the zone if one was given. Without a zone
+   * the Jira profile's applies (see `load`). Absent: calendar time.
+   */
+  working?: { days: Weekday[]; hours: { start: string; end: string } | null; timezone?: string };
 }
 
 export const DEFAULT_STALLED_DAYS = 5;
@@ -185,15 +195,37 @@ export function stalledDaysToCheck(
   selector: FieldSelector,
   untilIsNow: boolean,
   warnings: string[],
+  working = false,
 ): number {
   if (!days || !selector(PSEUDO_FIELDS.stalled)) return 0;
   if (!untilIsNow) {
     warnings.push(
-      `Stalled work (no activity for ${days} days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`,
+      `Stalled work (no activity for ${days} ${working ? "working " : ""}days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`,
     );
     return 0;
   }
   return days;
+}
+
+/**
+ * The working week from the options: --working-days (default mon-fri when only hours are given;
+ * "off" for calendar time), --working-hours, --working-tz; each falls back to the view, then the
+ * top level of the config file. Undefined: calendar time. Working hours given on the command line
+ * win over working days "off" from the config (the days are then mon-fri).
+ */
+export function workingFrom(args: DiffArgs, view: ViewConfig, config: FileConfig): Settings["working"] {
+  const off = (v: string | undefined): boolean => v !== undefined && /^(off|none|calendar)$/i.test(v.trim());
+  const cliHours = args["working-hours"];
+  let days = args["working-days"] ?? optString(view.workingDays ?? config.workingDays);
+  if (args["working-days"] === undefined && off(days) && cliHours !== undefined && !off(cliHours)) days = undefined;
+  const hours = cliHours ?? optString(view.workingHours ?? config.workingHours);
+  const zone = args["working-tz"] ?? view.workingTimezone ?? config.workingTimezone;
+  if (off(days) || (days === undefined && (hours === undefined || off(hours)))) return undefined;
+  return {
+    days: parseWorkingDays(days ?? "mon-fri"),
+    hours: hours === undefined || off(hours) ? null : parseWorkingHours(hours),
+    ...(zone ? { timezone: assertTimeZone(zone) } : {}),
+  };
 }
 
 export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: boolean): Settings {
@@ -259,8 +291,12 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
     ),
     history: historyMs(args.history ?? optString(view.history ?? config.history)),
     historyMax: positiveInt(args["history-max"], "--history-max", DEFAULT_HISTORY_MAX, 1),
+    ...withWorking(workingFrom(args, view, config)),
   };
 }
+
+const withWorking = (w: Settings["working"]): { working?: NonNullable<Settings["working"]> } =>
+  w ? { working: w } : {};
 
 /** `--since last-visit`: only the web view knows the last visit (a browser cookie), so it resolves it first. */
 export function isLastVisit(spec: string | undefined): boolean {
@@ -320,6 +356,8 @@ export async function load(
   opts: LoadOptions = {},
 ): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
+  if (!settings.working && args["working-tz"] !== undefined)
+    log("--working-tz has no effect without --working-days or --working-hours: durations are calendar time.");
   positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
   if (isLastVisit(settings.sinceSpec)) {
     throw new UsageError(
@@ -349,13 +387,18 @@ export async function load(
     defaultExclude: settings.defaultExclude,
   });
   const untilIsNow = until >= now;
-  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings);
+  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings, !!settings.working);
+  // Working time is the team's: in the zone given for it, else the Jira profile's (not --tz, which is only for display).
+  const working: WorkingTime | undefined = settings.working
+    ? { ...settings.working, timezone: settings.working.timezone ?? assertTimeZone(me.timeZone || "UTC") }
+    : undefined;
   const collected = await collect(client, scopes, {
     since,
     until,
     jiraTimeZone: me.timeZone || "UTC",
     maxIssues: positiveInt(args["max-issues"], "--max-issues", 2000, 1),
     stalledDays,
+    ...(working ? { stalledDayMs: clockOf(working).dayMs } : {}),
   });
   warnings.push(...collected.warnings);
 
@@ -414,6 +457,7 @@ export async function load(
     me: me.accountId,
     stalledDays,
     jiraTimeZone: me.timeZone || "UTC",
+    ...(working ? { working } : {}),
   };
   return {
     client,
@@ -499,6 +543,7 @@ export async function loadExplanation(
       statuses: l.ctx.statuses,
       since: h?.since ?? l.ctx.until,
       truncated: h?.truncated,
+      ...(l.ctx.working ? { clock: clockOf(l.ctx.working) } : {}),
     });
     const forecast = forecastCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses);
     const explanation = explainCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses, {

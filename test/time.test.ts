@@ -58,7 +58,7 @@ describe("zones and formats", () => {
   });
 
   test("formatElapsed rounds down and drops zero parts", () => {
-    expect([0, 59, 45 * 60, 3600, 12_000, 86_400, 6 * 86_400 + 4 * 3600 + 3599].map(formatElapsed)).toEqual([
+    expect([0, 59, 45 * 60, 3600, 12_000, 86_400, 6 * 86_400 + 4 * 3600 + 3599].map((s) => formatElapsed(s))).toEqual([
       "<1m",
       "<1m",
       "45m",
@@ -66,6 +66,13 @@ describe("zones and formats", () => {
       "3h 20m",
       "1d",
       "6d 4h",
+    ]);
+    // A working day of 8 hours: "1d 2h" is 10 working hours; under a day as before.
+    expect([3600 * 7 + 1800, 8 * 3600, 10 * 3600 + 3599, 3 * 8 * 3600].map((s) => formatElapsed(s, 8 * 3600))).toEqual([
+      "7h 30m",
+      "1d",
+      "1d 2h",
+      "3d",
     ]);
   });
 

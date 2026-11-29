@@ -13,6 +13,7 @@ import {
   WEEK_MS,
 } from "../src/trend.ts";
 import type { IssueRecord, Scope } from "../src/types.ts";
+import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
 import { BOARD, context, H, hist, issue, STATUSES, statusItem, T0 } from "./helpers.ts";
 
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
@@ -125,6 +126,38 @@ describe("scope comparison", () => {
   ];
   const opts = { since: T0, until: T0 + D, historySince: T0 + D - 12 * WEEK_MS, truncated: false, statuses };
   const done = (t: ReturnType<typeof scopeTrend>) => t.measures.find((m) => m.measure === "done")!;
+
+  test("working time: cycle times on the working clock, a change of one working day, windows on the calendar", () => {
+    // Done around Thursday 00:00 each week. Before: started Wednesday 09:00, 8 working hours of
+    // 09:00 to 17:00 (15h on the calendar). Now: started Tuesday 09:00, 16 working hours (39h).
+    const nine = clockOf({
+      days: parseWorkingDays("mon-fri"),
+      hours: { start: "09:00", end: "17:00" },
+      timezone: "UTC",
+    });
+    const cards = [
+      ...Array.from({ length: 11 }, (_, k) => doneAt(`W${k}`, T0 + D / 2 - (k + 1) * WEEK_MS, 6, 15 * H)).flat(),
+      ...doneAt("NOW", T0 + D / 2, 6, 39 * H),
+    ];
+    const t = scopeTrend(cards, BOARD.columns, { ...opts, clock: nine });
+    const cycle = t.measures.find((m) => m.measure === "cycle_time")!;
+    // 8 working hours more is a working day beyond the range: higher (a calendar day would not be).
+    expect(cycle).toMatchObject({ value: 16 * 3600, usual: { low: 8 * 3600, high: 8 * 3600 }, verdict: "higher" });
+    expect(cycle.text).toContain("2d");
+    expect(t.daySeconds).toBe(8 * 3600);
+    expect(t.earlier.map((w) => w.until - w.since)).toEqual(Array(11).fill(D));
+    expect(trendHeading(t)).toMatch(
+      /^the last 24h of calendar time against 11 earlier 24h windows at the same time of the week; cycle times in working time;/,
+    );
+    // Across a weekend: started Friday 00:00, done Wednesday 19:00 to Thursday 00:00 is 3d 19h to
+    // 4d of Mon to Fri (median 3d 21h 30m), not 5d 19h to 6d.
+    const monFri = clockOf({ days: parseWorkingDays("mon-fri"), hours: null, timezone: "UTC" });
+    const weekend = scopeTrend(doneAt("NOW", T0 + D / 2, 6, 6 * D), BOARD.columns, { ...opts, clock: monFri });
+    expect(weekend.current.cycleMedianSeconds).toBe(93.5 * 3600);
+    expect(scopeTrend(doneAt("NOW", T0 + D / 2, 6, 6 * D), BOARD.columns, opts).current.cycleMedianSeconds).toBe(
+      141.5 * 3600,
+    );
+  });
 
   test("same time of the week for a day; fewer done is attention; text says what changed", () => {
     const t = scopeTrend(history(2), BOARD.columns, opts);

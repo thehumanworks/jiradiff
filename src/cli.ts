@@ -24,7 +24,7 @@ import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
-import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
+import { detectDepth, detectTheme, Painter, sanitize, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
 import { flowView } from "./render/flowchart.ts";
@@ -97,6 +97,16 @@ Window (the diff is from --since to --until)
                             Relative --since values count back from --until.
       --tz <zone>           Time zone to read and show times. Default: config,
                             then the API user's Jira profile time zone
+
+Working time (default: calendar time, every hour counts)
+      --working-days <d>    Count durations on these days only, e.g. mon-fri,
+                            sun-thu or mon,tue,thu (off: calendar time)
+      --working-hours <h>   ... and within these hours, e.g. 09:00-17:00; a
+                            day "d" is then one working day (8h here).
+                            Alone, the days are mon-fri
+      --working-tz <zone>   The team's zone for the days and hours (default:
+                            config workingTimezone, then the Jira profile's;
+                            not --tz). Holidays are not known
 
 Fields (names, ids, cf[123], globs like "Date-In*", or groups)
   -f, --fields <list>       Show only these, e.g. status,assignee,duedate,@people
@@ -227,6 +237,9 @@ const OPTIONS = {
   until: { type: "string", short: "u" },
   to: { type: "string" },
   tz: { type: "string" },
+  "working-days": { type: "string" },
+  "working-hours": { type: "string" },
+  "working-tz": { type: "string" },
   fields: { type: "string", short: "f", multiple: true },
   exclude: { type: "string", short: "x", multiple: true },
   "all-fields": { type: "boolean" },
@@ -515,8 +528,9 @@ export async function main(argv: string[]): Promise<number> {
   const out = (s: string): void => {
     process.stdout.write(s.endsWith("\n") ? s : `${s}\n`);
   };
+  // Warnings, errors and progress quote Jira text (names, JQL, error messages): clean them for the terminal.
   const log = (s: string): void => {
-    process.stderr.write(`${s}\n`);
+    process.stderr.write(`${sanitize(s)}\n`);
   };
   try {
     const { values: args, positionals } = parseArgs({

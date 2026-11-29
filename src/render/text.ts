@@ -19,7 +19,19 @@ import {
   trendSeries,
   trendValue,
 } from "../trend.ts";
-import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
+import {
+  clockLine,
+  dayOf,
+  describeChange,
+  describeColumn,
+  plural,
+  scopeTags,
+  textLines,
+  timeSuffix,
+  truncate,
+  when,
+} from "./common.ts";
+import { cleanReport } from "./clean.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -169,13 +181,13 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
     if (f.compare) out.push(...compareLines(f.compare, title));
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
-        ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }).replace(/^usual /, "")} (${plural(c.n, "card")})`
+        ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }, dayOf(r)).replace(/^usual /, "")} (${plural(c.n, "card")})`
         : `${c.column} not enough history (${c.n} of ${f.minCards} done cards)`,
     );
     const head = `usual = the middle half of cards done in the last ${historyLength(f.historyDays)}${f.truncated ? ` (${f.issuesRead} cards read, cut at --history-max)` : ""}`;
     out.push({ label: `Flow${title}`, text: `${head}: ${cols.length ? cols.join(" · ") : "not enough history"}` });
     if (f.fast.length) {
-      const shown = f.fast.slice(0, FAST_SHOWN).map((c) => `${c.issueKey} ${fastPhrase(c)}`);
+      const shown = f.fast.slice(0, FAST_SHOWN).map((c) => `${c.issueKey} ${fastPhrase(c, dayOf(r))}`);
       const more = moreThan(f.fast.length, FAST_SHOWN);
       out.push({ label: "Passed quickly", text: `${shown.join(" · ")}${more}` });
     }
@@ -203,7 +215,7 @@ export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
   if (t.limit) {
     const now = t.measures
       .filter((m) => m.value !== null)
-      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value)}`);
+      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value, t.daySeconds)}`);
     return [{ label, text: `not enough history: ${t.limit}. This ${len}: ${now.join(" · ")}` }];
   }
   const changed = t.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
@@ -228,7 +240,7 @@ export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
     ...changed.map(
       (m): FlowLine => ({
         label: trendLabel(m.measure),
-        text: `${sparkline(trendSeries(t, m.measure), m.value)}  ${measureDetail(m, len)}`,
+        text: `${sparkline(trendSeries(t, m.measure), m.value)}  ${measureDetail(m, len, t.daySeconds)}`,
         tone: m.attention ? "attention" : "change",
       }),
     ),
@@ -263,6 +275,8 @@ function header(r: Report, p: ReturnType<typeof palette>): string[] {
     `${p.bold("Jira diff")}  ${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)}  ${p.dim(`(${formatDuration(r.window.until - r.window.since)}, ${tz})`)}`,
     `${p.dim("Scope")}      ${r.scopes.map((s) => s.title).join(", ")}`,
   ];
+  const clock = clockLine(r);
+  if (clock) lines.push(`${p.dim("Durations")}  ${clock}`);
   if (r.fields.include || r.fields.exclude.length) {
     const f = [
       r.fields.include ? `only ${r.fields.include.join(", ")}` : null,
@@ -284,14 +298,14 @@ function fieldLine(
   nameWidth: number,
 ): string[] {
   const name = truncate(c.field, nameWidth).padEnd(nameWidth);
-  let desc = describeChange(c, 50);
+  let desc = describeChange(c, 50, dayOf(r));
   if (c.kind === "set") {
     desc = [
       ...(c.added ?? []).map((v) => p.green(`+ ${truncate(v, 60)}`)),
       ...(c.removed ?? []).map((v) => p.red(`− ${truncate(v, 60)}`)),
     ].join(", ");
   }
-  const col = describeColumn(c);
+  const col = describeColumn(c, dayOf(r));
   const who = `${c.authors.slice(0, 2).join(", ")}${c.authors.length > 2 ? ` +${c.authors.length - 2}` : ""}`;
   const meta = p.dim(`${who}, ${when(c.lastAt, r)}`);
   const out = [`    ${p.cyan(name)} ${desc}${col ? `  ${p.magenta(col)}` : ""}  ${meta}`];
@@ -326,7 +340,8 @@ function issueBlock(
   if (slow) lines.push(`    ${p.cyan("Slow".padEnd(nameWidth))} ${slow.message}`);
   const due = d.attention.find((a) => a.code === "due_date_at_risk");
   if (due) lines.push(`    ${p.cyan("Due risk".padEnd(nameWidth))} ${due.message}`);
-  if (d.flow?.verdict === "fast") lines.push(`    ${p.cyan("Passed quickly".padEnd(nameWidth))} ${fastPhrase(d.flow)}`);
+  if (d.flow?.verdict === "fast")
+    lines.push(`    ${p.cyan("Passed quickly".padEnd(nameWidth))} ${fastPhrase(d.flow, dayOf(r))}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
     const label = (c.edited ? "Comment edited" : "Comment").padEnd(nameWidth);
@@ -337,7 +352,8 @@ function issueBlock(
   return lines;
 }
 
-export function renderText(report: Report, opts: TextOptions): string {
+export function renderText(raw: Report, opts: TextOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   const p = palette(opts.color);
   const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];
@@ -382,7 +398,7 @@ export function renderText(report: Report, opts: TextOptions): string {
           ? p.green("created")
           : e.type === "comment"
             ? `${p.cyan(e.field ?? "Comment")}  “${truncate(e.text ?? "", 70)}”`
-            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)}${timeSuffix(e.seconds)} → ${truncate(e.to ?? "—", 40)}`;
+            : `${p.cyan(truncate(e.field ?? "", 16).padEnd(16))} ${truncate(e.from ?? "—", 40)}${timeSuffix(e.seconds, dayOf(r))} → ${truncate(e.to ?? "—", 40)}`;
       out.push(
         `  ${p.dim(formatClock(e.at, r.window.timezone))}  ${p.bold(e.issueKey.padEnd(10))} ${truncate(e.author || "", 18).padEnd(18)} ${what}`,
       );

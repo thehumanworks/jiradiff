@@ -4,15 +4,33 @@ import type { IssueDiff } from "../diff.ts";
 import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
+import {
+  clockLine,
+  dayOf,
+  describeChange,
+  describeColumn,
+  scopeTags,
+  textLines,
+  timeSuffix,
+  truncate,
+} from "./common.ts";
 import { dueFolded, flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
+import { cleanReport } from "./clean.ts";
 
 export interface MarkdownOptions {
   brief: boolean;
   textLines: number;
 }
 
+/**
+ * Escape Markdown in one line of Jira text (the report is cleaned first, so it holds no line
+ * break and cannot start a heading, list item or code fence): backslash, code, emphasis, link
+ * brackets, table pipes and HTML angle brackets. Without `[` no text can make a link.
+ */
 const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
+
+/** An issue's link: the configured site and the key, never a URL from Jira. */
+const issueLink = (r: Report, key: string): string => `[${esc(key)}](${r.site}/browse/${encodeURIComponent(key)})`;
 
 function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] {
   const st = scopeTags(d, r);
@@ -26,7 +44,7 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
     .filter(Boolean)
     .map((x) => esc(String(x)));
   const out = [
-    `### [${d.key}](${d.url}) ${esc(d.summary)}`,
+    `### ${issueLink(r, d.key)} ${esc(d.summary)}`,
     `_${facts.join(" · ")}_${tags.length ? ` — ${tags.join(", ")}` : ""}`,
     "",
   ];
@@ -37,11 +55,11 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
   const due = d.attention.find((a) => a.code === "due_date_at_risk");
   if (due) out.push(`- **Due risk:** ${esc(due.message)}`);
-  if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow))}`);
+  if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow, dayOf(r)))}`);
   for (const c of d.changes) {
-    const col = describeColumn(c);
+    const col = describeColumn(c, dayOf(r));
     out.push(
-      `- **${esc(c.field)}:** ${esc(describeChange(c, 80))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`,
+      `- **${esc(c.field)}:** ${esc(describeChange(c, 80, dayOf(r)))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`,
     );
     const lines = textLines(c, opts.textLines, 120);
     if (lines.length) {
@@ -59,7 +77,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   return out;
 }
 
-export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
+export function renderMarkdown(raw: Report, opts: MarkdownOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   const tz = r.window.timezone;
   const out = [
@@ -67,9 +86,10 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
     "",
     `_${formatDuration(r.window.until - r.window.since)}, ${tz} · ${r.scopes.map((s) => esc(s.title)).join(", ")}_`,
     "",
-    `**${summaryLine(r)}**`,
-    "",
   ];
+  const clock = clockLine(r);
+  if (clock) out.push(`_Durations in ${esc(clock)}_`, "");
+  out.push(`**${summaryLine(r)}**`, "");
   for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
 
   // Brief: due dates at risk folded to a line per risk (see dueFolded).
@@ -79,7 +99,7 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
     for (const f of folded) out.push(`- **${esc(f.label)}:** ${esc(f.text)}`);
     for (const a of folded.length ? r.attention.filter((x) => x.code !== "due_date_at_risk") : r.attention) {
       out.push(
-        `- **[${a.issueKey}](${a.url})** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`,
+        `- **${issueLink(r, a.issueKey)}** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`,
       );
     }
     for (const l of stalledMoreLines(r, !folded.length)) out.push(`- _${esc(l)}_`);
@@ -103,9 +123,9 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
         e.type === "created"
           ? "created"
           : e.type === "comment"
-            ? `${e.field}: ${esc(truncate(e.text ?? "", 120))}`
-            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))}${timeSuffix(e.seconds)} → ${esc(truncate(e.to ?? "—", 60))}`;
-      out.push(`- ${formatClock(e.at, tz)} **${e.issueKey}** ${e.author ? `${esc(e.author)} · ` : ""}${what}`);
+            ? `${esc(e.field ?? "")}: ${esc(truncate(e.text ?? "", 120))}`
+            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))}${timeSuffix(e.seconds, dayOf(r))} → ${esc(truncate(e.to ?? "—", 60))}`;
+      out.push(`- ${formatClock(e.at, tz)} **${esc(e.issueKey)}** ${e.author ? `${esc(e.author)} · ` : ""}${what}`);
     }
     return out.join("\n").trimEnd() + "\n";
   }
