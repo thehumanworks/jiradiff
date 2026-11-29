@@ -5,7 +5,7 @@ import { issueView, renderVisual, textRows } from "../src/render/visual.ts";
 import { lineOps, wordEmphasis } from "../src/textdiff.ts";
 import { Viewer, browserCommands, isWsl, openUrl, parseKeys } from "../src/tui.ts";
 import type { CardExplanation } from "../src/explain.ts";
-import { sampleExplanation } from "./explain-sample.ts";
+import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { sampleReport } from "./sample.ts";
 
 const plain = new Painter("none");
@@ -222,6 +222,7 @@ describe("interactive viewer", () => {
     expect(redraws).toBe(1);
     f = v.frame(100, 30);
     expect(f.join("\n")).toContain("Where the time went");
+    expect(v.frame(100, 120).join("\n")).not.toContain("cards still open");
     for (const l of f) expect(visible(l)).toBe(100);
     // Plain: no colour codes at all. At 40 columns nothing is cut off at the right.
     expect(f.join("")).not.toContain("\x1b");
@@ -243,6 +244,19 @@ describe("interactive viewer", () => {
     plainViewer.frame(100, 30);
     plainViewer.handle({ name: "e" });
     expect(plainViewer.frame(100, 30)[29]).toContain("Explain is not available here");
+    // A card with a forecast: its line and the due risk below the main sentence.
+    const dueViewer = new Viewer(sampleReport(), plain, {
+      split: null,
+      context: 3,
+      maxRows: 400,
+      explain: () => Promise.resolve({ explanation: dueSample(), tz: "UTC" }),
+    });
+    dueViewer.frame(100, 30);
+    dueViewer.handle({ name: "e" });
+    await Bun.sleep(0);
+    const due = dueViewer.frame(100, 120).join("\n");
+    expect(due).toContain("Of 12 cards still open 3d after entering In Progress");
+    expect(due).toContain("Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.");
   });
 
   test("narrow terminals drop the issue list", () => {

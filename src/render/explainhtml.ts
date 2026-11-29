@@ -12,6 +12,7 @@ import {
   conditionLabel,
   duration,
   emptyNote,
+  forecastLines,
   heatOf,
   lastActivitySentence,
   mainSentence,
@@ -53,6 +54,16 @@ const GRID = [0.25, 0.5, 0.75]
 
 function svg(label: string, inner: string, cls = "xb", grid = true): string {
   return `<svg class="${cls}" viewBox="0 0 ${VW} ${VH}" preserveAspectRatio="none" role="img" aria-label="${esc(label, true)}">${grid ? GRID : ""}${inner}</svg>`;
+}
+
+/** The forecast and the due-date risk below the main sentence, the risk as a toned label: nothing without a forecast. */
+function forecastHtml(e: CardExplanation, tz: string): string {
+  const fc = forecastLines(e, tz);
+  if (!fc) return "";
+  const due = fc.due
+    ? `<p class="xp-due"><span class="badge due ${fc.due.tone}">${esc(fc.due.label, true)}</span> ${esc(fc.due.text, true)}</p>`
+    : "";
+  return `<p class="xp-fc">${esc(fc.forecast, true)}</p>${due}`;
 }
 
 function tag(verdict: string | null): string {
@@ -206,6 +217,7 @@ export function renderExplainPage(e: CardExplanation, o: ExplainPageOptions): st
     `</header>`,
     `<main class="wrap xp">`,
     `<p class="xp-main">${esc(mainSentence(e), true)}</p>`,
+    forecastHtml(e, o.tz),
     note ? `<p class="xp-empty" role="note">${esc(note, true)}</p>` : "",
     tl?.visits.length
       ? timelineSection(e, tl, o.tz, asNow) +

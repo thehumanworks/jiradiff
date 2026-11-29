@@ -3,6 +3,7 @@
 
 import { explainCard, type CardExplanation } from "../src/explain.ts";
 import { baseline } from "../src/flow.ts";
+import { forecastCard } from "../src/forecast.ts";
 import type { ChangeItem, IssueRecord } from "../src/types.ts";
 import { BOARD, H, hist, human, issue, item, STATUSES, statusItem } from "./helpers.ts";
 
@@ -84,3 +85,38 @@ export function app311(): IssueRecord {
 /** APP-311 explained at UNTIL (or `until`) on the sample board. */
 export const sampleExplanation = (card: IssueRecord = app311(), until = UNTIL): CardExplanation =>
   explainCard(card, base(), BOARD.columns, until, statuses, { scopeLabel: "Team board" });
+
+/**
+ * APP-312: younger than APP-311, in In Progress for 3d at UNTIL and due soon, so it has a
+ * forecast from look-alike cards and a risk to its due date.
+ */
+export function app312(dueDate = "2026-11-30"): IssueRecord {
+  return issue({
+    id: "312",
+    key: "APP-312",
+    summary: "Refund email shows the wrong amount",
+    issueType: "Bug",
+    priority: { id: "2", name: "High" },
+    status: statuses.get("2")!,
+    assignee: "Jo Park",
+    created: t("2026-11-19T09:00:00Z"),
+    dueDate,
+    histories: [
+      hist(t("2026-11-23T10:00:00Z"), [assign(null, "Jo Park")], sam),
+      hist(t("2026-11-25T09:00:00Z"), [statusItem("1", "2")], jo),
+      hist(t("2026-11-26T09:00:00Z"), [flag(true)], jo),
+      hist(t("2026-11-27T09:00:00Z"), [flag(false)], jo),
+    ],
+  });
+}
+
+/** APP-312 explained at UNTIL with its forecast and due-date risk, as `loadExplanation` gives it. */
+export function dueSample(dueDate?: string): CardExplanation {
+  const card = app312(dueDate);
+  const b = base();
+  return explainCard(card, b, BOARD.columns, UNTIL, statuses, {
+    scopeLabel: "Team board",
+    forecast: forecastCard(card, b, BOARD.columns, UNTIL, statuses),
+    jiraTimeZone: "UTC",
+  });
+}

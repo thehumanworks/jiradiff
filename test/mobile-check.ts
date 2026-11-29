@@ -19,7 +19,7 @@ import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { explainForm } from "../src/server.ts";
-import { sampleExplanation } from "./explain-sample.ts";
+import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue } from "./sample.ts";
 
@@ -70,7 +70,14 @@ function sampleHtml(served = false): string {
     true,
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
-  r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";
+  // On a copy: the scope is the shared test board, which the explain pages read too.
+  const scope = r.scopes[0]!;
+  r.scopes[0] = {
+    ...scope,
+    columns: scope.columns!.map((c, i) =>
+      i === 1 ? { ...c, name: "In Progress (waiting for the security and compliance review)" } : c,
+    ),
+  };
   const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
   return renderHtml(r, {
     context: 2,
@@ -362,6 +369,12 @@ async function main(): Promise<void> {
       const dir = mkdtempSync(join(tmpdir(), "jiradiff-mobile-"));
       const pages = [
         { name: "explain", file: join(dir, "explain.html"), html: explainHtml() },
+        // A card with a forecast and a due date at risk.
+        {
+          name: "explain-due",
+          file: join(dir, "explain-due.html"),
+          html: renderExplainPage(dueSample(), { tz: "Europe/London", reportHref: "/?board=1" }),
+        },
         { name: "served", file: join(dir, "served.html"), html: sampleHtml(true) },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
@@ -381,9 +394,9 @@ async function main(): Promise<void> {
             if (pg.name === "explain") {
               const bars = await page.evaluate(() => document.querySelectorAll("svg.xb rect").length);
               if (bars < 10) fail(`${v.name} ${scheme} explain`, `only ${bars} bars drawn`);
-              if (shots)
-                await page.screenshot({ path: join(shots, `${v.name}-${scheme}-explain.png`), fullPage: true });
             }
+            if (shots && pg.name.startsWith("explain"))
+              await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
         }
@@ -447,7 +460,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain page)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }

@@ -707,7 +707,7 @@ header.top .facts{margin:10px 0 0;color:var(--muted)}
 .xp-links{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
 .xp-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--fg);font-weight:500}
 .xp-links a:hover{border-color:var(--line-strong)}
-.xp-main{font-size:17px;font-weight:500;letter-spacing:-.01em;margin:24px 0 0;max-width:70ch}
+.xp-main{font-size:17px;font-weight:500;letter-spacing:-.01em;margin:24px 0 0;max-width:70ch}.xp-fc,.xp-due{margin:8px 0 0;max-width:70ch}.badge.due{margin-right:4px}.badge.due.strong{background:var(--del-bg);color:var(--del-fg);box-shadow:inset 0 0 0 1px var(--del-fg)}.badge.due.medium{background:transparent;box-shadow:inset 0 0 0 1px var(--attn)}.badge.due.plain{background:var(--fill);color:var(--muted)}
 .xp-empty{border:1px solid var(--note-line);background:var(--note-bg);border-radius:var(--r);padding:12px 14px;margin:16px 0 0}
 .xp-note{margin:0 0 12px;max-width:80ch;font-size:13px}
 .xp-axis{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;font:11px/1.4 var(--mono);color:var(--muted);margin:0 0 6px}

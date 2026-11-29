@@ -6,6 +6,7 @@
 // "because": the changelog tells what was true, not why.
 
 import type { CardExplanation, ConditionKind } from "../explain.ts";
+import { type DueRiskKind, duePhrase, forecastPhrase } from "../forecast.ts";
 import { formatDateTime, formatDay, formatElapsed, startOfDay, zonedParts } from "../time.ts";
 import { fit as cut, type Painter, type Role, sanitize, strWidth } from "./ansi.ts";
 
@@ -199,6 +200,40 @@ export function nowParts(e: CardExplanation, tz: string, asNow = true): string[]
 }
 
 /** The last activity, for people. */
+/** How strongly a due-date risk is shown: overdue and likely late strongest, at risk medium, the rest plain. */
+export type DueTone = "strong" | "medium" | "plain";
+
+export const DUE_LABEL: Record<DueRiskKind, string> = {
+  overdue: "overdue",
+  likely_late: "likely late",
+  at_risk: "at risk",
+  on_track: "on track",
+  unknown: "risk unknown",
+};
+
+export const dueTone = (risk: DueRiskKind): DueTone =>
+  risk === "overdue" || risk === "likely_late" ? "strong" : risk === "at_risk" ? "medium" : "plain";
+
+/**
+ * The forecast and the due-date risk for people, as sentences of the phrases in src/forecast.ts
+ * (which sanitise names): null without a forecast. A forecast of method none gives its note.
+ * The due line carries its risk in words (`label`), so it reads without colour.
+ */
+export function forecastLines(
+  e: CardExplanation,
+  tz: string,
+): { forecast: string; due: { text: string; label: string; tone: DueTone } | null } | null {
+  const f = e.forecast;
+  if (!f) return null;
+  const sentence = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
+  return {
+    forecast: sentence(forecastPhrase(f, tz)),
+    due: f.due
+      ? { text: sentence(duePhrase(f.due, f, tz)), label: DUE_LABEL[f.due.risk], tone: dueTone(f.due.risk) }
+      : null,
+  };
+}
+
 export function lastActivitySentence(e: CardExplanation, tz: string): string {
   const la = e.lastActivity;
   if (!la) return "Last activity: unknown.";
@@ -629,6 +664,14 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
   }
 
   for (const l of wrapWords(mainSentence(e), W)) L.push(line(p, [[l, "bold"]]));
+  const fc = forecastLines(e, tz);
+  if (fc) {
+    for (const l of wrapWords(fc.forecast, W)) L.push(l);
+    const due = fc.due;
+    if (due)
+      for (const l of wrapWords(due.text, W))
+        L.push(due.tone === "plain" ? l : p.paint(l, due.tone === "strong" ? "before" : "warn"));
+  }
   if (e.conditions.length > 1)
     for (const l of wrapWords("Conditions overlap, so their shares can add up to more than 100%.", W))
       L.push(p.paint(l, "muted"));

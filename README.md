@@ -442,7 +442,7 @@ Review             ██████[█]████████████�
 - **Conditions** are bands `━` on the same axis, with their total and share; they overlap.
 - **Path** lists the visits in time order with their lengths; a path of more than 12 visits shows the first and last six.
 - **Against the usual.** Each judged column's total on a duration scale, with the usual range (25th to 75th percentile of done cards) in brackets and the total as a multiple of the median (`6.2×`).
-- Below: the main condition ("8d 4h of the 14d 21h elapsed were while flagged (54%)"), never a cause; the last activity; what Jira cannot tell. A card with no column moves, or no stay in a column, says so.
+- Below: the main condition ("8d 4h of the 14d 21h elapsed were while flagged (54%)"), never a cause; with a forecast (`src/forecast.ts`, the same as the `forecast` and `due_risk` lines of the text), its sentence and the risk to the due date, which ends in words ("at risk"; a label on the web page): overdue and likely late in the strongest colour, at risk in a milder one, on track and unknown plain; a card without a forecast (done, or in no known column) shows neither; the last activity; what Jira cannot tell. A card with no column moves, or no stay in a column, says so.
 
 It is drawn for 60 to 160 columns.
 

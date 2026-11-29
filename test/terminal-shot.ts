@@ -6,12 +6,13 @@
 //   nix develop -c bun run shot board docs/board.png
 //   nix develop -c bun run shot diff out.png --width 120 --height 40 --select ABC-103 --theme light
 //   nix develop -c bun run shot explain out.png --width 100     # jiradiff explain on a terminal (APP-311)
+//   nix develop -c bun run shot explain out.png --select APP-312 # a card with a forecast and a due date
 
 import { parseArgs } from "node:util";
 import { Painter, strWidth } from "../src/render/ansi.ts";
 import { explainView } from "../src/render/timeline.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
-import { sampleExplanation } from "./explain-sample.ts";
+import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue } from "./sample.ts";
 
@@ -73,9 +74,10 @@ for (let i = 0; i < 50 && view !== "explain" && !frame.at(-1)!.includes(`${o.sel
 }
 if (view === "explain") {
   // What `jiradiff explain APP-311` prints on a terminal, every line padded to the width.
-  frame = explainView(sampleExplanation(), new Painter("truecolor", theme), { width, tz: "UTC" }).map(
-    (l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`,
-  );
+  frame = explainView(o.select === "APP-312" ? dueSample() : sampleExplanation(), new Painter("truecolor", theme), {
+    width,
+    tz: "UTC",
+  }).map((l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`);
 } else if (!frame.at(-1)!.includes(`${o.select} `))
   console.error(`warning: ${o.select} is not in the sample report; nothing is selected`);
 

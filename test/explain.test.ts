@@ -11,6 +11,7 @@ import {
   DONE_TAIL,
   emptyNote,
   explainView,
+  forecastLines,
   heatOf,
   heatOfColumn,
   mainSentence,
@@ -23,6 +24,7 @@ import {
   assign,
   base,
   D,
+  dueSample,
   flag,
   history,
   jo,
@@ -470,6 +472,34 @@ describe("the picture: timeline, terminal and HTML", () => {
       expect(text).toContain("… 20 more …");
       expect((lines.find((l) => l.startsWith("In Progress"))!.match(/◀/g) ?? []).length).toBeLessThanOrEqual(1);
     }
+    // The forecast and the due risk: below the main sentence, only with a forecast, the risk toned.
+    expect(explainView(e, plain, { width: 80, tz: "UTC" }).join("\n")).not.toMatch(/cards still open|^Due /m);
+    const due = explainView(dueSample(), plain, { width: 120, tz: "UTC" });
+    const main = due.indexOf(mainSentence(dueSample()));
+    expect(due.slice(main + 1, main + 3)).toEqual([
+      "Of 12 cards still open 3d after entering In Progress, half were done by 30 Nov and about 85% by 2 Dec.",
+      "Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.",
+    ]);
+    const toned = explainView(dueSample(), new Painter("truecolor"), { width: 100, tz: "UTC" });
+    expect(toned.find((l) => l.includes("Due 30 Nov"))).toContain("\x1b[");
+    const none = dueSample();
+    expect(
+      forecastLines(
+        {
+          ...none,
+          forecast: {
+            ...none.forecast!,
+            method: "none",
+            note: "too few",
+            due: { ...none.forecast!.due!, risk: "unknown" },
+          },
+        },
+        "UTC",
+      ),
+    ).toEqual({
+      forecast: "No forecast: too few.",
+      due: { text: "Due 30 Nov; no forecast: risk unknown.", label: "risk unknown", tone: "plain" },
+    });
   });
 
   test("the main line: a gap with elapsed time is said, not 'no elapsed time'", () => {
@@ -525,6 +555,15 @@ describe("the picture: timeline, terminal and HTML", () => {
     expect(past).not.toMatch(/→ now|to now|Now in/);
     expect(past).toContain("At Sat 28 Nov 09:00 in Review for 5d");
     expect(past).toContain("Times in UTC");
+    // The forecast: absent without one; with one, a hostile column name inside the phrase is escaped.
+    expect(renderExplainPage(sampleExplanation(), { tz: "UTC" })).not.toContain('class="xp-fc"');
+    const d = dueSample();
+    const fc = renderExplainPage({ ...d, forecast: { ...d.forecast!, column: "<b>Doing</b>" } }, { tz: "UTC" });
+    expect(fc).toContain("after entering &lt;b&gt;Doing&lt;/b&gt;, half were done by 30 Nov");
+    expect(fc).not.toContain("<b>");
+    expect(fc).toContain(
+      '<span class="badge due medium">at risk</span> Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.',
+    );
   });
 });
 
