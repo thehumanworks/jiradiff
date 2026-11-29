@@ -21,7 +21,7 @@ import { renderHtml } from "../src/render/html.ts";
 import { explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue } from "./sample.ts";
+import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 type Page = any;
 
@@ -68,6 +68,7 @@ function sampleHtml(served = false): string {
     ],
     { stalledDays: 5 },
     true,
+    trendCards(),
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   // On a copy: the scope is the shared test board, which the explain pages read too.

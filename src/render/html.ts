@@ -15,6 +15,18 @@ import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed }
 import { sanitize } from "./ansi.ts";
 import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
 import { plural, timeSuffix } from "./common.ts";
+import {
+  foldedNotEnough,
+  foldedTooFew,
+  foldedUsual,
+  measureDetail,
+  type ScopeTrend,
+  spanLabel,
+  trendHeading,
+  trendLabel,
+  trendSeries,
+  trendValue,
+} from "../trend.ts";
 import { FAST_SHOWN, historyLength, scopeExtras, stalledMoreLines } from "./text.ts";
 import { issueView, type Cell, type Hunk, type IssueView, type Letter, type Row } from "./visual.ts";
 
@@ -305,10 +317,12 @@ function flowSection(r: Report): string {
   if (!r.flow?.length) return "";
   const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v), true));
   const inReport = new Set(r.issues.map((d) => d.key));
-  const out = [`<h2>Flow</h2>`];
+  const scopeTitle = (id: string): string =>
+    r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === id)?.title ?? id, true)}: ` : "";
+  const compare = r.flow.flatMap((f) => (f.compare ? [compareBlock(f.compare, scopeTitle(f.scopeId))] : []));
+  const out = compare.length ? [`<h2>Compared with before</h2>`, ...compare, `<h2>Flow</h2>`] : [`<h2>Flow</h2>`];
   for (const f of r.flow) {
-    const title =
-      r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId, true)}: ` : "";
+    const title = scopeTitle(f.scopeId);
     const rows = f.columns.map((c) =>
       c.enough
         ? `<tr><th scope="row">${esc(c.column, true)}</th><td>${c.n}</td><td>${t(c.p25Seconds)}–${t(c.p75Seconds)}</td><td>${t(c.medianSeconds)}</td><td>${t(c.p85Seconds)}</td></tr>`
@@ -333,6 +347,46 @@ function flowSection(r: Report): string {
     }
   }
   return out.join("");
+}
+
+/** A trend strip as SVG bars: the earlier windows, then this one (darker), on one scale from 0. */
+function sparkSvg(earlier: Array<number | null>, now: number | null, attention: boolean): string {
+  const [w, gap, h] = [4, 2, 18];
+  const max = Math.max(0, ...earlier.filter((x): x is number => x !== null), now ?? 0);
+  const bar = (v: number | null, x: number, cls: string): string =>
+    v === null
+      ? ""
+      : `<rect class="${cls}" x="${x}" y="${h - Math.max(1, Math.round(max ? (v / max) * h : 0))}" width="${w}" height="${Math.max(1, Math.round(max ? (v / max) * h : 0))}"/>`;
+  const width = earlier.length * (w + gap) + gap + w;
+  const bars = earlier.map((v, i) => bar(v, i * (w + gap), "b"));
+  bars.push(bar(now, earlier.length * (w + gap) + gap, attention ? "b now attn" : "b now"));
+  return `<svg class="spark" width="${width}" height="${h}" viewBox="0 0 ${width} ${h}" aria-hidden="true">${bars.join("")}</svg>`;
+}
+
+/** "Compared with before" for one scope: the measures outside the usual range with a trend strip, then the rest folded. */
+function compareBlock(c: ScopeTrend, title: string): string {
+  const len = spanLabel(c.windowMs);
+  if (c.limit) {
+    const now = c.measures
+      .filter((m) => m.value !== null)
+      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value)}`);
+    return `<p class="cmp-h">${title}Not enough history: ${esc(c.limit, true)}. This ${esc(len, true)}: ${esc(now.join(" · "), true)}</p>`;
+  }
+  const changed = c.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
+  const items = changed.map(
+    (m) =>
+      `<li class="${m.attention ? "attn" : "chg"}">${sparkSvg(trendSeries(c, m.measure), m.value, m.attention)}<span><b>${esc(trendLabel(m.measure), true)}</b> ${esc(measureDetail(m, len), true)}</span></li>`,
+  );
+  const usual = foldedUsual(c);
+  const notEnough = foldedNotEnough(c);
+  const tooFew = foldedTooFew(c);
+  return [
+    `<p class="cmp-h">${title}${esc(trendHeading(c), true)}</p>`,
+    items.length ? `<ul class="cmp">${items.join("")}</ul>` : "",
+    usual ? `<p class="cmp-f"><b>No notable change:</b> ${esc(usual, true)}</p>` : "",
+    tooFew ? `<p class="cmp-f"><b>Too few to show a drop:</b> ${esc(tooFew, true)}</p>` : "",
+    notEnough ? `<p class="cmp-f"><b>Not enough history:</b> ${esc(notEnough, true)}</p>` : "",
+  ].join("");
 }
 
 function logList(r: Report): string {
@@ -433,11 +487,15 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   );
   if (interactive) body.push(`<script>${SCRIPT}</script>`);
 
-  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body);
+  const compare = r.flow?.some((f) => f.compare) ?? false;
+  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body, compare);
 }
 
-/** A whole page around `body`, with the report's stylesheet (the only style the CSP allows). */
-export function htmlDocument(title: string, body: string[]): string {
+/**
+ * A whole page around `body`, with the report's stylesheet and, for a report with a comparison,
+ * the second one: the only styles the CSP allows (both are hashed in CSP).
+ */
+export function htmlDocument(title: string, body: string[], compare = false): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -449,6 +507,7 @@ export function htmlDocument(title: string, body: string[]): string {
     `<meta name="referrer" content="no-referrer">`,
     `<title>${esc(title, true)}</title>`,
     `<style>${CSS}</style>`,
+    ...(compare ? [`<style>${COMPARE_CSS}</style>`] : []),
     "</head>",
     `<body>`,
     ...body,
@@ -813,12 +872,30 @@ const SCRIPT = `(() => {
   if (wide.addEventListener) wide.addEventListener("change", sync);
 })();`;
 
+/** Styles for "Compared with before", in a style element of their own: only pages that show it carry them. */
+const COMPARE_CSS = `
+.cmp-h{margin:0 0 6px;color:var(--muted);font-size:13px}
+.cmp{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.cmp li{display:flex;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line)}
+.cmp li:first-child{border-top:0}
+.cmp li.attn{background:var(--note-bg)}
+.cmp li.attn b{color:var(--attn)}
+.cmp li span{min-width:0}
+.cmp b{font-weight:600;margin-right:4px}
+.spark{flex:none}
+.spark .b{fill:var(--muted);opacity:.55}
+.spark .now{fill:var(--fg);opacity:1}
+.spark .attn{fill:var(--attn)}
+.cmp-f{margin:0 0 6px;color:var(--muted);font-size:13px}
+.cmp-f b{font-weight:500;color:var(--fg)}
+`;
+
 const sha256 = (s: string): string => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
 
 /** Content-Security-Policy for pages served by `jiradiff serve`: only this file's own style and script run. */
 export const CSP = [
   "default-src 'none'",
-  `style-src ${sha256(CSS)}`,
+  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)}`,
   `script-src ${sha256(SCRIPT)}`,
   "img-src 'self' data:",
   "form-action 'self'",

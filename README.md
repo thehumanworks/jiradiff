@@ -301,11 +301,36 @@ The message says how long, and since when the issue has been in its status, or o
 - The message: `6d 4h in Review over 2 visits; usual 1d to 2d` ("over N visits" only for more than one). These items come after the change items and before the stalled ones, slowest first (by the ratio to the median, then by time). A slow card that did not change in the window is listed too (`T`, with no changes). Printed outputs and HTML show the 20 slowest per scope; JSON and the viewer have all.
 - **A stalled card that is also slow** gets one item, the stalled one, with the usual time added. Its time is then the same total in the column: `No activity for 10d · 13d in column In Progress; usual 1d to 3d`.
 - **Passed quickly** is not an attention item: a card that left an in-progress column for good in the window, below the 15th percentile of the done cards there, for example `ABC-108 Review in 3m; usual 1d to 2d`. A quick pass often means a skipped step, or a card moved on after the work was done elsewhere; the output says only how long it was there.
-- **The flow section** (text, Markdown and HTML, below the attention list) gives, per scope, the usual time per in-progress column and the cards that passed quickly. It is one line, or two with quick passes; nothing without a history.
+- **The flow section** (text, Markdown and HTML, below the attention list) gives, per scope, the usual time per in-progress column and the cards that passed quickly. It starts with [Compared with before](#compared-with-before), then one line, or two with quick passes; nothing without a history.
 - These say how long, not why: reasons outside Jira (waiting for a review, people away) are not recorded.
 - The verdicts are the pseudo-field `slow` (in `@workflow`), like `stalled`. `--history 0`, `--exclude slow`, or a `--fields` list without `slow` or `@workflow` turn them off, and the history is then not read.
 - **Past windows** work: the times are replayed from the changelog at `--until`, and later moves do not count. The history read finds every card in progress at a past `--until` (it changed status since, or is still in progress). Limits: the history is read with the scope's JQL as it matches now, so a card that left the scope since is missing; and the stalled rule does not run for past windows, so a past slow card always has a `slow_for_column` item.
 - It is checked only when the window ends now (the default `--until`). For a window in the past, a warning says it was not checked: Jira tells when an issue was last updated, not whether it was updated before `--until`.
+
+#### Compared with before
+
+Did things slow down suddenly? Per scope, the flow history also compares the report's window with earlier windows of the same length, so the answer needs no extra Jira request. It is part of the flow section: `--history 0` or leaving out the pseudo-field `slow` turns it off with the rest.
+
+```
+Compared with before  the last 24h against 11 earlier 24h windows at the same time of the week; usual = lowest to highest
+Done  █▇▇███▇██▇▇ ▂  1 card; previous 24h: 5; usual 6 to 7: fewer than usual; the previous 24h was usual
+No notable change  reopened 0 (usual 0) · moved back 1 (usual 0)
+Not enough history  cycle time (1 done card with a known start; 5 needed)
+```
+
+- **The measures**, all from the changelogs and the cycle rule of [Slow for its column](#slow-for-its-column) (a done counts when it lasted 24 hours or is still done; a card's cycle begins at its last such done that a reopening followed):
+  - **Done**: moves into done that count. A card done exactly at the window's end counts in that window, not the next.
+  - **Cycle time**: the median, over the cards done in the window, of the time from the first move into an in-progress status in the cycle to the done. It needs 5 such cards in a window; a card with a gap in its changelog during the cycle is left out.
+  - **Reopened**: moves out of done after a done that counts (a card dragged to Done for a minute and back is neither reopened nor moved back).
+  - **Moved back**: moves to an earlier board column (without a board, an earlier status category), other than out of done.
+  - **Started**: cycles whose first move into an in-progress status falls in the window.
+  - **In progress at the end**: cards in an in-progress status at the window's end. The history read holds every card in progress at any time in the history (it changed status since, or is in progress now), so this is rebuilt exactly, except: a gap in a card's changelog around that time makes it unknown, and a history cut at `--history-max` may miss quiet cards, so it is then not judged.
+- **The earlier windows**: for a window shorter than a week, the same window in each of the weeks before (a Monday against earlier Mondays, so weekends do not count as slow days); for a week or longer, the windows just before it, end to end. Only windows inside the history count; when the history was cut at `--history-max`, only those after the oldest update it kept (every card left out was last updated before that, so later windows are complete). The **previous** window, the one just before, is shown for reference and judged the same way against its own earlier windows.
+- **The verdict**: *higher* or *lower* than usual only when the value lies beyond the whole range (lowest to highest) of the earlier windows by at least a minimum change: 3 cards for the counts; for cycle time, the larger of 1 day and a quarter of the earlier windows' median. In the example, done 1 is 5 below the lowest earlier day (6), so it is flagged; 4 would not be. Anything else is *usual* ("no notable change"). This keeps small numbers and changes within the range seen before quiet, but it is not a guarantee: on a team whose pace did not change, a value beyond every earlier window by that much still happens by chance now and then (in a simulation of steady work, about 1 to 4% of windows per measure and direction, more for large counts). Read a single flag as "look", not as proof. With only 6 earlier windows a chance flag is about twice as likely as with 11 (the value has to beat 6 windows instead of 11). And no flag is no proof of no change either: on small daily counts even a halving usually stays within the range, so a 7-day window (`--since 7d`) answers "did we slow down" better than a 24-hour one. When done or started could not have been flagged lower at all (the lowest earlier window is under 3), the output says so instead of "no notable change": `Too few to show a drop  done 1 (usual 0 to 4) · started 0 (usual 0 to 3): too few cards per 24h to show a drop; compare 7d for a trend` (in the JSON, `tooFewToShowDrop: true` on the measure). *Not enough history* when fewer than 6 earlier windows have a value, the window is shorter than a day, or the history does not reach back to it; the line then says how long a `--history` would give 6 windows. With the default 12 weeks, windows of 2 weeks or more never get a verdict: a 14-day window needs `--history 14w`, a 4-week one `--history 28w`. The line says what changed, never why.
+- **Order**: changes that can delay work first (fewer done, longer cycle time, more reopened, moved back or in progress), then other changes, each with a trend strip of up to 24 earlier windows and this one; the rest is folded into one line. With nothing to flag it is one line.
+- **Not an attention item**: the "needs attention" list is about cards (each item has an issue key), so a scope-level change stays in this section, which comes first in the flow section. Agents read `flow[].compare.measures[]` (`attention: true` for the ones that matter).
+- A card in two scopes counts in its primary scope only, as in the flow section.
+- **Limits**: the counts see only the moves the changelogs record, so a gap in a changelog hides moves (and makes a cycle time or the status at a window's end unknown). The history is read with the scope's JQL as it matches now, so cards that have left the scope since are missing from the earlier windows, which can make the past look quieter than it was.
 
 ### Config file and saved views
 
@@ -582,7 +607,24 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
     "columns": [{ "column": "Review", "n": 64, "enough": true,                               // in-progress columns; enough: n >= minCards ("not enough history" otherwise)
       "p15Seconds": 30000, "p25Seconds": 93600, "medianSeconds": 140400, "p75Seconds": 187200, "p85Seconds": 266400, "meanSeconds": 160000 }],  // null when n is 0
     "slow": [{ "issueKey": "APP-311", "summary": "...", "url": "...", "assignee": "...", "column": "Review", "seconds": 532800, "visits": 2, "verdict": "slow", "ratio": 4.11, "usual": {...} }],  // slowest first
-    "fast": [{ "issueKey": "APP-330", ..., "column": "Review", "seconds": 180, "verdict": "fast", ... }]  // passed quickly in the window
+    "fast": [{ "issueKey": "APP-330", ..., "column": "Review", "seconds": 180, "verdict": "fast", ... }],  // passed quickly in the window
+    "compare": {                                                                             // Compared with before (see that section)
+      "windowMs": 86400000, "strideMs": 604800000,                                           // the window's length; the distance between the earlier windows
+      "current":  { "since": "...", "until": "...", "done": 2, "cycleMedianSeconds": null, "cycleCards": 2,
+                    "reopened": 0, "movedBack": 1, "started": 2, "wip": 12 },                // wip null when unknown
+      "previous": { ... },                                                                   // the window just before; null when the history does not reach it
+      "earlier": [{ ... }],                                                                  // the windows the usual range comes from, oldest first
+      "truncated": false,                                                                    // "limit": "..." when no measure can be judged, and why
+      "measures": [{                                                                         // attention first, then other changes, usual, not enough history
+        "measure": "done",                                                                   // done | cycle_time | reopened | moved_back | started | wip
+        "value": 2, "previous": 9,                                                           // cards, or whole seconds for cycle_time; null when unknown
+        "usual": { "low": 6, "median": 8, "high": 11, "windows": 11 },                       // the earlier windows
+        "verdict": "lower", "previousVerdict": "usual",                                      // higher | lower | usual | not_enough_history ("reason": "..." then)
+        "attention": true,                                                                   // flagged in the direction that can delay work
+                                                                                             // "tooFewToShowDrop": true on done or started when no value could have been flagged lower
+        "text": "Done: 2 cards; previous 24h: 9; usual 6 to 11: fewer than usual; the previous 24h was usual"
+      }]
+    }
   }],
   "warnings": []
 }
@@ -737,6 +779,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/doctor.ts` | `jiradiff doctor`: read-only checks of jiradiff's assumptions against the user's Jira |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
 | `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
+| `src/trend.ts` | Compared with before: per scope, the window against earlier windows of the same length, the verdict rule and its wording |
 | `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
