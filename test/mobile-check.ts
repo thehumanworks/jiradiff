@@ -13,8 +13,8 @@
 // Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
 // and the report as served (issue keys link to the explain page) at every width, and the flow
 // chart page (/flow) of the flow sample, the weekly summary page (/weekly) of the sample week, the
-// blocked time page (/blocked) of the blocked sample, and the risk per epic page (/epics) of the
-// epics sample.
+// blocked time page (/blocked) of the blocked sample, the risk per epic page (/epics) of the
+// epics sample, and the pace page (/pace) of the pace sample.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +22,8 @@ import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderBlockedPage } from "../src/render/blockedhtml.ts";
 import { renderEpicsPage } from "../src/render/epicshtml.ts";
+import { renderPacePage } from "../src/render/pacehtml.ts";
+import { paceSample } from "./pace-sample.ts";
 import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { renderWeeklyPage } from "../src/render/weeklyhtml.ts";
@@ -169,6 +171,26 @@ function epicsHtml(): string {
     apiHref: "/api/epics?board=1",
     explainHref: (key) => `/explain?key=${key}&board=1`,
   });
+}
+
+/** The pace page of the pace sample: the default questions, and a day and two counts asked, with a long scope name. */
+function paceHtml(): string {
+  return renderPacePage(
+    [
+      paceSample(),
+      paceSample({
+        scopeLabel: "Payments platform and checkout reliability programme board",
+        by: [Date.parse("2027-01-01T00:00:00Z")],
+        cards: [20, 5000],
+      }),
+    ],
+    {
+      warnings: [`--fields "sprnt" matches no field. Did you mean "sprint"? Search with: jiradiff fields sprnt`],
+      reportHref: "/?board=1",
+      apiHref: "/api/pace?board=1",
+      query: new URLSearchParams("board=1"),
+    },
+  );
 }
 
 /** Problems on the current screen: horizontal scroll, elements outside the screen, overlaps, small tap targets. */
@@ -453,6 +475,8 @@ async function main(): Promise<void> {
         { name: "blocked", file: join(dir, "blocked.html"), html: blockedHtml() },
         // Risk per epic (/epics), with a long summary.
         { name: "epics", file: join(dir, "epics.html"), html: epicsHtml() },
+        // The pace (/pace), two scopes, with the form.
+        { name: "pace", file: join(dir, "pace.html"), html: paceHtml() },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
       for (const v of WIDTHS) {
@@ -504,7 +528,16 @@ async function main(): Promise<void> {
               const bars = await page.evaluate(() => document.querySelectorAll(".xp-path svg.xb rect").length);
               if (bars < 5) fail(`${v.name} ${scheme} blocked`, `only ${bars} bars drawn`);
             }
-            if (shots && (pg.name.startsWith("explain") || ["flow", "weekly", "blocked", "epics"].includes(pg.name)))
+            if (pg.name === "pace") {
+              const bars = await page.evaluate(() => document.querySelectorAll("svg.fl-b rect").length);
+              const ranges = await page.evaluate(() => document.querySelectorAll(".xp-path svg.xb rect").length);
+              if (bars < 24 || ranges < 6)
+                fail(`${v.name} ${scheme} pace`, `only ${bars} week bars, ${ranges} ranges drawn`);
+            }
+            if (
+              shots &&
+              (pg.name.startsWith("explain") || ["flow", "weekly", "blocked", "epics", "pace"].includes(pg.name))
+            )
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
@@ -569,7 +602,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow, weekly, blocked and epics pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow, weekly, blocked, epics and pace pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }

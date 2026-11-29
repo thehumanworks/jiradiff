@@ -25,6 +25,7 @@ import {
   MIN_VERDICT_DONE,
   MIN_WEEKS,
 } from "./epics.ts";
+import { DEFAULT_HORIZONS, MAX_CARDS, paceJson, paceText } from "./pace.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
@@ -34,6 +35,7 @@ import {
   hasScopeArgs,
   loadBlocked,
   loadEpics,
+  loadPace,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -428,6 +430,41 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "jira_pace",
+    title: "Cards done by a day, or when N are done",
+    description:
+      "From the scope's cards done per whole week in the history (default 12 weeks; standard cards: no sub-tasks, no epics): how many cards finish by a day (`by`: a range from its 15% to its 85% value, with the 50% value), and when N cards are done (`cards`: a range of dates from the week 15% of the futures had done them to the week 85% had). " +
+      `With neither: the counts for the next ${DEFAULT_HORIZONS.join(", ")} weeks and the dates for the cards open now. ` +
+      "The model is jira_epics' range at scope level: weekly counts taken as Poisson with a rate from Gamma(done + 0.5, weeks), exact, no sampling. " +
+      `'unknown' with the reason under ${MIN_DONE} done cards or ${MIN_WEEKS} whole weeks, or when the history or open-card read failed or was cut. It assumes the pace holds, cards alike in size and, for a date, no cards added; not a promise. Always now: a past until is refused. Read-only. ` +
+      "Beyond what jira_diff reads with its history (less its stalled search): one search for the scope's open cards. format=text (default) is compact text for agents; format=json has the same with ISO times.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        by: strs(
+          'Days to count the cards done by: "2026-12-31" (to the end of that day in the Jira profile\'s zone), a time ahead ("6w", "30d") or an ISO time with a zone. Up to 104 weeks ahead.',
+        ),
+        cards: {
+          type: "array",
+          items: { type: "integer", minimum: 1, maximum: MAX_CARDS },
+          description: "Numbers of cards to find the date range for.",
+        },
+        until: str("Only now (the default): the open cards are read as they are now; any other time is refused."),
+        timezone: WINDOW.timezone,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        history: str("How far back the pace goes, e.g. 12w (default) or 84d."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history and the open cards (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "list_boards",
     title: "List boards",
     description:
@@ -639,7 +676,7 @@ export class McpServer {
               "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_unplanned lists the cards started soon after creation, with evidence for you to judge; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
               "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause; " +
-              "jira_weekly summarises the last 7 days for a staff meeting; jira_epics rolls risk up per epic.",
+              "jira_weekly summarises the last 7 days for a staff meeting; jira_epics rolls risk up per epic; jira_pace tells how many cards finish by a day, or when N are done.",
           });
         }
         case "ping":
@@ -802,6 +839,23 @@ export class McpServer {
         });
         if (format === "json") return epicsJson(scopes, tz, dueTz, warnings);
         return explainToolText(epicsText(scopes, dueTz), warnings);
+      }
+      case "jira_pace": {
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const ask = { by: list(a.by), cards: list(a.cards) };
+        const { scopes, tz, dueTz, warnings } = await loadPace(
+          diffArgsFrom(a),
+          ask,
+          config,
+          this.log,
+          this.makeClient,
+          {
+            historyCache: this.historyCache,
+          },
+        );
+        if (format === "json") return paceJson(scopes, tz, dueTz, warnings);
+        return explainToolText(paceText(scopes, dueTz), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

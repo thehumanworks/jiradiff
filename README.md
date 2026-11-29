@@ -99,6 +99,7 @@ jiradiff flow -b 42                                        # cards per column pe
 jiradiff weekly -b 42 > week.md                            # the last 7 days on one page, for a staff meeting
 jiradiff blocked -b 42                                     # blocked time by cause: blockers, flags, waiting statuses
 jiradiff epics -b 42                                       # risk per epic: findings, a range, the epic's due date
+jiradiff pace -b 42 --by 2026-12-31                        # how many cards finish by a day; --cards 20: when 20 are done
 ```
 
 Run `jiradiff --help` for all options.
@@ -785,6 +786,62 @@ What that means: a steady epic that will make its date is about never called lik
 
 On `jiradiff serve` the page is `/epics` (linked from the report's flow section; card keys link to `/explain`), the JSON `/api/epics` (`format=text` for the text), and MCP has `jira_epics`. They take the query parameters of `/explain` without `key`, working time included, and `stalledDays`.
 
+## Pace: `jiradiff pace`
+
+`jiradiff pace [scope] [--by <day>] [--cards <n>] [--history <d>] [-o visual|text|json]` answers two questions from the scope's cards done per whole week in the history: **how many cards finish by a day** (`--by`: a range of counts) and **when N cards are done** (`--cards`: a range of dates). With neither, it gives the counts for the next 2, 4 and 8 weeks and the dates for the cards open now. It is the epics' range (see [Risk per epic](#risk-per-epic-jiradiff-epics)) at scope level, with the same model and code (`src/pacemath.ts`). It reads the open cards as they are now and looks ahead from now, so it takes no `--until` (refused as `epics` refuses it).
+
+```text
+$ jiradiff pace -b 42 -o text
+pace board:42 Payments board | asof 2026-11-26T17:00Z | history 2026-09-03T17:00Z..2026-11-26T17:00Z (12w) | done 41 in 12w | open cards 31 | dates in UTC
+method the scope's cards (no sub-tasks, no epics) done per whole week in the history, from the first whole week after its first card started, with the doubt so few weeks leave about that pace (cards done per week taken as Poisson, its rate as Gamma(done + 0.5, weeks); computed exactly, no sampling); cards done by a date: from the 15% to the 85% value of that count, its middle the 50% value; when N cards are done: from the week by which 15% of those futures had done N to the week by which 85% had; unknown under 3 done cards or 8 weeks, or when a read failed or was cut
+note the range assumes the pace holds, cards are alike in size and, for a date, no cards are added (a count takes cards done whether open now or added later); it is not a promise
+note cards are the scope's standard issues; sub-tasks and epics are not counted
+weekly done per week, oldest first | 3, 4, 2, 5, 3, 1, 4, 6, 2, 3, 5, 3
+pace known
+count: by | ahead | cards done 15% | 50% | 85%
+  10 Dec | 2w | 4 | 7 | 10
+  24 Dec | 4w | 9 | 14 | 18
+  21 Jan 2027 | 8w | 21 | 27 | 35
+date: cards | done by 15% | 50% | 85%
+  31 open now | 14 Jan 2027 (7w) | 28 Jan 2027 (9w) | 18 Feb 2027 (12w)
+
+$ jiradiff pace -b 42 --by 2026-12-31 --cards 20 -o text
+...
+count: by | ahead | cards done 15% | 50% | 85%
+  31 Dec | 35d | 12 | 17 | 23
+date: cards | done by 15% | 50% | 85%
+  20 | 31 Dec (5w) | 7 Jan 2027 (6w) | 21 Jan 2027 (8w)
+```
+
+- **Cards.** The scope's standard issues: sub-tasks and epics are not counted, done or open. *Done*: a card's last move into a Done status, in a whole 7-day week counted back from now, from the first whole week after the scope's first card started (a new board's partial first week is left out). *Open*: not Done now. A card in two scopes counts in the first.
+- **The model.** Cards done per week are taken as Poisson with a rate drawn from Gamma(done + 0.5, weeks), so the cards done in the next t weeks follow a negative binomial NB(done + 0.5, weeks / (weeks + t)), for any t, not only whole weeks. *Cards done by a day*: from the 15% value of that count to its 85% value; the middle is the 50% value. *When N cards are done*: from the first week by which 15% of those futures had done N cards to the first week by which 85% had; beyond 104 weeks, `not within 104w`. Computed exactly, no random sampling: the same input always gives the same answer. Always a range, never one number.
+- **Assumptions**, on every output: the pace holds, cards are alike in size and, for a date, no cards are added. A count takes cards done whether open now or added later, so it can be larger than the open count. It is not a promise.
+- **Unknown, with the reason**, never a number: under 3 done cards or 8 whole weeks (of history, or since the scope's first card started), when the history read failed (`no history was read`) or was cut at `--history-max`; the weekly counts and the done count are then unknown too, never zeros. When the open-card read failed or was cut, the date for the open cards is unknown and the counts are still given.
+- **The questions.** `--by`: a day `YYYY-MM-DD` (to the end of that day in the Jira profile's zone, as due dates), a time ahead (`6w`, `30d`) or an ISO time with a zone; refused when not after now or more than 104 weeks ahead. `--cards`: a whole number from 1 to 100000. Both may repeat. Asking either drops the default questions. A bad value is refused before Jira is asked (exit 2, 400, an MCP error); `--by` and `--cards` on another command are refused too.
+- **`-o visual`** (the default on a terminal): a bar per week of cards done, then each question in words with its range as a bar on one scale (the dot is the middle). **`-o text`** (the default in a pipe): the text for agents above. **`-o json`** (`schemaVersion: 1`): `timezone`, `dueTimeZone`, `method`, `notes`, per scope `until`, `historySince`, `method` `pace`/`none`, `reason`, `historyWeeks`, `weeks`, `done` and `weekly` (null when not known whole), `openCards` (null when not known), `counts` with `at`, `weeks`, `label`, `p15`, `p50`, `p85`, `reason`, `text`, and `dates` with `cards`, `source` `asked`/`open`, `p15Weeks`, `p50Weeks`, `p85Weeks`, `p15At`, `p50At`, `p85At`, `reason`, `text`; then `warnings`.
+
+**How often it is wrong**, from a simulation against the real code (`cardsByQuantiles`, `weeksToFinish` and the 3-card rule; `bun test/sim-pace.ts`, not part of the tests): 4000 runs per case with the mulberry32 generator (seed 20261129, plus a per-case offset); history 8 and 12 weeks; 1, 2, 5, 10 and 20 cards a week; two paces: *steady* (Poisson weeks) and *bursty* (one week in three does three weeks' work, the others none, at a random phase). Each cell is the range over the rates and the horizons (2, 4 and 8 weeks ahead) or the counts (4 and 8 weeks' worth of cards); the shares are good to about a point.
+
+| Pace, history | Range given | True count by the day below the range | Inside | Above |
+|---|---|---|---|---|
+| steady, 8 weeks | 99–100% | 6–15% | 71–83% | 11–15% |
+| steady, 12 weeks | 100% | 7–14% | 72–82% | 11–15% |
+| bursty, 8 weeks | 97–100% | 16–64% | 3–68% | 16–60% |
+| bursty, 12 weeks | 100% | 15–56% | 4–72% | 13–62% |
+
+| Pace, history | N cards truly done before the date range | Inside | After |
+|---|---|---|---|
+| steady, 8 weeks | 3–12% | 76–94% | 3–12% |
+| steady, 12 weeks | 2–14% | 75–96% | 2–11% |
+| bursty, 8 weeks | 15–32% | 21–70% | 15–46% |
+| bursty, 12 weeks | 1–22% | 66–75% | 7–32% |
+
+What that means: for a steady team the count range holds about as promised: the true count is inside it 71–83% of the time (aimed at 70%; more at 1 or 2 cards a week, where whole cards widen the range), and misses are about even on both sides. The date range holds more often (75–96%), since it is in whole weeks, which widens it most for many cards. A bursty team breaks the Poisson assumption, and the ranges are then much too narrow over a short horizon: two weeks ahead hold one burst or none, so at 20 cards a week the true count was inside the 2-week range only 4–7% of the time, and inside the 8-week range 24–30%; at 1 card a week bursts are small and it held 61–72%. The method line says the pace is taken as Poisson; the weekly counts are shown so a reader can see how uneven they are.
+
+**Requests.** It reads what the daily report reads with its history, less the stalled search (serve and MCP reuse the history in memory), and then per scope one search for the open cards: the epics view's (`(<scope JQL>) AND (statusCategory != "Done")`, paged, capped at `--history-max`; without the Flagged field). In the tests' fake Jira: the report's 9 requests, less the stalled search, plus the open-card search. When the scope's JQL filters on status, statusCategory or resolution, a warning says done cards may be missing from the history.
+
+On `jiradiff serve` the page is `/pace`: a bar chart of the cards done per week, each answer with its range as a band (the line marks the middle), and a form to ask another day or count. The text for agents is `/api/pace` (`format=json` for JSON), and MCP has `jira_pace`. They take the query parameters of `/flow`, and `by` and `cards` (repeat them or separate with commas).
+
 ## Web view and API: `jiradiff serve`
 
 `jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
@@ -825,6 +882,8 @@ On `jiradiff serve` the page is `/epics` (linked from the report's flow section;
 | `GET /api/blocked?…` | The same as JSON (the `blocked -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /epics?…` | Risk per epic: counts, open cards with a finding, a range for the open cards, the epic's due date against it. HTML, no script |
 | `GET /api/epics?…` | The same as JSON (the `epics -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
+| `GET /pace?…` | The [pace](#pace-jiradiff-pace): cards done per week as a bar chart, cards done by a day (`by`) and when N cards are done (`cards`), each with its range; a form to ask again. HTML and inline SVG, no script |
+| `GET /api/pace?…` | The same as text for agents (`text/plain`), followed by one `warning …` line per warning; `format=json` (the `pace -o json` shape) |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
@@ -847,6 +906,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | `jira_weekly` | The [weekly summary](#weekly-summary-jiradiff-weekly) of the 7 days to `until`: the scope, `until`, `timezone`, the working-time arguments, `stalled_days`, `history`, `history_max`, `max_issues`. `format`: `text` (default), `json` or `markdown` |
 | `jira_blocked` | Blocked time by cause over the history: the scope, `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#blocked-time-by-cause-jiradiff-blocked), with any warnings in a second text block) or `json` (every line and card) |
 | `jira_epics` | Risk per epic: the scope, `until`, `timezone`, `history`, `history_max`, `stalled_days`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#risk-per-epic-jiradiff-epics), with any warnings in a second text block) or `json` (every epic, card and finding) |
+| `jira_pace` | How many cards finish by a day, and when N cards are done: the scope, `by` (days), `cards` (numbers), `until` (only now), `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#pace-jiradiff-pace), with any warnings in a second text block) or `json` |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -1164,7 +1224,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
-| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, of `flow` on the flow sample, of `blocked` on the blocked sample, or of `epics` on the epics sample (`bun run shot board\|diff\|explain\|flow\|blocked\|epics`) |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, of `flow` on the flow sample, of `blocked` on the blocked sample, of `epics` on the epics sample, or of `pace` on the pace sample (`bun run shot board\|diff\|explain\|flow\|blocked\|epics\|pace`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
@@ -1185,6 +1245,9 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/blockedview.ts`, `blockedhtml.ts` | The blocked table for a terminal, and its page on `jiradiff serve` (`/blocked`) |
 | `src/epics.ts` | Risk per epic (`jiradiff epics`): membership, counts, findings, the pace range and the epic's due date; their words, text and JSON |
 | `src/render/epicsview.ts`, `epicshtml.ts` | Risk per epic for a terminal, and its page on `jiradiff serve` (`/epics`) |
+| `src/pacemath.ts` | The pace model risk per epic and the pace share: whole weeks counted back from now, and the negative binomial's weeks to finish N cards and counts by a time, exact |
+| `src/pace.ts` | The scope's pace (`jiradiff pace`): the weekly counts, the questions and their ranges, the unknowns, `--by` and `--cards`; their words, text and JSON |
+| `src/render/paceview.ts`, `pacehtml.ts` | The pace for a terminal, and its page on `jiradiff serve` (`/pace`) |
 | `src/columnflow.ts` | Cards per column per day (`jiradiff flow`): the daily counts, arrivals and departures rebuilt from the history, the unknown days, the findings; their text and JSON |
 | `src/render/flowchart.ts` | The flow chart for a terminal (`jiradiff flow -o visual`) |
 | `src/render/flowhtml.ts`, `flowcss.ts` | The flow chart page of `jiradiff serve` (`/flow`): inline SVG, and its stylesheet (hashed in the CSP) |

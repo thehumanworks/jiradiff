@@ -19,6 +19,7 @@ import { cell, utcMinute } from "./explain.ts";
 import { endOfDueDay, type DueRiskKind, statusAt } from "./forecast.ts";
 import { slowMessage } from "./flowreport.ts";
 import { sanitize } from "./render/ansi.ts";
+import { MAX_WEEKS, MIN_DONE, MIN_WEEKS, paceWeeks, WEEK, weeksToFinish } from "./pacemath.ts";
 import { formatIsoInZone, zonedParts } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
@@ -27,14 +28,8 @@ import type { IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
 export const EPICS_SHOWN = 10;
 /** Card keys shown per kind of finding in the printed outputs; JSON has all. */
 export const KEYS_SHOWN = 5;
-/** Done cards the range needs, and whole weeks of the epic's work in the history. */
-export const MIN_DONE = 3;
-export const MIN_WEEKS = 8;
 /** Done cards the epic's due date needs for a verdict (likely late, at risk, no finding) from the range. */
 export const MIN_VERDICT_DONE = 8;
-/** The range is looked for up to two years ahead; later is "later than that". */
-export const MAX_WEEKS = 104;
-const WEEK = 7 * 86_400_000;
 
 // ---------------------------------------------------------------------------------------------
 // Inputs.
@@ -198,7 +193,9 @@ export interface ScopeEpics {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The pace forecast.
+// The pace forecast (the model is in pacemath.ts, shared with `jiradiff pace`).
+
+export { MAX_WEEKS, MIN_DONE, MIN_WEEKS, weeksToFinish };
 
 /**
  * When an epic's `open` cards are done, at its own pace. The pace is its cards done over the whole
@@ -219,10 +216,7 @@ export function paceForecast(
   until: number,
   open: number,
 ): EpicForecast {
-  const historyWeeks = Math.floor((until - historySince) / WEEK);
-  const epicWeeks = workSince === null ? 0 : Math.floor((until - Math.max(workSince, historySince)) / WEEK);
-  const weeks = Math.max(0, Math.min(historyWeeks, epicWeeks));
-  const done = doneAt.filter((t) => t <= until && t > until - weeks * WEEK).length;
+  const { historyWeeks, weeks, done } = paceWeeks(doneAt, workSince, historySince, until);
   const base = {
     weeks,
     done,
@@ -256,35 +250,6 @@ export function paceForecast(
     p50At: at(p50),
     p85At: at(p85),
   };
-}
-
-/**
- * For each probability q: the fewest weeks k (at most MAX_WEEKS, else null) with P(S_k >= n) >= q,
- * where S_k, the cards done in the next k weeks, is NB(done + 0.5, weeks / (weeks + k)): Poisson
- * weeks whose rate is Gamma(done + 0.5, weeks), the pace `done` cards in `weeks` weeks gives with
- * Jeffreys' prior. Exact, in logs (no underflow on long histories). 0 weeks when n is 0.
- */
-export function weeksToFinish(done: number, weeks: number, n: number, qs: number[]): Array<number | null> {
-  if (n <= 0) return qs.map(() => 0);
-  const r = done + 0.5;
-  const out: Array<number | null> = qs.map(() => null);
-  const EPS = 1e-9;
-  for (let k = 1; k <= MAX_WEEKS && out.some((x) => x === null); k++) {
-    const p = weeks / (weeks + k);
-    // P(S_k < n), term by term in logs: P(0) = p^r underflows to 0 on a long, fast history,
-    // and the ratio P(s+1)/P(s) = (s + r) / (s + 1) * (1 - p) would then keep every term at 0.
-    let below = 0;
-    let l = r * Math.log(p);
-    for (let s = 0; s < n; s++) {
-      below += Math.exp(l);
-      l += Math.log((s + r) / (s + 1)) + Math.log(1 - p);
-    }
-    const reached = 1 - below;
-    qs.forEach((q, i) => {
-      if (out[i] === null && reached >= q - EPS) out[i] = k;
-    });
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------------------------

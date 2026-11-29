@@ -60,6 +60,7 @@ describe("MCP protocol", () => {
       "jira_weekly",
       "jira_blocked",
       "jira_epics",
+      "jira_pace",
       "list_boards",
       "list_filters",
       "list_projects",

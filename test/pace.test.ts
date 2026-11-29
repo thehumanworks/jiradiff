@@ -1,0 +1,340 @@
+import { describe, expect, spyOn, test } from "bun:test";
+import { main } from "../src/cli.ts";
+import { type FetchLike, JiraClient } from "../src/jira.ts";
+import { McpServer } from "../src/mcp.ts";
+import { checkBy, checkCards, paceText, scopePace } from "../src/pace.ts";
+import { cardsByQuantiles, weeksToFinish } from "../src/pacemath.ts";
+import { Painter } from "../src/render/ansi.ts";
+import { paceView } from "../src/render/paceview.ts";
+import { PACE_UNTIL, paceCard, paceInput, paceSample } from "./pace-sample.ts";
+
+const D = 86_400_000;
+const W = 7 * D;
+const U = PACE_UNTIL;
+const QS = [0.15, 0.5, 0.85];
+
+describe("the count by a day", () => {
+  test("the negative binomial's 15%, 50% and 85% values, exact, for any length ahead", () => {
+    // 1 card in 8 weeks, 8 weeks ahead: NB(1.5, 1/2), P(<= 0, 1, 2, 3) = 0.354, 0.619, 0.785, 0.881.
+    expect(cardsByQuantiles(1, 8, 8, QS)).toEqual([0, 1, 3]);
+    expect(cardsByQuantiles(1, 8, 0, QS)).toEqual([0, 0, 0]);
+    // Fractional weeks lie between the whole ones; a long, fast history does not underflow.
+    const mids = [3, 3.5, 4].map((t) => cardsByQuantiles(41, 12, t, [0.5])[0]!);
+    expect(mids).toEqual([...mids].sort((x, y) => x - y));
+    expect(mids[0]).toBeLessThan(mids[2]!);
+    expect(cardsByQuantiles(2000, 10, 10, [0.5])).toEqual([2000]);
+  });
+
+  test("the sample: 41 cards in 12 weeks; the default questions; sub-tasks and epics not counted", () => {
+    const s = paceSample();
+    expect(s).toMatchObject({ method: "pace", reason: null, weeks: 12, done: 41, openCards: 31 });
+    expect(s.weekly).toEqual([3, 4, 2, 5, 3, 1, 4, 6, 2, 3, 5, 3]);
+    expect(s.counts.map((c) => [c.label, c.p15, c.p50, c.p85])).toEqual([
+      ["2w", 4, 7, 10],
+      ["4w", 9, 14, 18],
+      ["8w", 21, 27, 35],
+    ]);
+    for (const c of s.counts) expect([c.p15, c.p50, c.p85]).toEqual(cardsByQuantiles(41, 12, c.weeks, QS));
+    expect(s.dates).toEqual([
+      expect.objectContaining({ cards: 31, source: "open", p15Weeks: 7, p50Weeks: 9, p85Weeks: 12, reason: null }),
+    ]);
+    expect(s.dates[0]!.p85At).toBe(U + 12 * W);
+  });
+
+  test("asked: a day (to its end) and several counts; the default questions then left out", () => {
+    const s = paceSample({ by: [Date.parse("2027-01-01T00:00:00Z")], cards: [20, 5000] });
+    expect(s.counts.map((c) => [c.label, c.p15, c.p50, c.p85])).toEqual([[null, 12, 17, 23]]);
+    expect(s.dates.map((d) => [d.cards, d.p15Weeks, d.p50Weeks, d.p85Weeks])).toEqual([
+      [20, ...weeksToFinish(41, 12, 20, QS)],
+      [5000, null, null, null],
+    ]);
+    const text = paceText([s], "UTC");
+    expect(text).toContain("\n  31 Dec | 35d | 12 | 17 | 23\n");
+    expect(text).toContain("\n  20 | 31 Dec (5w) | 7 Jan 2027 (6w) | 21 Jan 2027 (8w)\n");
+    expect(text).toContain("\n  5000 | not within 104w | not within 104w | not within 104w\n");
+    expect(paceSample({ by: [U + W] }).dates).toEqual([]);
+    expect(paceSample({ cards: [3] }).counts).toEqual([]);
+  });
+});
+
+describe("unknown, with the reason, never a number", () => {
+  const reasons: Array<[string, Parameters<typeof paceInput>[0], string]> = [
+    ["no history", { history: null }, "no history was read"],
+    ["cut", { history: { ...paceInput().history!, truncated: true } }, "history read cut at --history-max"],
+    ["7 weeks", { history: { ...paceInput().history!, since: U - 7 * W - D } }, "history too short: 7 whole weeks"],
+    [
+      "none started",
+      { history: { since: U - 12 * W, issues: [paceCard("X-1", U - 13 * W, undefined, 1)], truncated: false } },
+      "none of the scope's cards started",
+    ],
+    [
+      "first card late",
+      {
+        history: {
+          since: U - 12 * W,
+          issues: [
+            paceCard("X-1", U - 7 * W, U - D),
+            paceCard("X-2", U - 5 * W, U - D),
+            paceCard("X-3", U - 3 * W, U - D),
+          ],
+          truncated: false,
+        },
+      },
+      "first card started under 8 whole weeks ago",
+    ],
+    [
+      "2 done",
+      {
+        history: {
+          since: U - 12 * W,
+          issues: [paceCard("X-1", U - 13 * W, U - D), paceCard("X-2", U - 9 * W, U - 2 * D)],
+          truncated: false,
+        },
+      },
+      "only 2 cards done in 12w (needs 3)",
+    ],
+  ];
+  for (const [name, over, reason] of reasons)
+    test(name, () => {
+      const s = scopePace(paceInput(over));
+      expect(s.method).toBe("none");
+      expect(s.reason).toContain(reason);
+      for (const c of s.counts) expect([c.p15, c.p50, c.p85, c.reason]).toEqual([null, null, null, s.reason]);
+      for (const d of s.dates) expect([d.p15At, d.p85At, d.reason]).toEqual([null, null, s.reason]);
+      const text = paceText([s], "UTC");
+      expect(text).toContain(`\npace unknown | ${s.reason}\n`);
+      expect(text).not.toMatch(/\| \d+ \| \d+ \| \d+\n/);
+    });
+
+  test("a failed or cut read gives no weekly zeros or done count", () => {
+    for (const s of [
+      paceSample({ history: null }),
+      paceSample({ history: { ...paceInput().history!, truncated: true } }),
+    ]) {
+      expect([s.weekly, s.done]).toEqual([null, null]);
+      expect(paceText([s], "UTC")).toContain("\nweekly unknown\n");
+    }
+  });
+
+  test("the open cards not known: their date unknown, the counts still given", () => {
+    for (const [openRead, words] of [
+      ["failed", "the open cards could not be read"],
+      ["truncated", "open-card read cut at --history-max"],
+    ] as const) {
+      const s = paceSample({ open: null, openRead });
+      expect(s.counts[0]!.p50).toBe(7);
+      expect(s.dates).toEqual([
+        expect.objectContaining({ source: "open", p15At: null, reason: expect.stringContaining(words) }),
+      ]);
+      expect(paceText([s], "UTC")).toContain(`\n  open | unknown | ${s.dates[0]!.reason}\n`);
+    }
+  });
+
+  test("the least evidence: 3 cards in 8 weeks gives a range, 2 do not", () => {
+    const issues = (n: number) => [
+      paceCard("X-0", U - 9 * W),
+      ...Array.from({ length: n }, (_, i) => paceCard(`X-${i + 1}`, U - 6 * W, U - (i + 1) * W)),
+    ];
+    const at = (n: number) =>
+      scopePace(paceInput({ history: { since: U - 8 * W, issues: issues(n), truncated: false } }));
+    expect(at(3).counts.map((c) => [c.p15, c.p50, c.p85])).toEqual([
+      [0, 1, 2],
+      [0, 1, 3],
+      [1, 3, 6],
+    ]);
+    expect(at(2).reason).toBe("only 2 cards done in 8w (needs 3)");
+  });
+});
+
+describe("cases the simulation shrank to", () => {
+  // test/sim-pace.ts (seed 20261129): a steady team's true count falls inside the range about 70 to
+  // 83% of the time; a bursty one's often not. These fix the model's answer for both.
+  test("a bursty team: one week in three does all the work; the range is a steady team's, too narrow", () => {
+    // 30 cards in 8 weeks, in a burst every third week (about 11 each): the next two weeks hold
+    // one burst or none, so the true count is about 11 or 0, at the range's top or below it.
+    expect(cardsByQuantiles(30, 8, 2, QS)).toEqual([4, 7, 11]);
+    expect(weeksToFinish(30, 8, 30, QS)).toEqual([7, 8, 11]);
+  });
+
+  test("a slow steady team: few cards, wide ranges that start at 0", () => {
+    expect(cardsByQuantiles(8, 8, 2, QS)).toEqual([0, 2, 4]);
+    expect(cardsByQuantiles(8, 12, 2, QS)).toEqual([0, 1, 3]);
+  });
+});
+
+describe("the questions", () => {
+  test("--by: a day to its end in the Jira profile's zone, a time ahead, an ISO time; refused when past, too far or not a time", () => {
+    expect(checkBy("2026-12-31", U, "UTC")).toBe(Date.parse("2027-01-01T00:00:00Z"));
+    expect(checkBy("2026-12-31", U, "Europe/Berlin")).toBe(Date.parse("2026-12-31T23:00:00Z"));
+    expect(checkBy("6w", U, "UTC")).toBe(U + 6 * W);
+    expect(checkBy("30d", U, "UTC")).toBe(U + 30 * D);
+    expect(checkBy("2026-12-01T09:00:00Z", U, "UTC")).toBe(Date.parse("2026-12-01T09:00:00Z"));
+    expect(() => checkBy("2026-11-25", U, "UTC")).toThrow("not after now");
+    expect(() => checkBy("2026-11-26", U, "UTC")).not.toThrow();
+    expect(() => checkBy("0w", U, "UTC")).toThrow("not after now");
+    expect(() => checkBy("105w", U, "UTC")).toThrow("more than 104 weeks");
+    expect(() => checkBy("friday", U, "UTC")).toThrow("--by takes a day");
+    expect(() => checkBy("2026-02-30", U, "UTC")).toThrow("--by takes a day");
+  });
+
+  test("--cards: a whole number from 1 to 100000", () => {
+    expect(checkCards("20")).toBe(20);
+    for (const bad of ["0", "-1", "1.5", "abc", "", "100001"]) expect(() => checkCards(bad)).toThrow("--cards needs");
+  });
+
+  test("the terminal view: bars per week and a bar per range, at 60 and 160 columns", () => {
+    for (const width of [60, 160]) {
+      const lines = paceView([paceSample()], new Painter("none"), { width });
+      expect(Math.max(...lines.map((l) => l.length))).toBeLessThanOrEqual(width);
+      expect(lines.filter((l) => /^ {2}to \d+ \w+ +\d+ █/.test(l))).toHaveLength(12);
+      expect(lines.join("\n")).toContain("by 24 Dec (4w)");
+      expect(lines.filter((l) => l.includes("●"))).toHaveLength(4);
+    }
+  });
+});
+
+/** A fake Jira: 12 weeks of history with 3 cards done a week, 5 open cards, a sub-task and an epic open. */
+function fakeJira(o: { fail?: "history" | "open" } = {}) {
+  const now = Date.now();
+  const iso = (t: number): string => new Date(t).toISOString().replace("Z", "+0000");
+  const st = (id: string) =>
+    ({
+      "1": { id: "1", name: "To Do", statusCategory: { key: "new" } },
+      "2": { id: "2", name: "In Progress", statusCategory: { key: "indeterminate" } },
+      "3": { id: "3", name: "Done", statusCategory: { key: "done" } },
+    })[id]!;
+  const mv = (at: number, from: string, to: string) => ({
+    id: `h${at}`,
+    created: iso(at),
+    author: { accountId: "a", displayName: "Ann" },
+    items: [{ field: "status", fieldId: "status", from, fromString: st(from).name, to, toString: st(to).name }],
+  });
+  const story = { name: "Story", hierarchyLevel: 0 };
+  const done = Array.from({ length: 36 }, (_, k) => {
+    const at = now - Math.floor((k + 0.5) * (W / 3));
+    return { id: `${100 + k}`, key: `ABC-${100 + k}`, logs: [mv(at - 2 * D, "1", "2"), mv(at, "2", "3")] };
+  });
+  const raw = (c: { id: string; key: string }, status: string, type = story) => ({
+    id: c.id,
+    key: c.key,
+    fields: { summary: `Card ${c.key}`, status: st(status), created: iso(now - 100 * D), issuetype: type },
+  });
+  const open = [
+    ...Array.from({ length: 5 }, (_, k) => raw({ id: `${k + 1}`, key: `ABC-${k + 1}` }, "1")),
+    raw({ id: "8", key: "ABC-8" }, "1", { name: "Sub-task", hierarchyLevel: -1 } as typeof story),
+    raw({ id: "9", key: "ABC-9" }, "2", { name: "Epic", hierarchyLevel: 1 }),
+  ];
+  const calls: string[] = [];
+  const jqls: string[] = [];
+  const fetchFn: FetchLike = async (url, init) => {
+    const path = url.replace("https://x.atlassian.net", "");
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    calls.push(path);
+    const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+    if (path === "/rest/api/3/myself") return json({ accountId: "me", timeZone: "UTC" });
+    if (path === "/rest/api/3/status") return json(["1", "2", "3"].map(st));
+    if (path === "/rest/api/3/search/jql") {
+      const jql = String(body.jql);
+      jqls.push(jql);
+      if (jql.includes("CHANGED AFTER"))
+        return o.fail === "history"
+          ? new Response("boom", { status: 500 })
+          : json({ issues: [...done.map((c) => raw(c, "3")), { ...raw({ id: "0", key: "ABC-0" }, "2") }] });
+      if (jql.includes('statusCategory != "Done"') && !jql.includes("CHANGED"))
+        return o.fail === "open" ? new Response("boom", { status: 500 }) : json({ issues: open });
+      return json({ issues: [] });
+    }
+    if (path === "/rest/api/3/changelog/bulkfetch")
+      return json({
+        issueChangeLogs: [...done, { id: "0", logs: [mv(now - 90 * D, "1", "2")] }]
+          .filter((c) => body.issueIdsOrKeys.includes(c.id))
+          .map((c) => ({ issueId: c.id, changeHistories: c.logs })),
+      });
+    return json([]);
+  };
+  const call = async (name: string, args: Record<string, unknown>) =>
+    (
+      (await new McpServer({
+        config: {},
+        configPath: null,
+        makeClient: () =>
+          new JiraClient(
+            { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
+            { fetch: fetchFn, sleep: async () => {} },
+          ),
+        log: () => {},
+      }).handle({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: { jql: ["project = ABC"], ...args } },
+      })) as any
+    ).result;
+  return { call, calls, jqls, now };
+}
+
+describe("jira_pace on a fake Jira", () => {
+  test("the report's reads with the history but no stalled search, then one search for the open cards", async () => {
+    const f = fakeJira();
+    const j = JSON.parse((await f.call("jira_pace", { format: "json" })).content[0].text);
+    expect(f.calls).toEqual([
+      "/rest/api/3/myself",
+      "/rest/api/3/field",
+      "/rest/api/3/status",
+      "/rest/api/3/priority",
+      "/rest/api/3/search/jql", // the window
+      "/rest/api/3/search/jql", // issues that left the scope
+      "/rest/api/3/search/jql", // the history
+      "/rest/api/3/changelog/bulkfetch",
+      "/rest/api/3/search/jql", // the open cards
+    ]);
+    expect(f.jqls.at(-1)).toBe('(project = ABC) AND (statusCategory != "Done")');
+    // 36 cards a third of a week apart: 3 a week. The sub-task and the epic are not open cards.
+    expect(j.scopes[0]).toMatchObject({ method: "pace", weeks: 12, done: 36, openCards: 5 });
+    expect(j.scopes[0].weekly).toEqual(Array(12).fill(3));
+    expect(j.scopes[0].counts.map((c: any) => c.p50)).toEqual(
+      cardsByQuantiles(36, 12, 2, [0.5]).concat(cardsByQuantiles(36, 12, 4, [0.5]), cardsByQuantiles(36, 12, 8, [0.5])),
+    );
+    const text = (await f.call("jira_pace", { by: ["4w"], cards: [9] })).content[0].text as string;
+    expect(text).toStartWith("pace jql:1 project = ABC | asof ");
+    expect(text).toContain("| done 36 in 12w | open cards 5 | dates in UTC\n");
+    expect(text).toMatch(
+      /\ncount: by \| ahead \| cards done 15% \| 50% \| 85%\n {2}\d+ \w+ \| 4w \| \d+ \| \d+ \| \d+\ndate: /,
+    );
+    expect(text).toContain("\n  9 | ");
+  });
+
+  test("a read that failed: unknown, never zero", async () => {
+    const h = (await fakeJira({ fail: "history" }).call("jira_pace", {})).content;
+    expect(h[0].text).toContain("\npace unknown | no history was read\n");
+    expect(h[0].text).toContain("\nweekly unknown\n");
+    expect(h[1].text).toContain("warning ");
+    const o = JSON.parse((await fakeJira({ fail: "open" }).call("jira_pace", { format: "json" })).content[0].text);
+    expect(o.scopes[0]).toMatchObject({ method: "pace", openCards: null });
+    expect(o.scopes[0].dates[0]).toMatchObject({ p50At: null, reason: "the open cards could not be read" });
+  });
+
+  test("refused before Jira: a past --until, a bad --by or --cards; MCP and the command line", async () => {
+    const f = fakeJira();
+    for (const [args, words] of [
+      [{ until: "2026-01-01" }, "it takes no --until"],
+      [{ by: ["2020-01-01"] }, "not after now"],
+      [{ by: ["soon"] }, "--by takes a day"],
+      [{ cards: [0] }, "--cards needs"],
+    ] as const) {
+      const r = await f.call("jira_pace", args);
+      expect([r.isError, r.content[0].text]).toEqual([true, expect.stringContaining(words)]);
+    }
+    expect(f.calls).toEqual([]);
+    const err = spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await main(["pace", "-b", "42", "--until", "2026-01-01"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain("it takes no --until");
+      expect(await main(["pace", "-b", "42", "--cards", "x"])).toBe(2);
+      expect(await main(["epics", "-b", "42", "--by", "4w"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain("--by and --cards are for jiradiff pace");
+    } finally {
+      err.mockRestore();
+    }
+  });
+});
