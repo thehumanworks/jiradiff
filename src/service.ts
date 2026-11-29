@@ -484,7 +484,7 @@ export async function loadExplanation(
     const fromHistory = h?.issues.find((i) => i.key === k);
     const fromWindow = l.issues.find((i) => i.key === k && i.inScopeIds.includes(scope.id));
     const card = fromWindow
-      ? { ...fromWindow, dueDate: fromHistory?.dueDate ?? null }
+      ? { ...fromWindow, dueDate: fromHistory?.dueDate ?? fromWindow.dueDate ?? null }
       : await collectCard(l.client, scope, k, fromHistory?.histories);
     if (!card) continue;
     const b = baseline(h?.issues ?? [], scope, l.ctx.until, {

@@ -60,7 +60,7 @@ function app311(): IssueRecord {
     dueDate: "2026-12-01",
     histories: [
       hist(t("2026-11-13T12:00:00Z"), [statusItem("1", "2")], sam),
-      hist(t("2026-11-14T01:00:00Z"), [assign(null, "Sam Lee")], sam),
+      hist(t("2026-11-14T01:00:00Z"), [assign(null, "Sam Lee")], jo),
       hist(t("2026-11-17T14:02:00Z"), [statusItem("2", "3")], sam),
       hist(t("2026-11-18T10:00:00Z"), [flag(true)], jo),
       hist(t("2026-11-21T16:30:00Z"), [statusItem("3", "2")], alex),
@@ -121,16 +121,20 @@ describe("explainCard", () => {
       },
     ]);
     // Unassigned since creation: its span starts with the cycle, its time counts from the start.
-    expect(e.conditions[2]!.periods[0]).toMatchObject({ setAt: null, setBy: null, clearedBy: "Sam Lee" });
+    expect(e.conditions[2]!.periods[0]).toMatchObject({ setAt: null, setBy: null, clearedBy: "Jo Park" });
     expect(e.main).toMatchObject({ kind: "condition", condition: "flagged", seconds: 196 * 3600 });
     expect(e.verdict).toEqual({ column: "Review", kind: "slow" });
     expect(e.movesBack).toEqual([{ at: t("2026-11-21T16:30:00Z"), from: "Review", to: "In Progress", by: "Alex Kim" }]);
     expect(e.lastActivity).toMatchObject({ kind: "comment", by: "Jo Park", secondsAgo: (42 * 3600) as number });
-    expect(e.now).toMatchObject({
+    expect(e.now).toEqual({
+      statusSince: t("2026-11-23T09:00:00Z"),
+      statusSeconds: 5 * 24 * 3600,
+      statusBy: "Sam Lee",
+      columnSince: t("2026-11-23T09:00:00Z"),
+      columnSeconds: 5 * 24 * 3600,
+      columnBy: "Sam Lee",
       status: "Review",
       column: "Review",
-      since: t("2026-11-23T09:00:00Z"),
-      by: "Sam Lee",
     });
     expect(e.unknown).toEqual(["blocker APP-290 status not read", "reasons outside Jira not recorded"]);
   });
@@ -153,9 +157,12 @@ describe("explainCard", () => {
     expect(at.main).toEqual({ kind: "condition", condition: "flagged", seconds: 4 * 3600, share: 0.4 });
     const below = explain(card(4 - 1 / 60));
     expect(below.main).toEqual({ kind: "column", column: "In Progress", seconds: 10 * 3600, share: 1 });
+    // Printed shares are rounded down, so the text never shows 40% for a share below the rule.
     expect(explainText(below)).toContain(
       "main none | no single condition; most time in In Progress (0d 10h = 100% of elapsed)",
     );
+    expect(explainText(below)).toContain("  flagged | 0d 3h | 39% |");
+    expect(explainText(at)).toContain("main flagged 0d 4h = 40% of elapsed");
   });
 
   test("overlapping conditions: shares add up to more than 100%, and the text says so", () => {
@@ -208,10 +215,8 @@ describe("explainCard", () => {
       elapsedSeconds: 5 * 24 * 3600,
     });
     expect(e.conditions).toEqual([]); // the flag was in the earlier cycle
-    expect(e.columns.map((c) => [c.column, c.visits, c.seconds / 3600])).toEqual([
-      ["In Progress", 1, 120],
-      ["Done", 1, 21 * 24],
-    ]);
+    // The stay in Done before the reopening belongs to the earlier cycle.
+    expect(e.columns.map((c) => [c.column, c.visits, c.seconds / 3600])).toEqual([["In Progress", 1, 120]]);
     expect(e.movesBack.map((m) => [m.from, m.to])).toEqual([["Done", "In Progress"]]);
     expect(explainText(e)).toContain(`| reopened ${new Date(reopened).toISOString().slice(0, 16)}Z by Alex Kim`);
   });
@@ -231,7 +236,7 @@ describe("explainCard", () => {
     expect(e.unknown).toContain(
       `changelog gap before ${new Date(c0 + 3 * D).toISOString().slice(0, 16)}Z: some column times unknown`,
     );
-    expect(explainText(e)).toContain("  Review | 1 | >=7d 0h | 78% | 1d 5h-1d 16h | unknown");
+    expect(explainText(e)).toContain("  Review | 1 | >=7d 0h | 77% | 1d 5h-1d 16h | unknown");
   });
 
   test("without a creation time, the cycle starts at the first change, never after the start", () => {
@@ -246,6 +251,94 @@ describe("explainCard", () => {
     );
     expect(e.cycle).toMatchObject({ from: UNTIL - 2 * H, startedAt: UNTIL - 2 * H, elapsedSeconds: 2 * 3600 });
     expect(e.unknown).toContain("creation time unknown");
+  });
+
+  test("a past --until: the status then, not now", () => {
+    // Before the first move the card was in To Do, though it is in Review now.
+    const e = explain(app311(), t("2026-11-13T11:00:00Z"));
+    expect(e.now).toMatchObject({ status: "To Do", column: "To Do", statusSince: t("2026-11-13T09:10:00Z") });
+    expect(e.cycle).toMatchObject({ startedAt: null, doneAt: null });
+    expect(e.assignee).toBeNull();
+  });
+
+  test("status and column since apart: both are printed", () => {
+    const e = explain(
+      issue({
+        key: "APP-6",
+        created: UNTIL - 6 * D,
+        status: statuses.get("5")!,
+        histories: [
+          hist(UNTIL - 5 * D, [statusItem("1", "2")], sam),
+          hist(UNTIL - D, [statusItem("2", "5")], jo), // Blocked is in the In Progress column
+        ],
+      }),
+    );
+    expect(explainText(e)).toContain(
+      "now Blocked since 2026-11-27T09:00Z (1d 0h) moved by Jo Park | column In Progress since 2026-11-23T09:00Z (5d 0h) moved by Sam Lee\n",
+    );
+  });
+
+  test("several blockers: a union row, which the main-condition rule uses", () => {
+    const start = UNTIL - 10 * H;
+    const e = explain(
+      issue({
+        key: "APP-7",
+        created: start - H,
+        status: statuses.get("2")!,
+        histories: [
+          hist(start, [statusItem("1", "2"), link("APP-8", true)], sam),
+          hist(start + 4 * H, [link("APP-9", true)], jo),
+          hist(start + 6 * H, [link("APP-8", false)], jo),
+          hist(start + 8 * H, [link("APP-9", false)], alex),
+        ],
+      }),
+    );
+    expect(e.conditions.map((c) => [c.blocker ?? (c.any ? "any" : ""), c.seconds / 3600])).toEqual([
+      ["any", 8],
+      ["APP-8", 6],
+      ["APP-9", 4],
+    ]);
+    expect(e.main).toMatchObject({ kind: "condition", condition: "blocked_link", any: true, seconds: 8 * 3600 });
+    const text = explainText(e);
+    expect(text).toContain("main blocked_link (any) 0d 8h = 80% of elapsed");
+    expect(text).toContain(
+      "  blocked_link (any) | 0d 8h | 80% | 2026-11-27T23:00Z-2026-11-28T07:00Z | added by Sam Lee; removed by Alex Kim\n",
+    );
+    expect(text).toContain("unknown blocker APP-8 status not read; blocker APP-9 status not read;");
+  });
+
+  test("--history 0: the verdict says no history was read; a condition with no time is not listed", () => {
+    const start = UNTIL - 10 * H;
+    const card = issue({
+      key: "APP-10",
+      created: start - H,
+      assignee: "Ann",
+      status: statuses.get("2")!,
+      // Unassigned only before the start: no time in the elapsed time, so no row.
+      histories: [hist(start, [statusItem("1", "2"), assign(null, "Ann")])],
+    });
+    const e = explainCard(card, baseline([], BOARD, UNTIL, { statuses, since: UNTIL }), BOARD.columns, UNTIL, statuses);
+    const text = explainText(e);
+    expect(text).toContain("verdict unknown | In Progress 0d 10h; no history read\n");
+    expect(text).toContain("baseline none");
+    expect(text).toContain("conditions none\n");
+  });
+
+  test("Jira text cannot break the format: no escapes, no control characters, no extra lines", () => {
+    const evil = "a\x1b[2Jb\x07c\u2028d\u0085e|f\x0bg\x0ch\ri\nj\u2029k\x1b]0;title\x07";
+    const bad = human(`Eve\u2028unknown forged\x1b[31m`);
+    const card = app311();
+    const e = explain({
+      ...card,
+      summary: evil,
+      histories: [...card.histories, hist(t("2026-11-27T09:00:00Z"), [flag(true)], bad)],
+    });
+    const text = explainText(e);
+    expect(text).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    const lines = text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/);
+    expect(lines).toHaveLength(GOLDEN.split("\n").length);
+    expect(lines[0]).toBe("card APP-311 | abc d e f g h i j k | Bug | High | assignee Sam Lee");
+    expect(text).toContain("set by Eve unknown forged");
   });
 
   test("JSON: ISO times in the zone, spans as pairs, shares rounded", () => {
@@ -328,7 +421,9 @@ describe("jiradiff explain", () => {
         if (jql.includes("CHANGED AFTER")) return json({ issues: all.filter((i) => i !== fresh).map(rawIssue) });
         const key = jql.match(/key = "([^"]+)"/)?.[1];
         if (key) {
-          if (key === "APP-999") return json({ errorMessages: ["An issue with key 'APP-999' does not exist"] }, 400);
+          if (key === "APP-999")
+            return json({ errorMessages: ["An issue with key 'APP-999' does not exist for field 'key'."] }, 400);
+          if (key === "APP-998") return json({ errorMessages: ["Field 'cf[1]' does not exist."] }, 400);
           return json({ issues: all.filter((i) => i.key === key && jql.includes("project = APP")).map(rawIssue) });
         }
         return json({ issues: [] }); // the window read: nothing changed in the last 24 hours
@@ -427,6 +522,9 @@ describe("jiradiff explain", () => {
         1,
         "jiradiff: APP-999 does not exist, or the API user cannot see it.\n",
       ]);
+      const otherError = await run(["explain", "APP-998", ...until]);
+      expect(otherError.code).toBe(1);
+      expect(otherError.err).toContain("Jira returned 400");
       const outside = await run(["explain", "OPS-1", ...until]);
       expect(outside.code).toBe(2);
       expect(outside.err).toContain(
@@ -442,20 +540,20 @@ describe("jiradiff explain", () => {
 
 const GOLDEN = `card APP-311 | Checkout fails on retry | Bug | High | assignee Sam Lee
 scope board:1 Team board | asof 2026-11-28T09:00Z | baseline 12w, 12 cards
-now Review since 2026-11-23T09:00Z (5d 0h) | moved by Sam Lee
+now Review since 2026-11-23T09:00Z (5d 0h) moved by Sam Lee
 started 2026-11-13T12:00Z by Sam Lee | elapsed 14d 21h | due 2026-12-01
 verdict slow | Review 9d 2h over 2 visits vs usual 1d 5h-1d 16h, p85 1d 18h, n=12
-main flagged 8d 4h = 55% of elapsed (conditions overlap; shares can exceed 100%)
+main flagged 8d 4h = 54% of elapsed (conditions overlap; shares can exceed 100%)
 stays: column | visits | total | share | usual p25-p75 | verdict
   To Do | 1 | 0d 2h | - | - | -
-  In Progress | 2 | 5d 18h | 39% | 2d 22h-4d 18h | usual
+  In Progress | 2 | 5d 18h | 38% | 2d 22h-4d 18h | usual
   Review | 2 | 9d 2h | 61% | 1d 5h-1d 16h | slow
 conditions: kind | total | share | from-to | who (conditions overlap; shares can exceed 100%)
-  flagged | 8d 4h | 55% | 2026-11-18T10:00Z-2026-11-26T14:00Z | set Jo Park, cleared Jo Park
-  blocked_link APP-290 | 6d 0h | 40% | 2026-11-22T09:00Z-now | added Sam Lee
-  unassigned | 0d 13h | 4% | created-2026-11-14T01:00Z | assigned Sam Lee
+  flagged | 8d 4h | 54% | 2026-11-18T10:00Z-2026-11-26T14:00Z | set by Jo Park; cleared by Jo Park
+  blocked_link APP-290 | 6d 0h | 40% | 2026-11-22T09:00Z-now | added by Sam Lee
+  unassigned | 0d 13h | 3% | created-2026-11-14T01:00Z | assigned by Jo Park
 moves_back 1: at | from->to | who
-  2026-11-21T16:30Z | Review->In Progress | Alex Kim
-last_activity 2026-11-26T15:00Z comment Jo Park (1d 18h ago)
+  2026-11-21T16:30Z | Review->In Progress | moved by Alex Kim
+last_activity 2026-11-26T15:00Z comment by Jo Park (1d 18h ago)
 unknown blocker APP-290 status not read; reasons outside Jira not recorded
 `;

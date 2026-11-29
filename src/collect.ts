@@ -390,7 +390,7 @@ export async function collectHistory(
  * One card of a scope, for `jiradiff explain`: its fields, full changelog and comments. Pass
  * `histories` when the history read already has the changelog, so only the search is sent
  * (it also tells whether the card is in the scope now). Null when the scope's JQL does not match
- * the card, or no such issue exists (Jira answers a search for an unknown key with an error).
+ * the card, or no such issue exists (Jira answers a search for an unknown key with a 400 saying it does not exist).
  */
 export async function collectCard(
   client: JiraClient,
@@ -403,7 +403,12 @@ export async function collectCard(
     raw = (await client.search(andJql(scope.jql, `key = ${quoteJql(key)}`), [...SEARCH_FIELDS, "duedate"], 1))
       .issues[0];
   } catch (err) {
-    if ((err as { status?: number }).status === 400) return null;
+    // Jira answers a search for a key that does not exist with this 400; any other error stands.
+    if (
+      (err as { status?: number }).status === 400 &&
+      /\bkey\b.*does not exist|does not exist.*\bkey\b/i.test((err as Error).message)
+    )
+      return null;
     throw err;
   }
   if (!raw) return null;

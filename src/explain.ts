@@ -17,6 +17,7 @@ import {
   staysFor,
   type VerdictKind,
 } from "./flow.ts";
+import { sanitize } from "./render/ansi.ts";
 import { formatIsoInZone } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, ChangeHistory, ChangeItem, IssueRecord, StatusInfo } from "./types.ts";
@@ -82,6 +83,8 @@ export interface CardCondition {
   kind: ConditionKind;
   /** blocked_link: the key of the blocking issue. */
   blocker?: string;
+  /** blocked_link with more than one blocker: the time while any of them was linked (no `blocker`). */
+  any?: true;
   /** Whole seconds within the elapsed time, over all periods. At most `cycle.elapsedSeconds`. */
   seconds: number;
   /** `seconds` / elapsed; null when the elapsed time is 0. Conditions overlap, so shares can add up to more than 1. */
@@ -107,7 +110,7 @@ export interface LastActivity {
 }
 
 export type MainCause =
-  | { kind: "condition"; condition: ConditionKind; blocker?: string; seconds: number; share: number }
+  | { kind: "condition"; condition: ConditionKind; blocker?: string; any?: true; seconds: number; share: number }
   | { kind: "column"; column: string; seconds: number; share: number };
 
 /**
@@ -143,10 +146,15 @@ export interface CardExplanation {
   /** Where the card is at `asof`: status, column, since when (column entry) and who moved it there. */
   now: {
     status: string | null;
+    /** When the card entered its status (the last status change, or the creation), and who moved it. */
+    statusSince: number | null;
+    statusSeconds: number | null;
+    statusBy: string | null;
+    /** The column of the status, when it entered the column (unbroken), and who moved it. */
     column: string | null;
-    since: number | null;
-    seconds: number | null;
-    by: string | null;
+    columnSince: number | null;
+    columnSeconds: number | null;
+    columnBy: string | null;
   };
   cycle: {
     /** Start of the current cycle: the creation, or the done that a reopening followed. Timelines start here. */
@@ -258,6 +266,9 @@ export function explainCard(
   const statusName = (id: string | null, text: string | null): string | null =>
     (id ? statuses.get(id)?.name : undefined) ?? text ?? id;
   const isDone = (id: string | null): boolean => !!id && statuses.get(id)?.category === "done";
+  /** The status a change at `at` moved the card into. */
+  const statusAtStep = (at: number): string | null =>
+    statusSteps(issue.histories, issue.created).findLast((s) => s.at === at)?.toId ?? null;
 
   const cols = flowColumns(issue, columns, statuses);
   const colIndex = (name: string): number => cols.findIndex((c) => c.name === name);
@@ -286,8 +297,11 @@ export function explainCard(
     ]
       .filter((x): x is number => x !== undefined)
       .sort((x, y) => x - y)[0] ?? null;
-  const statusIdAt = steps.length ? steps[steps.length - 1]!.toId : (issue.status?.id ?? null);
-  const statusTextAt = steps.length ? steps[steps.length - 1]!.to : (issue.status?.name ?? null);
+  // The status at `asof`: after the last change by then, else before the first change, else now.
+  const allSteps = statusSteps(issue.histories, issue.created);
+  const lastStep = steps[steps.length - 1];
+  const statusIdAt = lastStep ? lastStep.toId : allSteps.length ? allSteps[0]!.fromId : (issue.status?.id ?? null);
+  const statusTextAt = lastStep ? lastStep.to : allSteps.length ? allSteps[0]!.from : (issue.status?.name ?? null);
   let doneAt: number | null = null;
   if (isDone(statusIdAt)) {
     const into = steps.filter((s) => isDone(s.toId) && !isDone(s.fromId)).pop();
@@ -302,9 +316,20 @@ export function explainCard(
     elapsedFrom === null ? 0 : Math.max(0, Math.floor((Math.min(b, elapsedTo) - Math.max(a, elapsedFrom)) / 1000));
 
   // Columns.
-  const times = cardColumnTimes(issue, columns, until, statuses);
+  // A reopened card's cycle begins with the done that a reopening followed: that stay in done
+  // belongs to the cycle before, so it is not shown.
+  const before =
+    cs === undefined ? undefined : stays.find((s) => s.enteredAt === cs && isDone(statusAtStep(s.enteredAt)));
+  const shown = before ? stays.filter((s) => s !== before) : stays;
+  const times = cardColumnTimes(issue, columns, until, statuses).flatMap((t) =>
+    before && t.column === before.column
+      ? t.visits > 1
+        ? [{ ...t, visits: t.visits - 1, seconds: t.seconds - before.seconds }]
+        : []
+      : [t],
+  );
   const columnRows: Array<ColumnExplanation & { elapsed: number }> = times.map((t) => {
-    const spans: Span[] = stays.filter((s) => s.column === t.column).map((s) => [s.enteredAt, s.leftAt ?? until]);
+    const spans: Span[] = shown.filter((s) => s.column === t.column).map((s) => [s.enteredAt, s.leftAt ?? until]);
     const elapsed = spans.reduce((sum, [a, e]) => sum + inElapsed(a, e), 0);
     const judged = progress.has(t.column);
     const v = judged ? judgeColumnTime(t, b) : null;
@@ -345,8 +370,8 @@ export function explainCard(
       if (!(span[1] > span[0]) || !Number.isFinite(span[0])) continue;
       periods.push({ ...p, span, seconds: inElapsed(span[0], span[1]) });
     }
-    if (!periods.length) return;
     const seconds = periods.reduce((sum, p) => sum + p.seconds, 0);
+    if (!periods.length || seconds === 0) return;
     conditions.push({ kind, ...(blocker ? { blocker } : {}), seconds, share: share(seconds), periods });
   };
 
@@ -365,7 +390,6 @@ export function explainCard(
     ),
   );
 
-  const allSteps = statusSteps(issue.histories, issue.created);
   const firstStatus = allSteps.length
     ? statusName(allSteps[0]!.fromId, allSteps[0]!.from)
     : statusName(issue.status?.id ?? null, issue.status?.name ?? null);
@@ -396,6 +420,22 @@ export function explainCard(
   for (const [key, toggles] of linkEvents) {
     addCondition("blocked_link", periodsOf({ on: !toggles[0]!.on }, toggles, until), key);
   }
+  // More than one blocker: also the time while any of them was linked.
+  if (conditions.filter((c) => c.kind === "blocked_link").length > 1) {
+    const linked = new Set([...linkEvents].filter(([, ts]) => !ts[0]!.on).map(([k]) => k));
+    const initial = linked.size > 0;
+    const merged = [...linkEvents]
+      .flatMap(([key, ts]) => ts.map((t) => ({ ...t, key })))
+      .sort((x, y) => x.at - y.at)
+      .map((t) => {
+        if (t.on) linked.add(t.key);
+        else linked.delete(t.key);
+        return { at: t.at, on: linked.size > 0, by: t.by };
+      });
+    const count = conditions.length;
+    addCondition("blocked_link", periodsOf({ on: initial }, merged, until));
+    if (conditions.length > count) conditions[conditions.length - 1]!.any = true;
+  }
 
   const assigneeItems = items.filter((x) => isAssignee(x.it));
   const unassigned = (id: string | null, text: string | null): boolean => blank(id) === null && blank(text) === null;
@@ -414,6 +454,7 @@ export function explainCard(
   conditions.sort(
     (x, y) =>
       CONDITION_ORDER.indexOf(x.kind) - CONDITION_ORDER.indexOf(y.kind) ||
+      Number(!x.any) - Number(!y.any) ||
       (x.blocker ?? "").localeCompare(y.blocker ?? ""),
   );
 
@@ -441,12 +482,18 @@ export function explainCard(
   // Main cause: the largest condition when it covers at least MAIN_SHARE, else the column with most time.
   let main: MainCause | null = null;
   if (elapsedSeconds > 0) {
-    const top = [...conditions].sort((x, y) => y.seconds - x.seconds)[0];
-    if (top && top.seconds >= MAIN_SHARE * elapsedSeconds) {
+    // With several blockers, the union stands for them. Compared in whole numbers, so that the
+    // rule and the whole percent printed (rounded down) always agree.
+    const union = conditions.some((c) => c.any);
+    const top = conditions
+      .filter((c) => !(union && c.kind === "blocked_link" && !c.any))
+      .sort((x, y) => y.seconds - x.seconds)[0];
+    if (top && top.seconds * 100 >= MAIN_SHARE * 100 * elapsedSeconds) {
       main = {
         kind: "condition",
         condition: top.kind,
         ...(top.blocker ? { blocker: top.blocker } : {}),
+        ...(top.any ? { any: true as const } : {}),
         seconds: top.seconds,
         share: top.seconds / elapsedSeconds,
       };
@@ -465,15 +512,18 @@ export function explainCard(
 
   // Where the card is now.
   const openStay = stays.find((s) => s.leftAt === null);
-  const lastStatusStep = steps[steps.length - 1];
-  const nowSince =
-    openStay?.enteredAt ?? (lastStatusStep && lastStatusStep.seconds !== null ? lastStatusStep.at : null);
+  const statusSince = lastStep ? lastStep.at : known(issue.created) && issue.created <= until ? issue.created : null;
+  const columnSince = openStay?.enteredAt ?? null;
+  const secs = (t: number | null): number | null => (t === null ? null : Math.floor((until - t) / 1000));
   const now = {
     status: statusName(statusIdAt, statusTextAt),
+    statusSince,
+    statusSeconds: secs(statusSince),
+    statusBy: statusSince === null ? null : author(statusSince, isStatus),
     column: columnOf(statusIdAt),
-    since: nowSince,
-    seconds: nowSince === null ? null : Math.floor((until - nowSince) / 1000),
-    by: nowSince === null ? null : author(nowSince, isStatus),
+    columnSince,
+    columnSeconds: secs(columnSince),
+    columnBy: columnSince === null ? null : author(columnSince, isStatus),
   };
 
   // Last activity: a changelog entry, a comment (written or edited) or the creation.
@@ -497,7 +547,7 @@ export function explainCard(
   const lastActivity = last ? { ...last, secondsAgo: Math.floor((until - last.at) / 1000) } : null;
 
   // What the changelog cannot tell.
-  for (const c of conditions) if (c.kind === "blocked_link") unknown.push(`blocker ${c.blocker} status not read`);
+  for (const c of conditions) if (c.blocker) unknown.push(`blocker ${c.blocker} status not read`);
   unknown.push("reasons outside Jira not recorded");
   if (hasGap(issue, until, cs)) {
     const gap = allSteps.find((s, i) => i > 0 && s.seconds === null && s.at > (cs ?? Number.NEGATIVE_INFINITY));
@@ -561,9 +611,23 @@ export function dh(seconds: number): string {
   return d === 0 && h === 0 ? `0d 0h ${Math.floor(s / 60)}m` : `${d}d ${h}h`;
 }
 
-const pct = (share: number | null): string => (share === null ? "-" : `${Math.round(share * 100)}%`);
-/** A value safe inside a `|` column: no pipes, no line breaks. */
-const cell = (v: string | null | undefined): string => (v ?? "-").replace(/[|\r\n]+/g, " ").trim() || "-";
+/**
+ * A share rounded down to `digits` decimals, so that it never shows the 40% of the main-condition
+ * rule for a share below it (the 1e-9 rounding first removes floating-point noise).
+ */
+export const floorShare = (share: number, digits: number): number => {
+  const f = 10 ** digits;
+  return Math.floor(Math.round(share * 1e9) / (1e9 / f)) / f;
+};
+const pct = (share: number | null): string => (share === null ? "-" : `${Math.round(floorShare(share, 2) * 100)}%`);
+/**
+ * A Jira-supplied value safe inside a `|` column on one line: pipes and line breaks of any kind
+ * become spaces, then escape sequences and control characters go (sanitize).
+ */
+export const cell = (v: string | null | undefined): string =>
+  sanitize((v ?? "").replace(/[|\n\r\v\f\u0085\u2028\u2029]+/g, " "))
+    .replace(/ {2,}/g, " ")
+    .trim() || "-";
 
 function historyLength(ms: number): string {
   const day = 86_400_000;
@@ -572,14 +636,14 @@ function historyLength(ms: number): string {
   return dh(ms / 1000);
 }
 
-const conditionName = (c: { kind: ConditionKind; blocker?: string }): string =>
-  c.blocker ? `${c.kind} ${c.blocker}` : c.kind;
+const conditionName = (c: { kind: ConditionKind; blocker?: string; any?: true }): string =>
+  c.blocker ? `${c.kind} ${cell(c.blocker)}` : c.any ? `${c.kind} (any)` : c.kind;
 
 const VERBS: Record<ConditionKind, [string, string]> = {
-  flagged: ["set", "cleared"],
-  blocked_status: ["moved in", "moved out"],
-  blocked_link: ["added", "removed"],
-  unassigned: ["unassigned", "assigned"],
+  flagged: ["set by", "cleared by"],
+  blocked_status: ["moved in by", "moved out by"],
+  blocked_link: ["added by", "removed by"],
+  unassigned: ["unassigned by", "assigned by"],
 };
 
 /**
@@ -591,21 +655,23 @@ export function explainText(e: CardExplanation): string {
   const L: string[] = [];
   const at = (t: number | null): string => (t === null ? "-" : utcMinute(t));
   L.push(
-    `card ${e.key} | ${cell(e.summary)} | ${cell(e.issueType)} | ${cell(e.priority)} | ${e.assignee ? `assignee ${cell(e.assignee)}` : "unassigned"}`,
+    `card ${cell(e.key)} | ${cell(e.summary)} | ${cell(e.issueType)} | ${cell(e.priority)} | ${e.assignee ? `assignee ${cell(e.assignee)}` : "unassigned"}`,
   );
   const base =
     e.baseline.until > e.baseline.since
       ? `baseline ${historyLength(e.baseline.until - e.baseline.since)}, ${e.baseline.cards} cards${e.baseline.truncated ? ", capped" : ""}`
       : "baseline none";
-  L.push(`scope ${e.scopeId}${e.scopeLabel ? ` ${cell(e.scopeLabel)}` : ""} | asof ${at(e.asof)} | ${base}`);
+  L.push(`scope ${cell(e.scopeId)}${e.scopeLabel ? ` ${cell(e.scopeLabel)}` : ""} | asof ${at(e.asof)} | ${base}`);
 
-  const where =
-    e.now.column && e.now.column !== e.now.status
-      ? `${cell(e.now.status)} (column ${cell(e.now.column)})`
-      : cell(e.now.status);
-  L.push(
-    `now ${where}${e.now.since === null ? " since unknown" : ` since ${at(e.now.since)} (${dh(e.now.seconds!)})`}${e.now.by ? ` | moved by ${cell(e.now.by)}` : ""}`,
-  );
+  const n = e.now;
+  const since = (t: number | null, secs: number | null, by: string | null): string =>
+    `${t === null ? "since unknown" : `since ${at(t)} (${dh(secs!)})`}${by ? ` moved by ${cell(by)}` : ""}`;
+  if (n.column === null || (n.columnSince === n.statusSince && n.column === n.status))
+    L.push(`now ${cell(n.status)} ${since(n.statusSince, n.statusSeconds, n.statusBy)}`);
+  else
+    L.push(
+      `now ${cell(n.status)} ${since(n.statusSince, n.statusSeconds, n.statusBy)} | column ${cell(n.column)} ${since(n.columnSince, n.columnSeconds, n.columnBy)}`,
+    );
 
   const c = e.cycle;
   const started =
@@ -616,7 +682,7 @@ export function explainText(e: CardExplanation): string {
   if (c.doneAt !== null) parts.push(`done ${at(c.doneAt)}`);
   if (c.reopenedAt !== null)
     parts.push(`reopened ${at(c.reopenedAt)}${c.reopenedBy ? ` by ${cell(c.reopenedBy)}` : ""}`);
-  if (e.dueDate) parts.push(`due ${e.dueDate}`);
+  if (e.dueDate) parts.push(`due ${cell(e.dueDate)}`);
   L.push(parts.join(" | "));
 
   const v = e.verdict ? e.columns.find((x) => x.column === e.verdict!.column) : undefined;
@@ -626,7 +692,9 @@ export function explainText(e: CardExplanation): string {
     const u = v.usual;
     const vs = u
       ? ` vs usual ${dh(u.p25Seconds)}-${dh(u.p75Seconds)}, p85 ${dh(u.p85Seconds)}, n=${u.n}${u.n < e.baseline.minCards ? ` (needs ${e.baseline.minCards})` : ""}`
-      : "; no done cards in the history";
+      : e.baseline.until > e.baseline.since
+        ? "; no done cards in the history"
+        : "; no history read";
     L.push(`verdict ${v.verdict} | ${cell(v.column)} ${total}${vs}`);
   }
 
@@ -634,7 +702,7 @@ export function explainText(e: CardExplanation): string {
   if (!m) L.push("main none | no elapsed time");
   else if (m.kind === "condition")
     L.push(
-      `main ${conditionName({ kind: m.condition, blocker: m.blocker })} ${dh(m.seconds)} = ${pct(m.share)} of elapsed (conditions overlap; shares can exceed 100%)`,
+      `main ${conditionName({ kind: m.condition, blocker: m.blocker, any: m.any })} ${dh(m.seconds)} = ${pct(m.share)} of elapsed (conditions overlap; shares can exceed 100%)`,
     );
   else
     L.push(
@@ -659,23 +727,24 @@ export function explainText(e: CardExplanation): string {
       );
       const who = k.periods.map((p) => {
         const w = [p.setBy && `${on} ${cell(p.setBy)}`, p.clearedBy && `${off} ${cell(p.clearedBy)}`].filter(Boolean);
-        return w.length ? w.join(", ") : "-";
+        return w.length ? w.join("; ") : "-";
       });
-      L.push(`  ${conditionName(k)} | ${dh(k.seconds)} | ${pct(k.share)} | ${spans.join("; ")} | ${who.join("; ")}`);
+      L.push(`  ${conditionName(k)} | ${dh(k.seconds)} | ${pct(k.share)} | ${spans.join(" + ")} | ${who.join(" + ")}`);
     }
   }
 
   if (!e.movesBack.length) L.push("moves_back 0");
   else {
     L.push(`moves_back ${e.movesBack.length}: at | from->to | who`);
-    for (const mb of e.movesBack) L.push(`  ${at(mb.at)} | ${cell(mb.from ?? "?")}->${cell(mb.to)} | ${cell(mb.by)}`);
+    for (const mb of e.movesBack)
+      L.push(`  ${at(mb.at)} | ${cell(mb.from ?? "?")}->${cell(mb.to)} | ${mb.by ? `moved by ${cell(mb.by)}` : "-"}`);
   }
 
   const la = e.lastActivity;
   if (!la) L.push("last_activity unknown");
   else {
     const what = la.kind === "change" ? `change ${la.fields!.map(cell).join(",")}` : la.kind;
-    L.push(`last_activity ${at(la.at)} ${what}${la.by ? ` ${cell(la.by)}` : ""} (${dh(la.secondsAgo)} ago)`);
+    L.push(`last_activity ${at(la.at)} ${what}${la.by ? ` by ${cell(la.by)}` : ""} (${dh(la.secondsAgo)} ago)`);
   }
 
   const f = e.forecast;
@@ -687,7 +756,7 @@ export function explainText(e: CardExplanation): string {
     if (f.dueRisk) L.push(`due_risk ${f.dueRisk}`);
   }
 
-  L.push(`unknown ${e.unknown.join("; ")}`);
+  L.push(`unknown ${e.unknown.map(cell).join("; ")}`);
   return `${L.join("\n")}\n`;
 }
 
@@ -718,7 +787,8 @@ export function explainJson(e: CardExplanation, timezone: string, warnings: stri
     (key, value) => {
       if (typeof value === "number" && Number.isFinite(value)) {
         if (TIME_KEYS.has(key)) return iso(value);
-        if (key === "share" || key === "ratio") return Math.round(value * 1000) / 1000;
+        if (key === "share") return floorShare(value, 3);
+        if (key === "ratio") return Math.round(value * 1000) / 1000;
       }
       if (key === "span" && Array.isArray(value)) return value.map(iso);
       if (key === "spans" && Array.isArray(value)) return value.map((s: Span) => s.map(iso));

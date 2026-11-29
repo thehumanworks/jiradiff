@@ -326,35 +326,35 @@ The message says how long, and since when the issue has been in its status, or o
 $ jiradiff explain APP-311 -b 42
 card APP-311 | Checkout fails on retry | Bug | High | assignee Sam Lee
 scope board:42 Team Board | asof 2026-11-28T09:00Z | baseline 12w, 418 cards
-now Review since 2026-11-23T09:00Z (5d 0h) | moved by Sam Lee
+now Review since 2026-11-23T09:00Z (5d 0h) moved by Sam Lee
 started 2026-11-13T12:00Z by Sam Lee | elapsed 14d 21h | due 2026-12-01
 verdict slow | Review 9d 2h over 2 visits vs usual 1d 5h-1d 16h, p85 1d 18h, n=64
-main flagged 8d 4h = 55% of elapsed (conditions overlap; shares can exceed 100%)
+main flagged 8d 4h = 54% of elapsed (conditions overlap; shares can exceed 100%)
 stays: column | visits | total | share | usual p25-p75 | verdict
   To Do | 1 | 0d 2h | - | - | -
-  In Progress | 2 | 5d 18h | 39% | 2d 22h-4d 18h | usual
+  In Progress | 2 | 5d 18h | 38% | 2d 22h-4d 18h | usual
   Review | 2 | 9d 2h | 61% | 1d 5h-1d 16h | slow
 conditions: kind | total | share | from-to | who (conditions overlap; shares can exceed 100%)
-  flagged | 8d 4h | 55% | 2026-11-18T10:00Z-2026-11-26T14:00Z | set Jo Park, cleared Jo Park
-  blocked_link APP-290 | 6d 0h | 40% | 2026-11-22T09:00Z-now | added Sam Lee
-  unassigned | 0d 13h | 4% | created-2026-11-14T01:00Z | assigned Sam Lee
+  flagged | 8d 4h | 54% | 2026-11-18T10:00Z-2026-11-26T14:00Z | set by Jo Park; cleared by Jo Park
+  blocked_link APP-290 | 6d 0h | 40% | 2026-11-22T09:00Z-now | added by Sam Lee
+  unassigned | 0d 13h | 3% | created-2026-11-14T01:00Z | assigned by Jo Park
 moves_back 1: at | from->to | who
-  2026-11-21T16:30Z | Review->In Progress | Alex Kim
-last_activity 2026-11-26T15:00Z comment Jo Park (1d 18h ago)
+  2026-11-21T16:30Z | Review->In Progress | moved by Alex Kim
+last_activity 2026-11-26T15:00Z comment by Jo Park (1d 18h ago)
 unknown blocker APP-290 status not read; reasons outside Jira not recorded
 ```
 
-The text is the format for agents (and readable in a terminal): the lines always come in this order, as `key value` pairs and `|` columns, times in UTC to the minute, durations in `d` and `h` (minutes only under an hour: `0d 0h 3m`). Several periods of one condition are separated by `;` in its `from-to` and `who` columns; `created` is a period that held from the card's creation, `now` one that still holds. A total that a changelog gap makes a lower bound reads `>=`.
+The text is the format for agents (and readable in a terminal): the lines always come in this order, as `key value` pairs and `|` columns, times in UTC to the minute, durations in `d` and `h` (minutes only under an hour: `0d 0h 3m`), shares in whole percent rounded down (so a printed 40% always meets the 40% rule). Each "who" names the person who made the change: `set by`, `cleared by`, `added by`, `removed by`, `moved by`, `assigned by` (who assigned the card, not to whom); the people of one period are separated by `; `, and several periods of one condition by ` + ` in its `from-to` and `who` columns. `created` is a period that held from the card's creation, `now` one that still holds. A total that a changelog gap makes a lower bound reads `>=`. When the card entered its status later than its column (a move between statuses of one column), the `now` line gives both: `now Blocked since … (1d 0h) moved by Jo Park | column In Progress since … (5d 0h) moved by Sam Lee`. Text from Jira (summaries, names, statuses) is cleaned of escape sequences, control characters, `|` and line breaks, so it cannot add or break lines.
 
-- **Cycle.** Only the card's current cycle counts: since its creation, or since the last done (of at least 24 hours) that a reopening followed. `started` is its first entry into an in-progress column in the cycle; `elapsed` runs from there to the done, or to `--until`. A card not started counts from the cycle's start.
+- **Cycle.** Only the card's current cycle counts: since its creation, or since the last done (of at least 24 hours) that a reopening followed; that stay in Done belongs to the cycle before and is not listed. `started` is its first entry into an in-progress column in the cycle; `elapsed` runs from there to the done, or to `--until`. A card not started counts from the cycle's start.
 - **Columns.** Each column's total over all visits in the cycle, its share of the elapsed time, the usual range (25th to 75th percentile of the scope's done cards) and the verdict: `slow` (above the 85th percentile, at least twice the median and at least 4 hours), `fast`, `usual`, or `unknown` (fewer than 10 done cards, or a gap). Columns that are not in progress (To Do, Done) are not judged. The `verdict` line names the slowest judged column, else the current one.
-- **Conditions,** rebuilt from the changelog with the same rules as [needs attention](#needs-attention): `flagged` (the Flagged field set), `blocked_status` (a status whose name contains block, on hold or impediment), `blocked_link` with the blocking key (an "is blocked by" link present), `unassigned`. Totals count only the elapsed time. **Conditions overlap, so their shares can add up to more than 100%.**
+- **Conditions,** rebuilt from the changelog with the same rules as [needs attention](#needs-attention): `flagged` (the Flagged field set), `blocked_status` (a status whose name contains block, on hold or impediment), `blocked_link` with the blocking key (an "is blocked by" link present), `unassigned`. With more than one blocker, a row `blocked_link (any)` adds the time while any of them was linked; the main-condition rule uses it instead of the single blockers. Totals count only the elapsed time, and a condition with none of it is not listed. **Conditions overlap, so their shares can add up to more than 100%.**
 - **Main.** The largest condition is named only when it covers at least 40% of the elapsed time ("8d 4h of 14d 21h were while flagged"); otherwise `main none | no single condition; most time in <column>`.
 - **Unknown.** Always "reasons outside Jira not recorded"; the blocker's status (not read); changelog gaps; columns without enough history.
 
 Finding the card: the window read and the history read (`--history`, default `12w`; the stalled read is skipped) usually hold it, and then one search reads its comments and checks that it is in the scope. A card that neither read found costs one search and its changelog. A key that does not exist, or a card outside the scope, is an error that says which.
 
-`-o json` gives the same as JSON (`schemaVersion: 1`; times ISO 8601 with the offset of `timezone`, durations in whole seconds, shares as fractions to 3 decimals). The timeline fields (`spans`, `span`) are there for drawing:
+`-o json` gives the same as JSON (`schemaVersion: 1`; times ISO 8601 with the offset of `timezone`, durations in whole seconds, shares as fractions rounded down to 3 decimals). The timeline fields (`spans`, `span`) are there for drawing:
 
 ```jsonc
 {
@@ -362,17 +362,18 @@ Finding the card: the window read and the history read (`--history`, default `12
   "key": "APP-311", "id": "10311", "url": "...", "summary": "...", "issueType": "Bug", "priority": "High",
   "assignee": "Sam Lee", "dueDate": "2026-12-01", "scopeId": "board:42", "scopeLabel": "Team Board", "asof": "...",
   "baseline": { "since": "...", "until": "...", "cards": 418, "truncated": false, "minCards": 10 },
-  "now": { "status": "Review", "column": "Review", "since": "...", "seconds": 432000, "by": "Sam Lee" },
+  "now": { "status": "Review", "statusSince": "...", "statusSeconds": 432000, "statusBy": "Sam Lee",   // entered the status
+           "column": "Review", "columnSince": "...", "columnSeconds": 432000, "columnBy": "Sam Lee" }, // entered the column (unbroken)
   "cycle": { "from": "...", "reopenedAt": null, "reopenedBy": null, "startedAt": "...", "startedBy": "Sam Lee",
              "doneAt": null, "elapsedFrom": "...", "elapsedSeconds": 1285200 },   // shares are of elapsedSeconds
   "verdict": { "column": "Review", "kind": "slow" },                              // or null
-  "main": { "kind": "condition", "condition": "flagged", "seconds": 705600, "share": 0.549 },
+  "main": { "kind": "condition", "condition": "flagged", "seconds": 705600, "share": 0.549 },  // "blocker", or "any": true for the union
        // or { "kind": "column", "column": "Review", "seconds": ..., "share": ... }, or null
   "columns": [{ "column": "Review", "visits": 2, "seconds": 786480, "complete": true, "open": true, "share": 0.612,
                 "verdict": "slow", "ratio": 6.2,                                   // verdict null: not an in-progress column
                 "usual": { "n": 64, "p25Seconds": 104400, "medianSeconds": 126000, "p75Seconds": 144000, "p85Seconds": 151200 },
                 "spans": [["...", "..."], ["...", "..."]] }],                      // each visit: entered, left (or asof)
-  "conditions": [{ "kind": "blocked_link", "blocker": "APP-290", "seconds": 518400, "share": 0.403,
+  "conditions": [{ "kind": "blocked_link", "blocker": "APP-290", "seconds": 518400, "share": 0.403,   // the union row: "any": true, no "blocker"
                    "periods": [{ "setAt": "...", "clearedAt": null, "setBy": "Sam Lee", "clearedBy": null,
                                  "span": ["...", "..."], "seconds": 518400 }] }],  // setAt null: since creation; clearedAt null: still holds
                                                                                    // blocked_status periods also have "status"
