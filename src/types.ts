@@ -71,6 +71,11 @@ export interface IssueRecord {
   stalledScopeIds?: string[];
   /** Due date now (YYYY-MM-DD), or null when it has none. Set by the Jira reads; absent in some tests. */
   dueDate?: string | null;
+  /** The reporter, labels and parent's key now, and whether the type is a sub-task. Set by the Jira reads; absent in some tests. */
+  reporter?: Author | null;
+  labels?: string[];
+  parentKey?: string | null;
+  subtask?: boolean;
 }
 
 export interface BoardColumn {

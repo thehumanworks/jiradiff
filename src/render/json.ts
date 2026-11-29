@@ -13,6 +13,7 @@ const TIME_KEYS = new Set([
   "lastAt",
   "lastChangeAt",
   "at",
+  "startedAt",
   "enteredAt",
   "columnEnteredAt",
   "lastActivityAt",

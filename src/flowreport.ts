@@ -18,6 +18,7 @@ import {
 import { type DueRiskKind, type ForecastMethod, statusAt } from "./forecast.ts";
 import { formatElapsed } from "./time.ts";
 import type { ScopeRework } from "./rework.ts";
+import type { ScopeUnplanned } from "./unplanned.ts";
 import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
 import type { Clock } from "./workingtime.ts";
@@ -95,6 +96,8 @@ export interface ScopeFlow {
   compare?: ScopeTrend;
   /** Rework: moves back per column and reopened done cards, against the same earlier windows (see rework.ts). Set by the report. */
   rework?: ScopeRework;
+  /** Unplanned work: the share of the cards started in the window that began within a day of their creation, with the candidates (see unplanned.ts). Set by the report. */
+  unplanned?: ScopeUnplanned;
   /**
    * Due dates: the open cards with a due date this scope judges (its primary cards), with their
    * forecast and the risk to the due date, most at risk first (see `compareDue`). Set by the
