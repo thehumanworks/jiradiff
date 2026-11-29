@@ -290,7 +290,11 @@ describe("renderers", () => {
     expect(none.split("\n").slice(6).join("\n")).not.toMatch(/Flow|Passed quickly|slow|[Dd]ue (dates|risk|at risk)/);
     expect(JSON.parse(renderJson(sampleReport()))).not.toHaveProperty("flow");
     expect(JSON.parse(renderJson(sampleReport())).summary).not.toHaveProperty("dueAtRisk");
-    expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toMatch(/due-h|badge due/);
+    const noHistory = renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false });
+    expect(noHistory).not.toMatch(/due-h|badge due/);
+    // No section to lead to: the label is plain text, not a link to a missing id.
+    expect(noHistory).toContain(`<span class="rl">At risk</span>`);
+    expect(noHistory).toContain(`<span class="rl">Changed</span>`);
   });
 
   test("due dates per group: 5 cards listed, then 10 keys folded, then how many more", () => {
@@ -349,11 +353,32 @@ describe("renderers", () => {
     const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });
     expect(viewer.frame(200, 60).join("\n")).toContain(`Likely late (1)  ${late}`);
     expect(viewer.frame(200, 60)[2]).toContain(`  At risk  ${atRisk}`);
+    // On a narrow screen each summary line wraps beside its label, every word kept.
+    expect(
+      new Viewer(r, plain, { split: null, context: 3, maxRows: 400 })
+        .frame(70, 40)
+        .slice(2, 8)
+        .map((l) => l.trimEnd()),
+    ).toEqual([
+      "  At risk  1 overdue, 1 likely late, 1 at risk (of 5 open cards with a",
+      "         │ due date): ABC-111, ABC-112, ABC-115",
+      "  Slow     2 slow for their column (1 in Review, 1 in In Progress):",
+      "         │ ABC-107, ABC-103; stalled not checked",
+      "  Changed  against the earlier 24h windows: in progress at the end",
+      "         │ more than usual (6; usual 0 to 2; as in the previous 24h)",
+    ]);
     expect(new Viewer(r, plain, { split: null, context: 3, maxRows: 400, mode: "board" }).frame(160, 40)[1]).toContain(
       "T slow  D due",
     );
     const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
     expect(html).toContain(`<h2 id="due-dates">Due dates</h2><p class="due-h">5 open cards with a due date`);
+    // A brief page has no issue articles: its keys link to Jira, not to a missing anchor.
+    const brief = renderHtml(r, { context: 2, maxRows: 60, brief: true });
+    expect(brief).not.toContain(`href="#issue-`);
+    expect(brief).toContain(
+      `<li><a href="https://example.atlassian.net/browse/ABC-111" target="_blank" rel="noopener noreferrer"><code>ABC-111</code> <span class="msg">due 24 Nov; overdue`,
+    );
+    expect(brief).toContain(`<a class="rl" href="#due-dates">At risk</a>`);
     expect(html).toContain(
       `<section class="summary" aria-label="Summary"><ul class="risk" aria-label="Risk summary"><li class="attention"><a class="rl" href="#due-dates">At risk</a><span class="rt">1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): <a href="#issue-ABC-111"><code>ABC-111</code></a>, `,
     );

@@ -4,14 +4,17 @@
 //
 // Rules (README, "Risk summary"):
 // - One line per question, always, in this order: At risk, Slow, Changed. A question the data
-//   cannot answer says "unknown (<why>)" in its line; it is never left out, so that a missing line
-//   cannot read as "nothing to see". When all three were judged and found nothing, the three lines
-//   become one: "nothing at risk, slow or changed".
+//   cannot answer, wholly or in part, says so in its line ("unknown (<why>)", "slow for their
+//   column unknown in Blocked (not enough history)", "not judged: cycle time"), and its level is
+//   then `unknown`; a line is never left out, so that a missing line cannot read as "nothing to
+//   see". Only when all three were fully judged and found nothing do they become one line:
+//   "nothing at risk, slow or changed".
 // - One summary per report, not per scope: each card counts once, in its primary scope, as in the
 //   summary counts; "Compared with before" is per scope, so its changes name the scope when the
 //   report has several.
-// - A line names at most RISK_KEYS_SHOWN cards, the worst first, then "and N more"; the JSON's
-//   issueKeys has every card the line counts.
+// - Each part of a line names its cards after it, at most RISK_KEYS_SHOWN, the worst first, then
+//   "and N more"; a card named in one part is not named again in a later one. The JSON's
+//   issueKeys has every card the line counts, in order, once.
 // - It says what happened and where (the column the slow cards are in), never why.
 // - Jira text (keys, column names, scope titles) goes in raw, as everywhere in the JSON. The
 //   printed outputs clean the whole report first (cleanReport), summary.risk included; HTML
@@ -35,11 +38,11 @@ export interface RiskLine {
   label: string;
   /** The line after its label, as every output prints it. */
   text: string;
-  /** Every card the line counts, worst first; the text names the first RISK_KEYS_SHOWN. */
+  /** Every card the line counts, part by part, worst first, each once; the text names at most RISK_KEYS_SHOWN per part. */
   issueKeys: string[];
 }
 
-/** Cards named per line at most. */
+/** Cards named per part of a line at most. */
 export const RISK_KEYS_SHOWN = 3;
 /** Columns named in the Slow line at most; the rest are counted as "elsewhere". */
 export const RISK_COLUMNS_SHOWN = 3;
@@ -102,7 +105,11 @@ export function atRiskLine(r: RiskInput): RiskLine {
   const onTrack = all.filter((c) => c.risk === "on_track").length;
   const unknown = all.length - onTrack;
   if (!onTrack) return line("unknown", `unknown for ${of}`);
-  return line("ok", `none overdue or at risk: ${onTrack} on track${unknown ? `, ${unknown} unknown` : ""}`);
+  // A card whose risk is unknown could be late: the line is unknown then, not clear.
+  return line(
+    unknown ? "unknown" : "ok",
+    `none overdue or at risk: ${onTrack} on track${unknown ? `, ${unknown} unknown` : ""}`,
+  );
 }
 
 /** "(3 in Review, 1 in QA)": where the slow cards are, most first, then in the order of the slowest card. */
@@ -126,28 +133,37 @@ export function slowLine(r: RiskInput): RiskLine {
   const blocked = [...new Set(blockedItems.map((a) => a.issueKey))];
   const blockWord = orList((["blocked", "flagged"] as const).filter((c) => blockedItems.some((a) => a.code === c)));
 
-  // What can be judged: slow needs a column with enough done cards; stalled needs the rule on.
+  // What could not be judged: slow needs a history, and a column with cards in it at the end
+  // needs enough done cards; stalled needs the rule on.
   const flow = r.flow ?? [];
-  const slowUnknown = !flow.length
-    ? NO_HISTORY
-    : !flow.some((f) => f.columns.some((c) => c.enough))
-      ? "not enough history"
-      : null;
+  const many = r.scopes.length > 1;
+  const title = (id: string): string => r.scopes.find((s) => s.id === id)?.title ?? id;
+  const thin = flow.flatMap((f) =>
+    f.columns
+      .filter((c) => !c.enough && c.openCards > 0)
+      .map((c) => (many ? `${c.column} (${title(f.scopeId)})` : c.column)),
+  );
   const unknown = [
-    ...(slowUnknown ? [`slow for their column unknown (${slowUnknown})`] : []),
+    ...(!flow.length
+      ? [`slow for their column unknown (${NO_HISTORY})`]
+      : thin.length
+        ? [`slow for their column unknown in ${listOf(thin, RISK_COLUMNS_SHOWN, "column")} (not enough history)`]
+        : []),
     ...(r.stalledDays === null ? ["stalled not checked"] : []),
   ];
 
-  const found = [
+  const parts: Array<[string, string[]]> = [
     ...(slow.length
       ? [
-          `${slow.length} slow for ${slow.length === 1 ? "its" : "their"} column (${columnsOf(slow.map((d) => d.flow!.column))})`,
+          [
+            `${slow.length} slow for ${slow.length === 1 ? "its" : "their"} column (${columnsOf(slow.map((d) => d.flow!.column))})`,
+            slow.map((d) => d.key),
+          ] as [string, string[]],
         ]
       : []),
-    ...(stalled.length ? [`${stalled.length} stalled`] : []),
-    ...(blocked.length ? [`${blocked.length} ${blockWord} in the window`] : []),
+    ...(stalled.length ? [[`${stalled.length} stalled`, stalled.map((d) => d.key)] as [string, string[]]] : []),
+    ...(blocked.length ? [[`${blocked.length} ${blockWord} in the window`, blocked] as [string, string[]]] : []),
   ];
-  const keys = [...new Set([...slow, ...stalled].map((d) => d.key).concat(blocked))];
   const line = (level: RiskLevel, text: string, issueKeys: string[] = []): RiskLine => ({
     question: "slow",
     level,
@@ -155,27 +171,60 @@ export function slowLine(r: RiskInput): RiskLine {
     text,
     issueKeys,
   });
-  if (found.length) return line("attention", [`${found.join("; ")}: ${keyList(keys)}`, ...unknown].join("; "), keys);
+  if (parts.length) {
+    const named = new Set<string>();
+    const found = parts.map(([what, keys]) => {
+      const fresh = keys.filter((k) => !named.has(k));
+      const above = keys.length - fresh.length;
+      for (const k of fresh.slice(0, RISK_KEYS_SHOWN)) named.add(k);
+      if (!fresh.length) return `${what} (named above)`;
+      return `${what}: ${keyList(fresh)}${above ? ` (and ${above} named above)` : ""}`;
+    });
+    const keys = [...new Set(parts.flatMap(([, k]) => k))];
+    return line("attention", [...found, ...unknown].join("; "), keys);
+  }
   const none = [
-    ...(slowUnknown ? [] : ["slow for its column"]),
+    ...(flow.length ? ["slow for its column"] : []),
     ...(r.stalledDays === null ? [] : ["stalled"]),
     "blocked or flagged",
   ];
   return line(unknown.length ? "unknown" : "ok", [`no card ${none.join(", ")}`, ...unknown].join("; "));
 }
 
-/** "done fewer than usual (1; usual 6 to 7)". */
-function measurePhrase(m: TrendMeasure, daySeconds?: number): string {
+/** "Blocked, QA and 2 more columns". */
+function listOf(xs: string[], shown: number, what: string): string {
+  const named = xs.slice(0, shown).join(", ");
+  const more = xs.length - shown;
+  return more > 0 ? `${named} and ${more} more ${more === 1 ? what : `${what}s`}` : named;
+}
+
+/**
+ * "done fewer than usual (1; usual 6 to 7; the previous 24h was usual)": the value, the usual
+ * range, and whether the previous window was flagged the same way (ongoing) or was usual (sudden),
+ * in the words of "Compared with before"; nothing when the previous window was judged otherwise or
+ * not at all.
+ */
+export function measurePhrase(m: TrendMeasure, len: string, daySeconds?: number): string {
   const v = (x: number | null): string => trendValue(m.measure, x, daySeconds);
   const usual = m.usual
     ? m.usual.low === m.usual.high
       ? v(m.usual.low)
       : `${v(m.usual.low)} to ${v(m.usual.high)}`
     : "";
-  return `${trendLabel(m.measure).toLowerCase()} ${verdictWords(m)} (${v(m.value)}${usual ? `; usual ${usual}` : ""})`;
+  const before =
+    m.previousVerdict === m.verdict
+      ? `as in the previous ${len}`
+      : m.previousVerdict === "usual"
+        ? `the previous ${len} was usual`
+        : "";
+  const detail = [v(m.value), ...(usual ? [`usual ${usual}`] : []), ...(before ? [before] : [])];
+  return `${trendLabel(m.measure).toLowerCase()} ${verdictWords(m)} (${detail.join("; ")})`;
 }
 
-/** Question (c): the measures of "Compared with before" beyond the range of the earlier windows. */
+/**
+ * Question (c): the measures of "Compared with before" beyond the range of the earlier windows.
+ * With none, the line is clear only when every measure of every scope was judged.
+ */
 export function changedLine(r: RiskInput): RiskLine {
   const line = (level: RiskLevel, text: string): RiskLine => ({
     question: "changed",
@@ -188,33 +237,40 @@ export function changedLine(r: RiskInput): RiskLine {
   if (!flow.length) return line("unknown", `unknown (${NO_HISTORY})`);
   const many = r.scopes.length > 1;
   const title = (id: string): string => r.scopes.find((s) => s.id === id)?.title ?? id;
-  const len = [...new Set(flow.map((f) => spanLabel(f.compare!.windowMs)))].join(", ");
+  const len = spanLabel(flow[0]!.compare!.windowMs);
+  const against = `against the earlier ${len} windows`;
   const changed: string[] = [];
   let attention = false;
-  const judged: string[] = [];
-  const unjudged: string[] = [];
-  const tooFew: string[] = [];
+  // Per scope without a change: what it says, and whether all of it was judged.
+  const quiet: Array<{ id: string; text: string; whole: boolean }> = [];
   for (const f of flow) {
     const t = f.compare!;
     const ms = t.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
     if (ms.length) {
       attention ||= ms.some((m) => m.attention);
-      const list = ms.map((m) => measurePhrase(m, t.daySeconds)).join(", ");
+      const list = ms.map((m) => measurePhrase(m, len, t.daySeconds)).join(", ");
       changed.push(many ? `${title(f.scopeId)}: ${list}` : list);
-    } else if (t.limit || !t.measures.some((m) => m.verdict === "usual")) unjudged.push(title(f.scopeId));
-    else if (t.measures.some((m) => m.tooFewToShowDrop)) tooFew.push(title(f.scopeId));
-    else judged.push(title(f.scopeId));
+      continue;
+    }
+    if (t.limit || !t.measures.some((m) => m.verdict === "usual")) {
+      quiet.push({ id: f.scopeId, text: "unknown (not enough history)", whole: false });
+      continue;
+    }
+    const missing = t.measures
+      .filter((m) => m.verdict === "not_enough_history")
+      .map((m) => trendLabel(m.measure).toLowerCase());
+    const tooFew = t.measures.some((m) => m.tooFewToShowDrop);
+    const text = [
+      `no notable change${tooFew ? `, but too few cards per ${len} to show a drop` : ""}`,
+      ...(missing.length ? [`not judged: ${missing.join(", ")} (not enough history)`] : []),
+    ].join("; ");
+    quiet.push({ id: f.scopeId, text, whole: !tooFew && !missing.length });
   }
-  const against = `against the earlier ${len} windows`;
   if (changed.length) return line(attention ? "attention" : "change", `${against}: ${changed.join(" · ")}`);
-  const where = (xs: string[]): string => (many ? ` in ${xs.join(", ")}` : "");
-  if (!judged.length && !tooFew.length) return line("unknown", "unknown (not enough history)");
-  const parts = [
-    ...(judged.length ? [`no notable change ${against}${where(judged)}`] : []),
-    ...(tooFew.length ? [`no notable change${where(tooFew)}, but too few cards per ${len} to show a drop`] : []),
-    ...(unjudged.length ? [`unknown${where(unjudged)} (not enough history)`] : []),
-  ];
-  return line(tooFew.length || unjudged.length ? "unknown" : "ok", parts.join("; "));
+  if (quiet.every((q) => q.text.startsWith("unknown"))) return line("unknown", "unknown (not enough history)");
+  const level = quiet.every((q) => q.whole) ? "ok" : "unknown";
+  if (!many) return line(level, quiet[0]!.text.replace(/^no notable change/, `no notable change ${against}`));
+  return line(level, `${against}: ${quiet.map((q) => `${title(q.id)}: ${q.text}`).join(" · ")}`);
 }
 
 /** The risk summary of a finished report: one line per question, or one all-clear line. */
@@ -227,11 +283,10 @@ export function riskSummary(r: RiskInput): RiskLine[] {
 
 /**
  * A line's text cut at the cards it names, so that HTML and Markdown can link them: plain text
- * and keys in order. Only the named keys (the first RISK_KEYS_SHOWN of issueKeys) are cut out,
- * each as a whole word.
+ * and keys in order. The line's keys are cut out where they stand as whole words.
  */
 export function riskSegments(l: RiskLine): Array<{ text: string; key?: string }> {
-  const named = l.issueKeys.slice(0, RISK_KEYS_SHOWN);
+  const named = l.issueKeys;
   if (!named.length) return [{ text: l.text }];
   const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`(?<![\\w-])(${named.map(esc).join("|")})(?![\\w-])`, "g");

@@ -287,8 +287,11 @@ function scopeHeading(r: Report, scopeId: string): string {
   return `${esc(s.title, true)} <span class="muted">· ${[plural(s.issues, "issue"), ...scopeExtras(s)].join(" · ")}</span>`;
 }
 
-/** `all`: every attention item of the untrimmed report, for the heading. */
-function summary(r: Report, all: number): string {
+/**
+ * `all`: every attention item of the untrimmed report, for the heading. `shown`: the issues
+ * that have an article on the page (none in brief and log pages); other keys link to Jira.
+ */
+function summary(r: Report, all: number, shown: Set<string>): string {
   const s = r.summary;
   // Counts as tiles: the number large, what it counts in small capitals. Zeros are left out,
   // except for the issues changed and the issues that need attention.
@@ -310,20 +313,23 @@ function summary(r: Report, all: number): string {
       ([n, label]) =>
         `<li${label.endsWith("attention") && n ? ` class="hot"` : ""}><b>${n}</b><span>${label}</span></li>`,
     );
-  const out = [`<section class="summary" aria-label="Summary">${riskBlock(r)}<ul class="stats">${tiles.join("")}</ul>`];
+  const out = [
+    `<section class="summary" aria-label="Summary">${riskBlock(r, shown)}<ul class="stats">${tiles.join("")}</ul>`,
+  ];
   for (const w of r.warnings) out.push(`<p class="warn">Warning: ${esc(w, true)}</p>`);
   if (r.attention.length) {
     // Every item, listed or not, as the other views: the "and N more" lines say what is not listed.
     out.push(`<h2 id="needs-attention">Needs attention <span class="muted">${all}</span></h2><ol class="attn-list">`);
     for (const a of r.attention) {
+      const inner = `<code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span>`;
       out.push(
-        `<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`,
+        `<li>${shown.has(a.issueKey) ? `<a href="#${issueId(a.issueKey)}">${inner}</a>` : ext(a.url, inner)}</li>`,
       );
     }
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
-  out.push(flowSection(r), "</section>");
+  out.push(flowSection(r, shown), "</section>");
   return out.join("");
 }
 
@@ -331,14 +337,13 @@ function summary(r: Report, all: number): string {
  * The risk summary (see risksummary.ts): a line per question, its label a link to the section
  * with the details when the page has one, its cards linked as in the flow section.
  */
-function riskBlock(r: Report): string {
+function riskBlock(r: Report, shown: Set<string>): string {
   const target: Record<string, boolean> = {
     "due-dates": r.flow?.some((f) => f.due?.length) ?? false,
     "needs-attention": r.attention.length > 0,
     compared: r.flow?.some((f) => f.compare) ?? false,
   };
   const section = { at_risk: "due-dates", slow: "needs-attention", changed: "compared", all: "" } as const;
-  const inReport = new Set(r.issues.map((d) => d.key));
   const items = r.summary.risk.map((l) => {
     const id = section[l.question];
     const label = esc(l.label, true);
@@ -347,7 +352,8 @@ function riskBlock(r: Report): string {
       .map((s) => {
         if (!s.key) return esc(s.text, true);
         const key = `<code>${esc(s.key, true)}</code>`;
-        return inReport.has(s.key) ? `<a href="#${issueId(s.key)}">${key}</a>` : ext(`${r.site}/browse/${s.key}`, key);
+        const url = r.issues.find((d) => d.key === s.key)?.url ?? `${r.site}/browse/${s.key}`;
+        return shown.has(s.key) ? `<a href="#${issueId(s.key)}">${key}</a>` : ext(url, key);
       })
       .join("");
     return `<li class="${l.level}">${head}<span class="rt">${text}</span></li>`;
@@ -360,15 +366,14 @@ function riskBlock(r: Report): string {
  * half of the done cards, the median and the 85th percentile), and the cards that passed a column
  * quickly in the window.
  */
-function flowSection(r: Report): string {
+function flowSection(r: Report, shown: Set<string>): string {
   if (!r.flow?.length) return "";
   const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v, dayOf(r)), true));
-  const inReport = new Set(r.issues.map((d) => d.key));
   const scopeTitle = (id: string): string =>
     r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === id)?.title ?? id, true)}: ` : "";
   const link = (c: { issueKey: string; url: string }): string => {
     const key = `<code>${esc(c.issueKey, true)}</code>`;
-    return inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
+    return shown.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
   };
   const due = r.flow.flatMap((f) => (f.due?.length ? [dueBlock(f, scopeTitle(f.scopeId), link)] : []));
   const unjudged = r.flow.flatMap((f) =>
@@ -526,7 +531,10 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       `</div></nav>`,
     );
   }
-  body.push(`<main class="wrap">`, summary(r, report.attention.length));
+  body.push(
+    `<main class="wrap">`,
+    summary(r, report.attention.length, new Set(interactive ? r.issues.map((d) => d.key) : [])),
+  );
 
   if (r.mode === "log" && !o.brief) body.push(logList(r));
 

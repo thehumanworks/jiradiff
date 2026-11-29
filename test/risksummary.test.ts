@@ -16,7 +16,8 @@ import type { ScopeTrend, TrendMeasure } from "../src/trend.ts";
 
 // Hand-made report parts: only the fields the risk summary reads.
 const DAY = 86_400_000;
-const enough: FlowColumn = { column: "Review", n: 12, enough: true } as FlowColumn;
+const enough: FlowColumn = { column: "Review", n: 12, enough: true, openCards: 1 } as FlowColumn;
+const thin = (column: string, openCards = 1): FlowColumn => ({ ...enough, column, n: 0, enough: false, openCards });
 const scope = (id: string, title = id) => ({ id, kind: "board", title, jql: "" });
 const flowOf = (over: Partial<ScopeFlow> = {}): ScopeFlow =>
   ({ scopeId: "a", columns: [enough], slow: [], fast: [], ...over }) as ScopeFlow;
@@ -65,7 +66,10 @@ describe("at risk", () => {
       "unknown (due dates are judged only for a window that ends now)",
     );
     expect(atRiskLine(input()).text).toBe("unknown (due dates not judged)");
-    expect(atRiskLine(input({ flow: [flowOf({ due: [] })] })).text).toBe("unknown (no open card has a due date)");
+    expect(atRiskLine(input({ flow: [flowOf({ due: [] })] }))).toMatchObject({
+      level: "unknown",
+      text: "unknown (no open card has a due date)",
+    });
   });
 
   test("counts per risk, most at risk first across scopes, at most 3 keys named", () => {
@@ -85,13 +89,26 @@ describe("at risk", () => {
     expect(l.issueKeys).toEqual(["B-9", "B-1", "A-2", "A-5"]);
   });
 
-  test("nothing at risk: on track, or unknown when no card is on track", () => {
-    expect(
-      atRiskLine(input({ flow: [flowOf({ due: [due("A-1", "on_track"), due("A-2", "unknown")] })] })),
-    ).toMatchObject({ level: "ok", text: "none overdue or at risk: 1 on track, 1 unknown", issueKeys: [] });
-    expect(atRiskLine(input({ flow: [flowOf({ due: [due("A-1", "on_track")] })] })).text).toBe(
-      "none overdue or at risk: 1 on track",
-    );
+  test("nothing at risk: clear only when every forecast is known", () => {
+    // A card with an unknown risk could be late: unknown, and no all-clear.
+    const some = input({
+      flow: [
+        flowOf({
+          due: [due("A-1", "on_track"), due("A-2", "unknown"), due("A-3", "unknown")],
+          compare: trend([measure({})]),
+        }),
+      ],
+    });
+    expect(atRiskLine(some)).toMatchObject({
+      level: "unknown",
+      text: "none overdue or at risk: 1 on track, 2 unknown",
+      issueKeys: [],
+    });
+    expect(riskSummary(some)).toHaveLength(3);
+    expect(atRiskLine(input({ flow: [flowOf({ due: [due("A-1", "on_track")] })] }))).toMatchObject({
+      level: "ok",
+      text: "none overdue or at risk: 1 on track",
+    });
     expect(atRiskLine(input({ flow: [flowOf({ due: [due("A-2", "unknown")] })] })).text).toBe(
       "unknown for the 1 open card with a due date",
     );
@@ -116,10 +133,30 @@ describe("slow", () => {
       }),
     );
     expect(l.level).toBe("attention");
+    // Each part names its own cards; a card named in an earlier part (A-1) is not named again.
     expect(l.text).toBe(
-      "3 slow for their column (2 in Review, 1 in Dev); 2 stalled; 2 blocked or flagged in the window: A-3, A-1, A-2 and 3 more",
+      "3 slow for their column (2 in Review, 1 in Dev): A-3, A-1, A-2; 2 stalled: A-5, A-4; 2 blocked or flagged in the window: A-6 (and 1 named above)",
     );
     expect(l.issueKeys).toEqual(["A-3", "A-1", "A-2", "A-5", "A-4", "A-6"]);
+  });
+
+  test("at most 3 cards per part; a card left unnamed in one part is named in the next", () => {
+    const l = slowLine(
+      input({
+        issues: [
+          slowDiff("A-1", "R", 9),
+          slowDiff("A-2", "R", 8),
+          slowDiff("A-3", "R", 7),
+          { ...slowDiff("A-4", "R", 6), stalled: { seconds: 5 } } as unknown as IssueDiff,
+          { ...slowDiff("A-5", "R", 5), stalled: { seconds: 9 } } as unknown as IssueDiff,
+        ],
+        attention: [item("A-1", "flagged")],
+      }),
+    );
+    expect(l.text).toBe(
+      "5 slow for their column (all in R): A-1, A-2, A-3 and 2 more; 2 stalled: A-5, A-4; 1 flagged in the window (named above)",
+    );
+    expect(l.issueKeys).toEqual(["A-1", "A-2", "A-3", "A-4", "A-5"]);
   });
 
   test("one column, one card, more than 3 columns; Jira text stays raw", () => {
@@ -155,9 +192,28 @@ describe("slow", () => {
       level: "unknown",
       text: "no card stalled, blocked or flagged; slow for their column unknown (no history read)",
     });
-    expect(slowLine(input({ flow: [flowOf({ columns: [{ ...enough, enough: false }] })] })).text).toBe(
-      "no card stalled, blocked or flagged; slow for their column unknown (not enough history)",
-    );
+    // A column with cards in it but too few done cards: those cards were not judged.
+    const blocked = input({
+      flow: [
+        flowOf({ columns: [enough, thin("Blocked")], due: [due("A-1", "on_track")], compare: trend([measure({})]) }),
+      ],
+    });
+    expect(slowLine(blocked)).toMatchObject({
+      level: "unknown",
+      text: "no card slow for its column, stalled, blocked or flagged; slow for their column unknown in Blocked (not enough history)",
+    });
+    expect(riskSummary(blocked)).toHaveLength(3);
+    // An empty column without history leaves nothing unjudged.
+    expect(slowLine(input({ flow: [flowOf({ columns: [enough, thin("Blocked", 0)] })] })).level).toBe("ok");
+    // Any scope counts, and the columns are named with their scope; at most 3, then how many more.
+    const two = input({
+      scopes: [scope("a", "Team A"), scope("b", "Team B")],
+      flow: [flowOf(), flowOf({ scopeId: "b", columns: [thin("Q"), thin("R"), thin("S"), thin("T"), thin("U")] })],
+    });
+    expect(slowLine(two)).toMatchObject({
+      level: "unknown",
+      text: "no card slow for its column, stalled, blocked or flagged; slow for their column unknown in Q (Team B), R (Team B), S (Team B) and 2 more columns (not enough history)",
+    });
     expect(slowLine(input({ stalledDays: null }))).toMatchObject({
       level: "unknown",
       text: "no card slow for its column, blocked or flagged; stalled not checked",
@@ -182,6 +238,26 @@ describe("changed", () => {
     expect(changedLine(input({ flow: [flowOf({ compare: trend([shorter]) })] })).level).toBe("change");
   });
 
+  test("sudden or ongoing, in the words of Compared with before; one usual value", () => {
+    const text = (m: Partial<TrendMeasure>): string =>
+      changedLine(input({ flow: [flowOf({ compare: trend([{ ...fewer, ...m }]) })] })).text;
+    expect(text({ previousVerdict: "lower" })).toBe(
+      "against the earlier 24h windows: done fewer than usual (1; usual 6 to 7; as in the previous 24h)",
+    );
+    expect(text({ previousVerdict: "usual" })).toBe(
+      "against the earlier 24h windows: done fewer than usual (1; usual 6 to 7; the previous 24h was usual)",
+    );
+    expect(text({ previousVerdict: "higher" })).toBe(
+      "against the earlier 24h windows: done fewer than usual (1; usual 6 to 7)",
+    );
+    expect(text({ previousVerdict: "not_enough_history" })).toBe(
+      "against the earlier 24h windows: done fewer than usual (1; usual 6 to 7)",
+    );
+    expect(text({ value: 5, verdict: "higher", usual: { low: 0, median: 0, high: 0, windows: 11 } })).toBe(
+      "against the earlier 24h windows: done more than usual (5; usual 0)",
+    );
+  });
+
   test("names the scope when the report has several; says which scopes it could not judge", () => {
     const two = { scopes: [scope("a", "Team A"), scope("b", "Team B")] };
     expect(
@@ -204,7 +280,18 @@ describe("changed", () => {
       ),
     ).toMatchObject({
       level: "unknown",
-      text: "no notable change against the earlier 24h windows in Team A; unknown in Team B (not enough history)",
+      text: "against the earlier 24h windows: Team A: no notable change · Team B: unknown (not enough history)",
+    });
+    expect(
+      changedLine(
+        input({
+          ...two,
+          flow: [flowOf({ compare: trend([measure({})]) }), flowOf({ scopeId: "b", compare: trend([measure({})]) })],
+        }),
+      ),
+    ).toMatchObject({
+      level: "ok",
+      text: "against the earlier 24h windows: Team A: no notable change · Team B: no notable change",
     });
   });
 
@@ -215,7 +302,24 @@ describe("changed", () => {
     });
     expect(
       changedLine(input({ flow: [flowOf({ compare: trend([measure({ tooFewToShowDrop: true })]) })] })),
-    ).toMatchObject({ level: "unknown", text: "no notable change, but too few cards per 24h to show a drop" });
+    ).toMatchObject({
+      level: "unknown",
+      text: "no notable change against the earlier 24h windows, but too few cards per 24h to show a drop",
+    });
+    // A measure not judged: named, and the line is not clear.
+    const partly = input({
+      flow: [
+        flowOf({
+          due: [due("A-1", "on_track")],
+          compare: trend([measure({}), measure({ measure: "cycle_time", value: null, verdict: "not_enough_history" })]),
+        }),
+      ],
+    });
+    expect(changedLine(partly)).toMatchObject({
+      level: "unknown",
+      text: "no notable change against the earlier 24h windows; not judged: cycle time (not enough history)",
+    });
+    expect(riskSummary(partly)).toHaveLength(3);
     expect(
       changedLine(input({ flow: [flowOf({ compare: trend([measure({ verdict: "not_enough_history" })]) })] })).text,
     ).toBe("unknown (not enough history)");
@@ -254,5 +358,6 @@ describe("the summary", () => {
       { text: "A-1", key: "A-1" },
     ]);
     expect(riskSegments({ ...l, issueKeys: [] })).toEqual([{ text: l.text }]);
+    expect(riskSegments({ ...l, text: "2 slow: A-12, A-1 and 2 more" }).at(-1)).toEqual({ text: " and 2 more" });
   });
 });

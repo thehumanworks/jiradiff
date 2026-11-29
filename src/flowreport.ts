@@ -61,6 +61,8 @@ export interface FlowColumn {
   n: number;
   /** At least `minCards` done cards: cards in this column are judged. Otherwise: not enough history. */
   enough: boolean;
+  /** Cards of the scope in this column at the end of the window. */
+  openCards: number;
   p15Seconds: number | null;
   p25Seconds: number | null;
   medianSeconds: number | null;
@@ -221,6 +223,7 @@ export function scopeFlow(
   const usual: Judged[] = [];
   // Without a board: where each column comes in the cards' paths (index of first visit, summed), to order them.
   const place = new Map<string, { sum: number; n: number }>();
+  const open = new Map<string, number>();
   for (const issue of h.issues) {
     if (!issue.inScopeIds.includes(scope.id)) continue;
     const progress = inProgressColumns(flowColumns(issue, scope.columns, o.statuses), o.statuses);
@@ -231,6 +234,7 @@ export function scopeFlow(
     });
     for (const t of times) {
       if (!progress.has(t.column)) continue;
+      if (t.open) open.set(t.column, (open.get(t.column) ?? 0) + 1);
       const inWindow = t.final && t.leftAt !== null && t.leftAt > o.windowSince && t.leftAt <= h.until;
       if (!t.open && !inWindow) continue;
       const v = judgeColumnTime(t, b);
@@ -282,6 +286,7 @@ export function scopeFlow(
       column: name,
       n: s?.n ?? 0,
       enough: (s?.n ?? 0) >= b.minCards,
+      openCards: open.get(name) ?? 0,
       p15Seconds: s?.p15Seconds ?? null,
       p25Seconds: s?.p25Seconds ?? null,
       medianSeconds: s?.medianSeconds ?? null,
