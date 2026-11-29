@@ -197,6 +197,12 @@ describe("access", () => {
       });
       expect(lastVisit.status).toBe(400);
       expect((await lastVisit.json()).error).toContain("only in the web view");
+      // Risk per epic reads the cards as they are now: a past end is refused.
+      const pastEpics = await fetch(`${own.url}/api/epics?board=42&until=2026-01-01`, {
+        headers: { Authorization: `Bearer ${odd}` },
+      });
+      expect(pastEpics.status).toBe(400);
+      expect((await pastEpics.json()).error).toContain("it takes no --until");
     } finally {
       await own.close();
     }

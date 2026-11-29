@@ -14,7 +14,15 @@ import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
 import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
-import { EPICS_SHOWN, epicsJson, epicsText, KEYS_SHOWN as EPIC_KEYS_SHOWN, MIN_DONE, MIN_WEEKS } from "./epics.ts";
+import {
+  EPICS_SHOWN,
+  epicsJson,
+  epicsText,
+  KEYS_SHOWN as EPIC_KEYS_SHOWN,
+  MIN_DONE,
+  MIN_VERDICT_DONE,
+  MIN_WEEKS,
+} from "./epics.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
@@ -272,9 +280,10 @@ export const TOOLS: Tool[] = [
     title: "Risk per epic",
     description:
       "For each epic with cards in the scope (a card's epic is its parent field; sub-tasks are counted apart): its open cards now and cards done in the history (default 12 weeks), its cards outside the scope, " +
-      "the open cards with a finding (slow for their column, stalled, blocked or flagged now, due date at risk), a range for when its open cards are done, and its own due date against that range (overdue, likely late, at risk, or no finding). " +
-      "The range is the epic's own pace: its cards done per week in the history, each week ahead finishing as many as one of those weeks did (exact, no sampling), from the week half of those futures finished to the week 85% did. " +
-      `It is 'unknown' with the reason under ${MIN_DONE} done cards or ${MIN_WEEKS} weeks, when a read failed or was cut, or when the epic has open cards outside the scope. Most serious first; cards with no epic get one line of counts. Read-only. ` +
+      "the open cards with a finding (slow for their column, stalled, blocked or flagged now, due date at risk) and what could not be judged on them ('none found; not judged: ...'), a range for when its open cards are done, and its own due date against that range. " +
+      "The range is the epic's own pace with its doubt: its cards done over its whole weeks in the history, weekly counts taken as Poisson with a rate from Gamma(done + 0.5, weeks) (exact, no sampling), from the week 15% of those futures finished to the week 85% did. " +
+      `The due date: overdue once its day is over with open cards; with ${MIN_VERDICT_DONE} or more done cards, likely late when before the range, at risk when before its middle (50%), else no finding; with fewer, no verdict. ` +
+      `The range is 'unknown' with the reason under ${MIN_DONE} done cards or ${MIN_WEEKS} weeks, when a read failed or was cut, or when the epic has open cards outside the scope. Most serious first; cards with no epic get one line of counts. Always now: a past until is refused. Read-only. ` +
       "Beyond what jira_diff reads with its history: one search for the scope's open cards, one search per 100 epics for their cards outside the scope, and one bulk read per 100 epics for their own fields. " +
       `format=text (default) is compact text for agents: a fixed line order, the ${EPICS_SHOWN} most serious epics, ${EPIC_KEYS_SHOWN} card keys per kind. format=json has every epic, card and finding.`,
     inputSchema: {
@@ -282,7 +291,7 @@ export const TOOLS: Tool[] = [
       properties: {
         ...SCOPE,
         until: str(
-          "Judge at this time. Same formats as jira_diff's until. Default: now (an earlier time gives no range).",
+          "Only now (the default): the open cards, links and flags are read as they are now; any other time is refused.",
         ),
         timezone: WINDOW.timezone,
         ...WORKING,

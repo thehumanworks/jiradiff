@@ -18,14 +18,14 @@ import {
   KEYS_SHOWN,
   moreEpics,
   noEpicText,
+  noEpicsText,
+  notJudgedText,
   type ScopeEpics,
 } from "../epics.ts";
 import { formatDateTime } from "../time.ts";
 import { esc, htmlDocument } from "./html.ts";
 
 export interface EpicsPageOptions {
-  /** `until` is now (default); false names the time instead. */
-  asNow?: boolean;
   tz?: string;
   /** The zone of ranges and due dates (the Jira profile's). */
   dueTz?: string;
@@ -57,15 +57,20 @@ function epicItem(e: EpicLine, s: ScopeEpics, o: EpicsPageOptions): string {
   const heat = serious ? "h4" : e.cardsWithFindings.length ? "h3" : "h1";
   const title = `${e.url ? `<a href="${esc(e.url, true)}" rel="noreferrer">${esc(e.key, true)} ↗</a>` : esc(e.key, true)} ${esc(e.summary || (e.read ? "" : "(epic not read)"), true)}`;
   const rows = [
-    `<span class="pt">Cards: ${esc(countsText(e, hw), true)}</span>`,
+    `<span class="pt">Cards: ${esc(countsText(e, s, hw), true)}</span>`,
     `<span class="pt">Range: ${esc(forecastText(e.forecast, o.dueTz ?? "UTC", s.until), true)}</span>`,
-    e.due ? `<span class="pt">Epic ${esc(e.due.text, true)}</span>` : "",
+    e.due
+      ? `<span class="pt">Epic ${esc(e.due.text, true)}</span>`
+      : e.read
+        ? ""
+        : `<span class="pt">Epic due: unknown, the epic could not be read</span>`,
     ...FINDING_KINDS.flatMap((k) => {
       const keys = [...new Set(e.findings.filter((f) => f.kind === k).map((f) => f.issueKey))];
       if (!keys.length) return [];
       const more = keys.length > KEYS_SHOWN ? ` and ${keys.length - KEYS_SHOWN} more` : "";
       return [`<span class="pt">${LABEL[k]}: ${keys.slice(0, KEYS_SHOWN).map(key).join(", ")}${more}</span>`];
     }),
+    e.findings.length && e.notJudged.length ? `<span class="pt">${esc(cap(notJudgedText(e)!), true)}</span>` : "",
   ];
   return `<li><span class="sw ${heat}"></span><span class="pn">${title}</span><span class="pd">${e.open.length} open</span><span class="pt"><b>${esc(epicHeadline(e), true)}</b></span>${rows.join("")}</li>`;
 }
@@ -80,9 +85,9 @@ function scopeSection(s: ScopeEpics, named: boolean, o: EpicsPageOptions): strin
     `<h2>Epics, most serious first</h2>`,
     shown.length
       ? `<ol class="xp-path">${shown.map((e) => epicItem(e, s, o)).join("")}</ol>`
-      : `<p class="xp-empty" role="note">No epic has open cards in the scope or cards done in the history.</p>`,
+      : `<p class="xp-empty" role="note">${esc(noEpicsText(s), true)}</p>`,
     more ? `<p class="muted xp-note">${esc(cap(more), true)}.</p>` : "",
-    s.openCards !== null ? `<p class="xp-note"><b>No epic:</b> ${esc(noEpicText(s, hw), true)}.</p>` : "",
+    `<p class="xp-note"><b>No epic:</b> ${esc(noEpicText(s, hw), true)}.</p>`,
     `<p class="muted xp-note">What Jira recorded, not why.</p>`,
     s.unknown.length
       ? `<h2>Not judged</h2><ul class="xp-list">${s.unknown.map((u) => `<li>${esc(cap(u), true)}.</li>`).join("")}</ul>`
@@ -95,12 +100,11 @@ function scopeSection(s: ScopeEpics, named: boolean, o: EpicsPageOptions): strin
 
 /** The roll-ups of all scopes as one page. */
 export function renderEpicsPage(scopes: ScopeEpics[], o: EpicsPageOptions = {}): string {
-  const asNow = o.asNow ?? true;
   const tz = o.tz ?? "UTC";
   const s0 = scopes[0];
   const names = scopes.map((s) => s.scopeLabel ?? s.scopeId).join(", ");
   const facts = s0
-    ? `${asNow ? "now" : formatDateTime(s0.until, tz, false)} · history ${s0.historySince === null ? "none" : historyText(s0.until - s0.historySince)} · dates in ${o.dueTz ?? "UTC"}`
+    ? `now · history ${s0.historySince === null ? "none" : historyText(s0.until - s0.historySince)} · dates in ${o.dueTz ?? "UTC"}`
     : "";
   const links = [
     o.reportHref ? `<a href="${esc(o.reportHref, true)}">Back to the report</a>` : "",

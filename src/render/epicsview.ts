@@ -18,18 +18,15 @@ import {
   keysText,
   moreEpics,
   noEpicText,
+  noEpicsText,
+  notJudgedText,
   type ScopeEpics,
 } from "../epics.ts";
-import { formatDateTime } from "../time.ts";
 import { clip, type Painter, sanitize, strWidth } from "./ansi.ts";
 
 export interface EpicsViewOptions {
   /** Line width; drawn for 60 to 160 columns. */
   width: number;
-  /** `until` is now (default); false names the time instead. */
-  asNow?: boolean;
-  /** The zone the end of a past period is shown in. */
-  tz?: string;
   /** The zone dates in ranges and due dates are shown in (the Jira profile's). */
   dueTz?: string;
 }
@@ -48,6 +45,9 @@ function wrap(s: string, w: number, indent = ""): string[] {
   if (cur) out.push(cur);
   return out;
 }
+
+/** The width of a row's label ("Not judged" and a space). */
+const LW = 11;
 
 const LABEL: Record<FindingKind, string> = {
   due: "Card due",
@@ -74,22 +74,19 @@ function scopeView(s: ScopeEpics, p: Painter, o: EpicsViewOptions, named: boolea
   const L: string[] = [];
   const hw = s.historySince === null ? null : historyText(s.until - s.historySince);
   const title = `Risk per epic${named ? ` · ${clean(s.scopeLabel ?? s.scopeId)}` : ""}`;
-  const end = o.asNow === false ? formatDateTime(s.until, o.tz ?? "UTC", false) : "now";
-  const facts = `${end} · history ${hw ?? "none"} · ${s.epics.length} ${s.epics.length === 1 ? "epic" : "epics"}`;
+  const facts = `now · history ${hw ?? "none"} · ${s.epics.length} ${s.epics.length === 1 ? "epic" : "epics"}`;
   if (strWidth(title) + 2 + strWidth(facts) <= W) L.push(`${p.paint(title, "bold")}${p.paint(`  ${facts}`, "muted")}`);
   else L.push(p.paint(title, "bold"), p.paint(facts, "muted"));
   for (const l of wrap(`Range: ${EPIC_METHOD}.`, W, "  ")) L.push(p.paint(l, "muted"));
   L.push("");
-  if (!s.epics.length) L.push(p.paint("No epic has open cards in the scope or cards done in the history.", "muted"));
+  if (!s.epics.length) L.push(p.paint(noEpicsText(s), "muted"));
   const keyW = Math.min(14, Math.max(4, ...s.epics.slice(0, EPICS_SHOWN).map((e) => strWidth(clean(e.key)))));
   for (const e of s.epics.slice(0, EPICS_SHOWN)) L.push(...epicRows(e, s, p, o, W, keyW, hw));
   const more = moreEpics(s);
   if (more) L.push(p.paint(`  ${more}`, "muted"));
-  if (s.openCards !== null) {
-    L.push("");
-    for (const [i, l] of wrap(noEpicText(s, hw), W - 11).entries())
-      L.push(`  ${i ? " ".repeat(9) : p.paint("No epic".padEnd(9), "bold")}${l}`);
-  }
+  L.push("");
+  for (const [i, l] of wrap(noEpicText(s, hw), W - 2 - LW).entries())
+    L.push(`  ${i ? " ".repeat(LW) : p.paint("No epic".padEnd(LW), "bold")}${l}`);
   if (s.unknown.length) {
     L.push("", p.paint("Not judged", "bold"));
     for (const u of s.unknown) for (const l of wrap(`- ${clean(u)}`, W, "  ")) L.push(l);
@@ -128,16 +125,19 @@ function epicRows(
   }
   const pad = " ".repeat(keyW + 4);
   const line = (label: string, text: string, role?: "attn"): void => {
-    wrap(clean(text), W - keyW - 4 - 9).forEach((l, i) => {
-      out.push(`${pad}${i === 0 ? p.paint(label.padEnd(9), "muted") : " ".repeat(9)}${role ? p.paint(l, role) : l}`);
+    wrap(clean(text), W - keyW - 4 - LW).forEach((l, i) => {
+      out.push(`${pad}${i === 0 ? p.paint(label.padEnd(LW), "muted") : " ".repeat(LW)}${role ? p.paint(l, role) : l}`);
     });
   };
-  line("Cards", countsText(e, hw));
+  line("Cards", countsText(e, s, hw));
   line("Range", forecastText(e.forecast, o.dueTz ?? "UTC", s.until));
   if (e.due) line("Epic due", e.due.text, serious ? "attn" : undefined);
+  else if (!e.read) line("Epic due", "unknown: the epic could not be read");
   for (const k of FINDING_KINDS) {
     const keys = [...new Set(e.findings.filter((f) => f.kind === k).map((f) => f.issueKey))];
     if (keys.length) line(LABEL[k], keysText(keys, KEYS_SHOWN), "attn");
   }
+  const nj = notJudgedText(e);
+  if (nj && e.findings.length) line("Not judged", nj.replace(/^not judged: /, ""));
   return out;
 }

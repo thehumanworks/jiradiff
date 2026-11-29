@@ -914,7 +914,6 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             res,
             200,
             renderEpicsPage(x.scopes, {
-              asNow: !(args.until ?? "").trim() || args.until!.trim().toLowerCase() === "now",
               tz: x.tz,
               dueTz: x.dueTz,
               warnings: x.warnings,
@@ -1043,7 +1042,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
           flowHref: flowHref(args),
           blockedHref: blockedHref(args),
-          epicsHref: epicsHref(args),
+          ...(epicsHref(args) ? { epicsHref: epicsHref(args)! } : {}),
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
@@ -1088,8 +1087,10 @@ export function epicsArgs(a: DiffArgs): DiffArgs {
   return { ...explainArgs(a), "stalled-days": a["stalled-days"] };
 }
 
-/** The epics view's address for a report's options. */
-export function epicsHref(a: DiffArgs): string {
+/** The epics view's address for a report's options; none for a report that ends before now (the view reads now). */
+export function epicsHref(a: DiffArgs): string | undefined {
+  const end = (a.until ?? a.to ?? "").trim().toLowerCase();
+  if (end && end !== "now") return undefined;
   const q = queryFromArgs(epicsArgs(a)).toString();
   return q ? `/epics?${q}` : "/epics";
 }

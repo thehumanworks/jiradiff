@@ -37,7 +37,15 @@ import {
 } from "./fields.ts";
 import { isFlaggedField } from "./attention.ts";
 import { blockedTime, blockerKeys, recordsByKey, type ScopeBlocked } from "./blocked.ts";
-import { type EpicInfo, epicRollup, type OpenCard, reportNotes, type ScopeEpics } from "./epics.ts";
+import {
+  type EpicInfo,
+  epicRollup,
+  keysText,
+  type NotJudged,
+  type OpenCard,
+  reportNotes,
+  type ScopeEpics,
+} from "./epics.ts";
 import { columnFlow, type ColumnFlow } from "./columnflow.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
@@ -712,7 +720,7 @@ export async function loadBlocked(
 }
 
 /**
- * `jiradiff epics`: risk per epic, per scope (see epics.ts), at --until. It reads what the daily
+ * `jiradiff epics`: risk per epic, per scope (see epics.ts), now (it refuses --until). It reads what the daily
  * report reads, with the history, and builds the report for its findings (slow, stalled, due
  * date at risk); then, beyond it: per scope one search for the open cards (paged, at most
  * --history-max), one search per 100 epics for their cards outside the scope (paged), and one
@@ -725,6 +733,11 @@ export async function loadEpics(
   makeClient?: ClientFactory,
   opts: LoadOptions = {},
 ): Promise<{ scopes: ScopeEpics[]; tz: string; dueTz: string; warnings: string[] }> {
+  const end = (args.until ?? args.to ?? "").trim();
+  if (end && end.toLowerCase() !== "now")
+    throw new UsageError(
+      `epics reads the open cards, their blocked links and the Flagged field as they are now, so the period ends now; it takes no --until (got "${end}").`,
+    );
   const settings = settingsFrom(args, config, true);
   if (settings.history === 0)
     throw new UsageError("epics forecasts from the history, and --history is 0. Give a length such as 12w or 84d.");
@@ -809,25 +822,81 @@ export async function loadEpics(
   );
   const need = [...new Set(parts.flatMap(keysOf))].filter((k) => !epics.has(k) || openOnly.has(k)).sort();
   try {
-    for (const e of await collectEpics(l.client, need)) epics.set(e.key, e);
+    const got = await collectEpics(l.client, need);
+    for (const e of got) epics.set(e.key, e);
+    // One Jira did not return (gone, or not visible): not read, so its due date is unknown, not none.
+    for (const k of need) if (!got.some((e) => e.key === k)) epics.delete(k);
   } catch (err) {
     for (const k of need) epics.delete(k);
     warnings.push(`Could not read the epics (${(err as Error).message}); their own due dates are unknown.`);
   }
-  const unchecked = (scopeId: string): string[] => {
-    const out: string[] = [];
-    if (report.stalledDays === null)
-      out.push("stalled not checked (off, not selected, or the period ends in the past)");
-    const r = report.reads?.find((x) => x.scopeId === scopeId);
-    if (r?.stalled)
-      out.push(
-        `stalled read ${r.stalled === "failed" ? "failed" : "cut at --max-issues"}: stalled cards may be missing`,
+  // What the report's rules could not judge, per scope: in words for the scope, and per kind and card for each epic.
+  const judged = (
+    scope: Scope,
+    open: OpenCard[] | null,
+    hasHistory: boolean,
+  ): { lines: string[]; notJudged: NotJudged } => {
+    const lines: string[] = [];
+    const kinds: NotJudged["kinds"] = {};
+    const cards = new Map<string, string[]>();
+    const add = (key: string, words: string): void => {
+      cards.set(key, [...(cards.get(key) ?? []), words]);
+    };
+    if (report.stalledDays === null) {
+      kinds.stalled = "not checked";
+      lines.push("stalled not checked (turned off or not selected)");
+    }
+    const r = report.reads?.find((x) => x.scopeId === scope.id);
+    if (r?.stalled) {
+      kinds.stalled = `read ${r.stalled}`;
+      lines.push(
+        `stalled read ${r.stalled === "failed" ? "failed" : "cut at --max-issues"}: stalled not judged, stalled cards may be missing`,
       );
-    const f = report.flow?.find((x) => x.scopeId === scopeId);
-    const thin = f?.columns.filter((c) => !c.enough).map((c) => c.column) ?? [];
-    if (thin.length) out.push(`slow not judged in ${thin.join(", ")}: fewer than ${f!.minCards} done cards`);
-    if (!flaggedIds.length) out.push("the site has no Flagged field: flagged not checked");
-    return out;
+    }
+    if (!flaggedIds.length) {
+      kinds.flagged = "no Flagged field";
+      lines.push("the site has no Flagged field: flagged not checked");
+    }
+    const f = report.flow?.find((x) => x.scopeId === scope.id);
+    if (!f) {
+      // No history (its read failed) or no flow: slow and the cards' due dates were not judged.
+      kinds.slow = "no history";
+      kinds.due = "no history";
+      if (hasHistory) lines.push("no flow for this scope: slow and card due dates not judged");
+      return { lines, notJudged: { kinds, cards } };
+    }
+    const thin = f.columns.filter((c) => !c.enough).map((c) => c.column);
+    if (thin.length) lines.push(`slow not judged in ${thin.join(", ")}: fewer than ${f.minCards} done cards`);
+    const columnOf = (c: OpenCard): string | null => {
+      const st = c.status;
+      if (st?.category !== "indeterminate") return null;
+      const col = scope.columns?.find((x) => x.statusIds.includes(st.id));
+      return col ? col.name : scope.columns?.length ? null : st.name;
+    };
+    for (const c of open ?? []) {
+      const col = columnOf(c);
+      if (col && thin.includes(col)) add(c.key, `slow in ${col}`);
+    }
+    const gaps = f.unjudged ?? [];
+    for (const u of gaps) add(u.issueKey.toUpperCase(), `slow on ${u.issueKey}`);
+    if (gaps.length)
+      lines.push(
+        `slow not judged on ${keysText(gaps.map((u) => u.issueKey))}: a gap in the changelog, or a status on no board column`,
+      );
+    if (!f.due) {
+      kinds.due = "not selected";
+      lines.push("card due dates not judged (the forecast field is not selected)");
+    } else {
+      // The epics' own due dates are this view's to judge: only their cards count here.
+      const cardKeys = open ? new Set(open.filter((c) => c.level === 0).map((c) => c.key)) : null;
+      const unknownDue = f.due.filter(
+        (d) => d.risk === "unknown" && (!cardKeys || cardKeys.has(d.issueKey.toUpperCase())),
+      );
+      for (const d of unknownDue) add(d.issueKey.toUpperCase(), `card due on ${d.issueKey}`);
+      if (unknownDue.length)
+        lines.push(`card due date risk unknown on ${keysText(unknownDue.map((d) => d.issueKey))}: no forecast`);
+    }
+    return { lines, notJudged: { kinds, cards } };
   };
   const scopes: ScopeEpics[] = [];
   for (const p of parts) {
@@ -846,12 +915,12 @@ export async function loadEpics(
       outsideRead = "failed";
       warnings.push(`${p.scope.label}: could not read the epics' cards outside the scope (${(err as Error).message}).`);
     }
+    const j = judged(p.scope, p.open, Boolean(p.h));
     scopes.push(
       epicRollup({
         scopeId: p.scope.id,
         scopeLabel: p.scope.label,
         until: l.ctx.until,
-        untilIsNow: l.ctx.untilIsNow,
         timeZone: l.jiraTimeZone,
         statuses: l.ctx.statuses,
         history: p.h ? { since: p.h.since, issues: p.own, truncated: p.h.truncated } : null,
@@ -861,7 +930,8 @@ export async function loadEpics(
         outside,
         ...(outsideRead ? { outsideRead } : {}),
         notes,
-        unchecked: unchecked(p.scope.id),
+        unchecked: j.lines,
+        notJudged: j.notJudged,
       }),
     );
   }

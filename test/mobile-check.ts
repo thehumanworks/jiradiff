@@ -145,7 +145,7 @@ function blockedHtml(): string {
 /** The risk per epic page of the epics sample (with a long summary). */
 function epicsHtml(): string {
   return renderEpicsPage([epicsSample()], {
-    warnings: ["History capped at 3000 cards: older cards are missing."],
+    warnings: [`--fields "sprnt" matches no field. Did you mean "sprint"? Search with: jiradiff fields sprnt`],
     reportHref: "/?board=1",
     apiHref: "/api/epics?board=1",
     explainHref: (key) => `/explain?key=${key}&board=1`,

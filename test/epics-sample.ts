@@ -1,7 +1,8 @@
 // A sample scope for the epics view (`jiradiff epics`): eleven epics on a 12-week history, with
-// findings of every kind, an overdue epic, one at risk, one with cards outside the scope, one with
-// too few done cards, a long summary, and cards with no epic. For the terminal screenshot, the
-// mobile layout check and the server tests.
+// findings of every kind, an overdue epic, one likely late, one at risk, one with too few done
+// cards for a verdict, one with cards outside the scope, one with too few for a range, one with a
+// card in a column slow is not judged in, a long summary, and cards with no epic. For the terminal
+// screenshot, the mobile layout check and the server tests.
 
 import { type CardNote, type EpicInfo, epicRollup, type OpenCard, type ScopeEpics } from "../src/epics.ts";
 import type { ChangeItem, IssueRecord, StatusInfo } from "../src/types.ts";
@@ -17,6 +18,7 @@ const STATUSES: StatusInfo[] = [
   { id: "3", name: "Review", category: "indeterminate" },
   { id: "4", name: "Done", category: "done" },
   { id: "5", name: "Blocked", category: "indeterminate" },
+  { id: "6", name: "QA", category: "indeterminate" },
 ];
 const status = (id: string): StatusInfo => STATUSES.find((s) => s.id === id)!;
 const st = (from: string, to: string): ChangeItem => ({
@@ -89,8 +91,8 @@ export function epicsSample(): ScopeEpics {
       history.push(card(`${prefix}-${100 + i}`, e, at - 3 * D, at));
     }
   };
-  // PAY-1: 9 done over 8 weeks, 6 open with findings, due inside the range.
-  done("PAY-1", 9, 8, "PAY1");
+  // PAY-1: 10 done over 8 weeks, 6 open with findings, due before the range.
+  done("PAY-1", 10, 8, "PAY1");
   history.push(card("PAY-11", "PAY-1", U - 20 * D), card("PAY-12", "PAY-1", U - 9 * D));
   opens.push(
     open("PAY-11", "PAY-1", "3"),
@@ -109,11 +111,13 @@ export function epicsSample(): ScopeEpics {
   // PAY-4: too few done cards; a long summary.
   done("PAY-4", 2, 4, "PAY4");
   opens.push(open("PAY-41", "PAY-4"), open("PAY-42", "PAY-4"), open("PAY-43", "PAY-4"));
-  // PAY-5: all done. PAY-6 to PAY-11: quiet epics, one due well after its range.
+  // PAY-5: all done. PAY-60: at risk. PAY-70 to PAY-110: quiet epics, PAY-70 with a card in QA.
   done("PAY-5", 4, 6, "PAY5");
-  for (let k = 6; k <= 11; k++) {
+  done("PAY-60", 12, 10, "PAY60");
+  opens.push(open("PAY-601", "PAY-60"), open("PAY-602", "PAY-60", "2"), open("PAY-603", "PAY-60"));
+  for (let k = 7; k <= 11; k++) {
     done(`PAY-${k}0`, 4 + (k % 3), 9, `PAY${k}0`);
-    opens.push(open(`PAY-${k}01`, `PAY-${k}0`), open(`PAY-${k}02`, `PAY-${k}0`, "2"));
+    opens.push(open(`PAY-${k}01`, `PAY-${k}0`), open(`PAY-${k}02`, `PAY-${k}0`, k === 7 ? "6" : "2"));
   }
   // No epic: 4 open, 3 done; one sub-task.
   for (let i = 0; i < 3; i++) {
@@ -124,7 +128,7 @@ export function epicsSample(): ScopeEpics {
   opens.push(open("PAY-111", "PAY-11", "2", { level: -1 }));
 
   const epics = new Map<string, EpicInfo>([
-    ["PAY-1", epic("PAY-1", "Payments rework", "2026-12-18")],
+    ["PAY-1", epic("PAY-1", "Payments rework", "2026-12-10")],
     ["PAY-2", epic("PAY-2", "Mobile login", "2026-11-20")],
     ["PAY-3", epic("PAY-3", "Search revamp", "2027-01-15")],
     [
@@ -135,9 +139,10 @@ export function epicsSample(): ScopeEpics {
       ),
     ],
     ["PAY-5", { ...epic("PAY-5", "Card vault"), status: "Done", statusCategory: "done" }],
-    ["PAY-60", epic("PAY-60", "Refunds", "2027-01-04")],
+    ["PAY-60", epic("PAY-60", "Refunds", "2026-12-14")],
   ]);
-  for (let k = 7; k <= 11; k++) epics.set(`PAY-${k}0`, epic(`PAY-${k}0`, `Quiet epic ${k}`));
+  for (let k = 7; k <= 11; k++)
+    epics.set(`PAY-${k}0`, epic(`PAY-${k}0`, `Quiet epic ${k}`, k === 8 ? "2027-01-08" : null));
   const notes = new Map<string, CardNote[]>([
     ["PAY-11", [{ kind: "slow", text: "9d in Review; usual 1d to 3d" }]],
     [
@@ -153,7 +158,6 @@ export function epicsSample(): ScopeEpics {
     scopeId: "board:1",
     scopeLabel: "Payments board",
     until: U,
-    untilIsNow: true,
     timeZone: "UTC",
     statuses: new Map(STATUSES.map((s) => [s.id, s])),
     history: { since: U - 84 * D, issues: history, truncated: false },
@@ -166,5 +170,6 @@ export function epicsSample(): ScopeEpics {
     ]),
     notes,
     unchecked: ["slow not judged in QA: fewer than 10 done cards"],
+    notJudged: { kinds: {}, cards: new Map([["PAY-702", ["slow in QA"]]]) },
   });
 }

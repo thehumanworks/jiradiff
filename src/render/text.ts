@@ -244,7 +244,7 @@ export function epicsLine(f: ScopeFlow): string | null {
   if (!e?.length) return null;
   const shown = e.slice(0, EPICS_IN_LINE).map((x) => `${x.key} ${x.cards}`);
   const more = e.length > EPICS_IN_LINE ? ` and ${e.length - EPICS_IN_LINE} more` : "";
-  return `open cards needing attention, by epic: ${shown.join(", ")}${more} · risk per epic: jiradiff epics (MCP jira_epics)`;
+  return `open cards with a finding: ${shown.join(", ")}${more} · jiradiff epics`;
 }
 
 /** A line of the flow section. `tone`: a compared measure outside the usual range ("attention": in the direction that can delay work). */

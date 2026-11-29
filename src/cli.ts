@@ -220,15 +220,18 @@ Risk per epic (jiradiff epics)
   For each epic with cards in the scope (a card's epic is its parent
   field): its open cards, its cards done in the history, its cards outside
   the scope, the open ones slow, stalled, blocked, flagged or with a due
-  date at risk, and a range for when its open cards are done, at its own
-  pace: its cards done per week in the history, each week ahead finishing
-  as many as one of those weeks did (exact, no sampling), from the week
-  half of those futures finished to the week 85% did. Its own due date is
-  compared with the range: overdue, likely late, at risk or no finding.
-  "unknown" with the reason under 3 done cards or 4 weeks, when a read
-  failed or was cut, or with open cards outside the scope. Beyond what the
-  report reads: one search for the open cards, one per 100 epics for their
-  cards outside the scope, one bulk read per 100 epics for their fields.
+  date at risk (and what could not be judged), and a range for when its
+  open cards are done, at its own pace with its doubt: its cards done over
+  its whole weeks in the history, weekly counts taken as Poisson with a
+  rate from Gamma(done + 0.5, weeks) (exact, no sampling), from the week
+  15% of those futures finished to the week 85% did. Its own due date:
+  overdue once over with open cards; with 8 or more done cards, likely late
+  before the range, at risk before its middle (50%), else no finding.
+  "unknown" with the reason under 3 done cards or 8 weeks, when a read
+  failed or was cut, or with open cards outside the scope. Always now: it
+  takes no --until. Beyond what the report reads: one search for the open
+  cards, one per 100 epics for their cards outside the scope, one bulk
+  read per 100 epics for their fields.
 
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
@@ -517,9 +520,8 @@ async function runEpics(
   for (const w of warnings) log(`Warning: ${w}`);
   if (format === "visual") {
     const painter = new Painter(detectDepth(colorMode, isTTY), theme);
-    const asNow = !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now";
     return out(
-      `${epicsView(scopes, painter, { width: width ?? (process.stdout.columns || 100), asNow, tz, dueTz }).join("\n")}\n`,
+      `${epicsView(scopes, painter, { width: width ?? (process.stdout.columns || 100), dueTz }).join("\n")}\n`,
     );
   }
   out(epicsText(scopes, dueTz));

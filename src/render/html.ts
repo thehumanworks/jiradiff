@@ -450,7 +450,7 @@ function flowSection(
     }
     const ep = epicsLine(f);
     if (ep) {
-      const text = epicsHref ? ep.replace(/ · risk per epic: .*$/, "") : ep;
+      const text = epicsHref ? ep.replace(/ · jiradiff epics$/, "") : ep;
       const link = epicsHref ? ` <a href="${esc(epicsHref, true)}">Risk per epic</a>` : "";
       out.push(`<p class="muted">${title}Epics: ${esc(text, true)}.${link}</p>`);
     }
