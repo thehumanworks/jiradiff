@@ -354,6 +354,12 @@ describe("blocked time by cause", () => {
       "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)",
     );
     expect(blockedTop(blockedTime([card("ABC-2")], opts()))).toBeNull();
+    // A sliver (under 0.1 card-days) is too little for the report's line; 0.1 is enough.
+    const sliver = (m: number) => card("ABC-4", [hist(T0 - m * 60_000, [flag(true)])]);
+    expect(blockedTop(blockedTime([sliver(60)], opts()))).toBeNull();
+    expect(blockedTop(blockedTime([sliver(72)], opts()))?.top?.text).toBe(
+      "Flagged: 0.1 card-days while 1 card was flagged",
+    );
     // Only unread blockers: no costliest cause, but the line still says what was not read.
     const only = blockedTop(blockedTime([card("ABC-3", [hist(T0 - 2 * D, [link("XYZ-9", true)])])], opts()));
     expect(only).toEqual({ top: null, unreadBlockers: 1 });

@@ -479,9 +479,14 @@ export interface BlockedTop {
   unreadBlockers: number;
 }
 
-/** The report's summary of a scope's blocked time; null when nothing was blocked and no blocker was unread. */
+/**
+ * The report's summary of a scope's blocked time; null when nothing was blocked and no blocker was
+ * unread. A costliest cause under 0.1 card-days is left out: too little for a line in the report
+ * (the blocked view still lists it).
+ */
 export function blockedTop(b: ScopeBlocked): BlockedTop | null {
-  const l = b.lines[0];
+  const first = b.lines[0];
+  const l = first && cardDays(first.seconds, daySecondsOf(b)) !== "<0.1" ? first : undefined;
   if (!l && !b.unknown.unread.length) return null;
   return {
     top: l ? { kind: l.kind, cause: l.cause, text: lineText(l, b), seconds: l.seconds, cards: l.cards.length } : null,
