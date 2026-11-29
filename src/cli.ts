@@ -11,12 +11,14 @@ import {
   LOOKUP_COMMANDS,
   UsageError,
   hasScopeArgs,
+  loadExplanation,
   loadReport,
   parseDisplay,
   positiveInt,
   runChangedFields,
   runLookup,
 } from "./service.ts";
+import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
@@ -43,6 +45,12 @@ Usage
                                           desktops. Prints the link to open
                                           (see "Web view" below)
   jiradiff mcp                            MCP server on stdio, for AI agents
+  jiradiff explain <KEY> [scope] [--until <time>] [-o text|json]
+                                          Where one card's time went in its
+                                          current cycle: time per column vs
+                                          the usual time, moves back, and
+                                          while flagged, blocked or
+                                          unassigned (see "Explain a card")
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -122,6 +130,16 @@ Output
   -v, --verbose             Log API requests to stderr
   -h, --help, --version
 
+Explain a card (jiradiff explain)
+  jiradiff explain APP-311 -b 42
+  Reads the scope's flow history (--history, default 12w) for the usual
+  time per column, then prints one card's current cycle as compact text
+  for agents and people: fixed line order, "key value" pairs, "|"
+  columns, UTC times, durations in d and h, who and when for each claim,
+  and what Jira cannot tell. -o json gives the same as JSON. A condition
+  is named as the main one only when it covers 40% of the time since the
+  card started; conditions overlap, so their shares can exceed 100%.
+
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
        doppler run --project tools --config atlassian -- jiradiff serve -b 42
@@ -158,6 +176,7 @@ Examples
   jiradiff -b 42 --display split --color always | less -R
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
+  jiradiff explain APP-311 -b 42 --format json
 `;
 
 const OPTIONS = {
@@ -291,6 +310,23 @@ async function runDiff(
   }
 }
 
+async function runExplain(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  const format = (args.format ?? "text").toLowerCase();
+  if (!["text", "txt", "json"].includes(format))
+    throw new UsageError(`explain prints text or json; --format ${args.format} is for the diff.`);
+  if (rest.length !== 1) throw new UsageError("explain takes one issue key: jiradiff explain APP-311 -b 42.");
+  const { explanation, tz, warnings } = await loadExplanation(rest[0]!, args, config, log);
+  if (format === "json") return out(explainJson(explanation, tz, warnings));
+  for (const w of warnings) log(`Warning: ${w}`);
+  out(explainText(explanation));
+}
+
 async function runServe(
   args: Args,
   config: FileConfig,
@@ -358,7 +394,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "explain", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -412,7 +448,9 @@ export async function main(argv: string[]): Promise<number> {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp"].includes(command) ? null : await runLookup(command, args, rest, log);
+    const lookup = ["diff", "ui", "serve", "mcp", "explain"].includes(command)
+      ? null
+      : await runLookup(command, args, rest, log);
     if (lookup) {
       out(renderListing(lookup, listFormat()));
       return 0;
@@ -421,6 +459,7 @@ export async function main(argv: string[]): Promise<number> {
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "ui") await runUi(args, config, log);
     else if (command === "serve") await runServe(args, config, path, log);
+    else if (command === "explain") await runExplain(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);
