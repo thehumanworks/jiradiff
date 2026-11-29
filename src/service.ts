@@ -567,11 +567,11 @@ export async function loadExplanation(
 
 /**
  * The JQL uses status, statusCategory or resolution as a field: the name followed by an operator
- * (=, !=, ~, <, >, in, not in, is, was, changed). A value such as `labels = status-page` or a project
+ * (=, !=, ~, <, >, in, not in, is, was, changed), quoted or not. A value such as `labels = status-page` or a project
  * key STATUS does not count.
  */
 export function filtersOnStatus(jql: string): boolean {
-  return /(?<![\w.-])(?:status|statusCategory|resolution)\s*(?:!?=|!?~|[<>]=?|(?:not\s+)?in\b|is\b|was\b|changed\b)/i.test(
+  return /(?<![\w.-])(["']?)(?:status|statusCategory|resolution)\1\s*(?:!?=|!?~|[<>]=?|(?:not\s+)?in\b|is\b|was\b|changed\b)/i.test(
     jql,
   );
 }

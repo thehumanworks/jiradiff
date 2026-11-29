@@ -338,6 +338,11 @@ describe("findings", () => {
     expect(findings([{ ...series("Review", flat(30, 0)), counts, arrived: cut }], days).map((x) => x.kind)).toEqual([
       "not_enough_history",
     ]);
+    // An unknown day ends the run: three days after it are not joined to three before it.
+    const gapArrived = [...flat(23, 0), 2, 2, 2, null, 2, 2, 2];
+    const gapLeft = [...flat(23, 0), 1, 1, 1, null, 1, 1, 1];
+    const gapped = findings([{ ...series("Review", flat(30, 5)), arrived: gapArrived, left: gapLeft }], days);
+    expect(gapped.map((x) => x.kind)).not.toContain("inflow");
   });
 });
 

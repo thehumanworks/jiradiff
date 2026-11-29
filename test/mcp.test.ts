@@ -380,13 +380,18 @@ describe("MCP jira_diff with a history", () => {
       `project = ABC AND status != Closed${tail}`,
       `project = ABC AND resolution IS EMPTY${tail}`,
     ]);
-    for (const jql of [
-      "project = STATUS",
-      "labels in (status, resolution)",
-      "statusCategory was Done",
-      "status changed",
-    ])
-      expect([jql, filtersOnStatus(jql)]).toEqual([jql, !/STATUS|labels/.test(jql)]);
+    for (const [jql, filters] of [
+      ["project = STATUS", false],
+      ["labels in (status, resolution)", false],
+      ["cf_status = x", false],
+      ["statusCategory was Done", true],
+      ["status changed", true],
+      ["status not in (Done)", true],
+      ["status NOT IN (Done)", true],
+      ['"status" = Done', true],
+      ["'Status' = Done", true],
+    ] as const)
+      expect([jql, filtersOnStatus(jql)]).toEqual([jql, filters]);
     expect(two.scopes.map((x: any) => [x.cards, x.elsewhere])).toEqual([
       [11, 0],
       [0, 11],
