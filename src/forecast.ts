@@ -55,10 +55,12 @@ export interface Forecast {
    */
   laterThanAt: number | null;
   /**
-   * When p50At is null: the earliest the p50 can be. The same type-7 percentile with each
-   * still-open look-alike placed at the time it has been seen open past the elapsed time
-   * (openSeconds - E) instead of at +infinity: it is known to take at least that long, so its
-   * finish, and so the percentile, cannot be earlier. Null when p50At is known.
+   * The earliest the p50 can be: the same type-7 percentile with each still-open look-alike
+   * placed at the time it has been seen open past the elapsed time (openSeconds - E) instead of
+   * at +infinity. It is known to take at least that long, so its finish, and so the percentile,
+   * cannot be earlier. Together with p50At (the latest, open cards at +infinity, null when it
+   * falls on one) it is an interval that holds whatever the open cards do. With no open
+   * look-alike, and for rough, it equals p50At. Null only for method none.
    */
   p50LowAt: number | null;
   /** The same for p85At. */
@@ -232,8 +234,8 @@ export function forecastCard(
       p50At,
       p85At,
       laterThanAt,
-      p50LowAt: p50At === null ? lowAt(50) : null,
-      p85LowAt: p85At === null ? lowAt(85) : null,
+      p50LowAt: lowAt(50),
+      p85LowAt: lowAt(85),
       asof: now,
       note: `${what}${openNote}${toDoNote}`,
     };
@@ -279,8 +281,8 @@ export function forecastCard(
     p50At: now + left * 1000,
     p85At: now + 2 * left * 1000,
     laterThanAt: null,
-    p50LowAt: null,
-    p85LowAt: null,
+    p50LowAt: now + left * 1000,
+    p85LowAt: now + 2 * left * 1000,
     rough,
     asof: now,
     note: `rough: only ${l.remaining.length + l.stillOpen} look-alike cards; sum of medians: ${rough
@@ -342,16 +344,19 @@ export function endOfDueDay(dueDate: string, timeZone: string): number | null {
  * The risk to a card's due date, from its forecast. The due date is a calendar day, read in
  * `timeZone` (the Jira profile's zone): a card done any time that day is on time, so the due
  * moment is the end of the day (`endOfDueDay`). Null without a forecast (the card is done) or due date.
+ *
+ * Each percentile lies in an interval that holds whatever the still-open look-alikes do: from
+ * its earliest possible value (`p50LowAt`, open cards at their time seen open) to its latest
+ * (`p50At`, open cards at +infinity; null when that is unknown). One rule over both:
  * - overdue: the due moment is already past at the forecast's `asof`;
- * - likely_late: the due moment is before the p50 finish; with the p50 unknown, before the
- *   earliest it can be (`p50LowAt`);
- * - at_risk: before the p85 finish; with the p85 unknown, before `p85LowAt`;
- * - unknown: method none, a due date that is not a calendar day, or, with the percentile that
- *   decides unknown, a due moment at or after its lower bound: the finish could fall either side;
- * - on_track: otherwise.
- * One rule, one interpolation (type 7): a known percentile is compared as it is, an unknown one
- * through its lower bound, so a due moment before the bound is before the percentile whatever
- * the still-open cards do. A later due date never gives a higher risk.
+ * - likely_late: the due moment is before the earliest possible p50;
+ * - at_risk: otherwise, before the earliest possible p85;
+ * - on_track: otherwise, the p85 is known and the due moment at or after it;
+ * - unknown: otherwise (the p85 could fall either side of the due moment), and for method none
+ *   or a due date that is not a calendar day.
+ * With no still-open look-alike both ends are equal, so this is the plain comparison with the
+ * p50 and the p85. A later due date never gives a higher risk (unknown lies between at_risk and
+ * on_track).
  */
 export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZone: string): DueRisk | null {
   if (!forecast || !dueDate) return null;
@@ -359,20 +364,15 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
   const r = (risk: DueRiskKind, reason: string): DueRisk => ({ risk, dueDate, dueAt, reason });
   if (dueAt === null) return r("unknown", "due date is not a calendar day");
   if (forecast.asof >= dueAt) return r("overdue", "due day is over");
-  if (forecast.method === "none") return r("unknown", "no forecast");
+  if (forecast.method === "none" || forecast.p50LowAt === null || forecast.p85LowAt === null)
+    return r("unknown", "no forecast");
   const { p50At, p85At, p50LowAt, p85LowAt } = forecast;
-  const beyond = (p: string) => `comparable cards still open: ${p} could be before or after the due day`;
-  if (p50At === null)
-    return p50LowAt !== null && dueAt < p50LowAt
-      ? r("likely_late", "due before the earliest possible p50")
-      : r("unknown", beyond("p50"));
-  if (dueAt < p50At) return r("likely_late", "due before p50");
-  if (p85At === null)
-    return p85LowAt !== null && dueAt < p85LowAt
-      ? r("at_risk", "due before the earliest possible p85")
-      : r("unknown", beyond("p85"));
-  if (dueAt < p85At) return r("at_risk", "due before p85");
-  return r("on_track", "due after p85");
+  if (dueAt < p50LowAt)
+    return r("likely_late", p50LowAt === p50At ? "due before p50" : "due before the earliest possible p50");
+  if (dueAt < p85LowAt)
+    return r("at_risk", p85LowAt === p85At ? "due before p85" : "due before the earliest possible p85");
+  if (p85At !== null && dueAt >= p85At) return r("on_track", "due after p85");
+  return r("unknown", "comparable cards still open: p85 could be before or after the due day");
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -422,8 +422,11 @@ function ofPhrase(f: Forecast, n: number): string {
 }
 
 /**
- * The due date and its risk in words: "due 1 Dec; likely done 30 Nov to 3 Dec: at risk", or
- * "likely done 1 Dec" when both ends fall on one day. Never "will miss". Sanitised here.
+ * The due date and its risk in words, each part literally true for the interval rule of
+ * `dueRisk`. With no still-open look-alike (both ends equal): "due 1 Dec; likely done 30 Nov to
+ * 3 Dec: at risk", or "likely done 1 Dec" when both fall on one day. Otherwise it states the
+ * bounds that decided: "half the comparable cards took until 27 Nov or later, the slowest 15%
+ * until 3 Dec or later: at risk". Never "will miss". Sanitised here.
  */
 export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string {
   // The due day is a calendar day: shown as given, not moved by the zone.
@@ -438,29 +441,28 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
   };
   if (risk.risk === "overdue") return `${due}; overdue`;
   const day = (t: number | null): string => (t === null ? "-" : shortDay(t, timeZone));
-  if (risk.risk === "unknown") {
+  if (f.method === "none" || risk.dueAt === null) {
     const why =
-      f.method === "none"
-        ? f.note === NO_HISTORY_NOTE
+      f.method !== "none"
+        ? "not a calendar day"
+        : f.note === NO_HISTORY_NOTE
           ? "not enough history to tell"
-          : "no forecast"
-        : risk.dueAt === null
-          ? "not a calendar day"
-          : `comparable cards are still open, nothing known past ${day(f.p50At === null ? f.p50LowAt : f.p85LowAt)}`;
+          : "no forecast";
     return `${due}; ${why}: ${words.unknown}`;
   }
-  const verb = `${f.method === "rough" ? "roughly" : "likely"} done`;
-  let range: string;
-  // With a percentile unknown, say what is known: the lower bound ("took until 8 Dec or later").
-  if (f.p50At === null) range = `half the comparable cards took until ${day(f.p50LowAt)} or later`;
-  else if (f.p85At === null)
-    range =
-      risk.risk === "likely_late"
-        ? `${verb} ${shortDay(f.p50At, timeZone)} or later`
-        : `half the comparable cards were done by ${shortDay(f.p50At, timeZone)}, 85% took until ${day(f.p85LowAt)} or later`;
-  else {
-    const [a, b] = [shortDay(f.p50At, timeZone), shortDay(f.p85At, timeZone)];
-    range = a === b ? `${verb} ${a}` : `${verb} ${a} to ${b}`;
-  }
-  return `${due}; ${range}: ${words[risk.risk]}`;
+  const slowest = `the slowest 15% took until ${day(f.p85LowAt)} or later`;
+  if (risk.risk === "unknown")
+    return `${due}; ${slowest}, too many comparable cards still open to tell: ${words.unknown}`;
+  const exact = f.p50LowAt === f.p50At && f.p85LowAt === f.p85At;
+  let said: string;
+  if (exact) {
+    const verb = `${f.method === "rough" ? "roughly" : "likely"} done`;
+    const [a, b] = [day(f.p50At), day(f.p85At)];
+    said = a === b ? `${verb} ${a}` : `${verb} ${a} to ${b}`;
+  } else if (risk.risk === "likely_late") said = `half the comparable cards took until ${day(f.p50LowAt)} or later`;
+  else if (risk.risk === "at_risk")
+    said = `half the comparable cards took until ${day(f.p50LowAt)} or later, the slowest 15% until ${day(f.p85LowAt)} or later`;
+  // on_track: the p85 is known with the open cards counted as not done, so 85% were done by it.
+  else said = `85% of the comparable cards were done by ${day(f.p85At)}`;
+  return `${due}; ${said}: ${words[risk.risk]}`;
 }

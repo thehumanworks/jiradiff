@@ -756,9 +756,10 @@ export function explainText(e: CardExplanation): string {
   if (f) {
     if (f.method === "none") L.push(`forecast none | ${cell(f.note)}`);
     else {
-      // An unknown percentile: the earliest it can be, with the open look-alikes at their time seen open.
+      // A percentile's interval: from the earliest it can be (open look-alikes at their time seen
+      // open) to the latest (open ones at +infinity), "at least" when that is unknown.
       const later = (t: number | null, low: number | null): string =>
-        t !== null ? at(t) : low === null ? "-" : `at least ${at(low)}`;
+        low === null || low === t ? at(t) : t === null ? `at least ${at(low)}` : `${at(low)} to ${at(t)}`;
       const from =
         f.method === "rough"
           ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dh(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`

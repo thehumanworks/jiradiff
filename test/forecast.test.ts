@@ -127,20 +127,19 @@ describe("forecastCard", () => {
     expect(forecastPhrase(three, "UTC")).toBe(
       "Of 15 cards still open 10d after entering Review, half were done by 3 Dec, and only 12 of 15 were done by 7 Dec (3 still open)",
     );
-    // p85 unknown: its lower bound puts the open cards at their time seen open past 10d (2d, 20d, 1d;
-    // open(5) is too recent): 1,1,2,2,3,...,12,20 at rank 11.9 = 10d + 0.9d = 6 Dec 09:36.
-    expect(three.p85LowAt).toBe(at(10.9));
-    expect([dueRisk(three, "2026-12-05", "UTC")!.risk, dueRisk(three, "2026-12-06", "UTC")!.risk]).toEqual([
+    // Earliest possible: the open cards at their time seen open past 10d (2d, 20d, 1d; open(5) is too
+    // recent): 1,1,2,2,3,...,12,20. p50 at rank 7 = 6d = 1 Dec 12:00; p85 at rank 11.9 = 10.9d = 6 Dec 09:36.
+    expect([three.p50LowAt, three.p85LowAt]).toEqual([at(6), at(10.9)]);
+    const r3 = (d: string) => dueRisk(three, d, "UTC")!;
+    expect(["2026-11-30", "2026-12-01", "2026-12-05", "2026-12-06"].map((d) => r3(d).risk)).toEqual([
+      "likely_late",
+      "at_risk",
       "at_risk",
       "unknown",
     ]);
-    expect(duePhrase(dueRisk(three, "2026-12-05", "UTC")!, three, "UTC")).toBe(
-      "due 5 Dec; half the comparable cards were done by 3 Dec, 85% took until 6 Dec or later: at risk",
-    );
-    const beyond = dueRisk(three, "2026-12-31", "UTC")!;
-    expect([beyond.risk, duePhrase(beyond, three, "UTC")]).toEqual([
-      "unknown",
-      "due 31 Dec; comparable cards are still open, nothing known past 6 Dec: risk unknown",
+    expect([duePhrase(r3("2026-12-05"), three, "UTC"), duePhrase(r3("2026-12-31"), three, "UTC")]).toEqual([
+      "due 5 Dec; half the comparable cards took until 1 Dec or later, the slowest 15% until 6 Dec or later: at risk",
+      "due 31 Dec; the slowest 15% took until 6 Dec or later, too many comparable cards still open to tell: risk unknown",
     ]);
 
     // An open card that reached 10d in Review after the history's start counts, though it entered before it.
@@ -160,14 +159,17 @@ describe("forecastCard", () => {
     expect(forecastPhrase(half, "UTC")).toBe(
       "Of 10 cards still open 10d after entering Review, only 5 of 10 were done by 30 Nov (5 still open)",
     );
-    // The open ones were seen open 1d to 5d past 10d: 1,1,2,2,...,5,5, earliest p50 3d = 28 Nov 12:00.
+    // The open ones were seen open 1d to 5d past 10d: 1,1,2,2,...,5,5, earliest p50 3d = 28 Nov 12:00,
+    // earliest p85 4.65d = 30 Nov 03:36.
     expect([half.p50LowAt, half.p85LowAt]).toEqual([at(3), at(4.65)]);
-    expect([dueRisk(half, "2026-11-27", "UTC")!.risk, dueRisk(half, "2026-11-28", "UTC")!.risk]).toEqual([
+    expect(["2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"].map((d) => dueRisk(half, d, "UTC")!.risk)).toEqual([
       "likely_late",
+      "at_risk",
+      "at_risk",
       "unknown",
     ]);
     // Reviewer's case: done after 1d to 5d, open seen 20d to 24d past 10d. Earliest p50 = 5d + 0.5 x 15d
-    // = 12.5d = 8 Dec 00:00, earliest p85 = 22d + 0.65d. A too-recent open card (5d) does not enter the bounds.
+    // = 12.5d = 8 Dec 00:00, earliest p85 = 22d + 0.65d = 18 Dec 03:36. A too-recent open card does not enter.
     const stuck = forecastCard(
       card(),
       base([...range(5, (i) => done(10 + i)), ...range(5, (i) => open(29 + i)), open(5)]),
@@ -181,14 +183,16 @@ describe("forecastCard", () => {
       at(12.5),
       at(22.65),
     ]);
-    const risks = ["2026-12-06", "2026-12-07"].map((d) => dueRisk(stuck, d, "UTC")!);
-    expect(risks.map((r) => r.risk)).toEqual(["likely_late", "unknown"]);
+    const risks = ["2026-12-06", "2026-12-07", "2026-12-17", "2026-12-18"].map((d) => dueRisk(stuck, d, "UTC")!);
+    expect(risks.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
     expect(risks.map((r) => duePhrase(r, stuck, "UTC"))).toEqual([
       "due 6 Dec; half the comparable cards took until 8 Dec or later: likely late",
-      "due 7 Dec; comparable cards are still open, nothing known past 8 Dec: risk unknown",
+      "due 7 Dec; half the comparable cards took until 8 Dec or later, the slowest 15% until 18 Dec or later: at risk",
+      "due 17 Dec; half the comparable cards took until 8 Dec or later, the slowest 15% until 18 Dec or later: at risk",
+      "due 18 Dec; the slowest 15% took until 18 Dec or later, too many comparable cards still open to tell: risk unknown",
     ]);
-    // Reviewer's 85% case: done after 1d to 17d, open seen 20d to 22d past 10d: p50 10.5d = 6 Dec 00:00,
-    // earliest p85 at rank 16.15 = 17d + 0.15 x 3d = 17.45d = 12 Dec 22:48.
+    // Reviewer's 85% case: done after 1d to 17d, open seen 20d to 22d past 10d: p50 10.5d = 6 Dec 00:00 at
+    // both ends; earliest p85 at rank 16.15 = 17d + 0.15 x 3d = 17.45d = 12 Dec 22:48.
     const most = forecastCard(
       card(),
       base([...range(17, (i) => done(10 + i)), ...range(3, (i) => open(29 + i))]),
@@ -196,8 +200,28 @@ describe("forecastCard", () => {
       NOW,
       statuses,
     )!;
-    expect([most.p50At, most.p85At, most.p50LowAt, most.p85LowAt]).toEqual([at(10.5), null, null, at(17.45)]);
-    expect(["2026-12-11", "2026-12-12"].map((d) => dueRisk(most, d, "UTC")!.risk)).toEqual(["at_risk", "unknown"]);
+    expect([most.p50At, most.p85At, most.p50LowAt, most.p85LowAt]).toEqual([at(10.5), null, at(10.5), at(17.45)]);
+    expect(["2026-12-04", "2026-12-05", "2026-12-11", "2026-12-12"].map((d) => dueRisk(most, d, "UTC")!.risk)).toEqual([
+      "likely_late",
+      "at_risk",
+      "at_risk",
+      "unknown",
+    ]);
+    // 11 done (1d to 11d past 10d), 9 open seen open only 0.1d to 0.9d past it: the p50 lies between
+    // 1.5d (27 Nov 00:00) and 10.5d (6 Dec 00:00), the p85 at or after 8.15d (3 Dec 15:36).
+    const mixed = forecastCard(
+      card(),
+      base([...range(11, (i) => done(10 + i)), ...range(9, (i) => open(10 + i / 10))]),
+      BOARD.columns,
+      NOW,
+      statuses,
+    )!;
+    expect([mixed.p50LowAt, mixed.p50At, mixed.p85LowAt, mixed.p85At]).toEqual([at(1.5), at(10.5), at(8.15), null]);
+    const rm = ["2026-11-25", "2026-11-26", "2026-12-02", "2026-12-03"].map((d) => dueRisk(mixed, d, "UTC")!);
+    expect(rm.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
+    expect(duePhrase(rm[1]!, mixed, "UTC")).toBe(
+      "due 26 Nov; half the comparable cards took until 27 Nov or later, the slowest 15% until 3 Dec or later: at risk",
+    );
     // None done yet.
     const allOpen = forecastCard(card(), base(range(10, (i) => open(10 + i))), BOARD.columns, NOW, statuses)!;
     expect(forecastPhrase(allOpen, "UTC")).toBe(
@@ -328,7 +352,12 @@ describe("dueRisk", () => {
   // Berlin is UTC+1 in December: 1 Dec ends at 2026-12-01T23:00Z.
   const TZ = "Europe/Berlin";
   const end = Date.parse("2026-12-01T23:00:00Z");
-  const f = (p50At: number | null, p85At: number | null, asof = NOW): Forecast => ({
+  const f = (
+    p50At: number | null,
+    p85At: number | null,
+    asof = NOW,
+    [p50LowAt, p85LowAt] = [p50At ?? NOW, p85At ?? NOW],
+  ): Forecast => ({
     method: "look_alike",
     column: "Review",
     elapsedSeconds: 0,
@@ -338,8 +367,8 @@ describe("dueRisk", () => {
     p50At,
     p85At,
     laterThanAt: p50At === null || p85At === null ? NOW : null,
-    p50LowAt: p50At === null ? NOW : null,
-    p85LowAt: p85At === null ? NOW : null,
+    p50LowAt,
+    p85LowAt,
     asof,
     note: "",
   });
@@ -358,6 +387,15 @@ describe("dueRisk", () => {
     // Overdue once the day is over in Berlin, though it is still 1 Dec in UTC.
     expect(risk(end + D, end + 2 * D, end - 1)).toBe("likely_late");
     expect(risk(end + D, end + 2 * D, end)).toBe("overdue");
+    // The bounds: due exactly at the earliest possible p85 is no longer at risk; between it and the
+    // p85 the risk is unknown; at the p85, on track.
+    const wide = (asof = NOW) => f(end - 2 * D, end + D, asof, [end - 3 * D, end]);
+    const at1 = (d: string) => dueRisk(wide(), d, TZ)!.risk;
+    expect([at1("2026-11-30"), at1("2026-12-01"), at1("2026-12-02")]).toEqual(["at_risk", "unknown", "on_track"]);
+    const w = wide();
+    expect(duePhrase(dueRisk(w, "2026-12-02", TZ)!, w, TZ)).toBe(
+      "due 2 Dec; 85% of the comparable cards were done by 3 Dec: on track",
+    );
     expect(dueRisk(f(end, end), null, TZ)).toBeNull();
     expect(dueRisk(null, "2026-12-01", TZ)).toBeNull();
   });
@@ -393,8 +431,8 @@ test("explain prints the forecast and the due-date risk only when given a foreca
       .filter((l) => /^(forecast|due_risk)/.test(l));
   expect(lines()).toEqual([]);
   expect(lines({ forecast: f, jiraTimeZone: "UTC" })).toEqual([
-    "forecast p50 2026-12-02T12:00Z | p85 2026-12-06T16:48Z | look_alike | from 13 cards still open 10d 0h after entering Review | 1 still open (counted as later), 1 too recent",
-    "due_risk at_risk (due before p85) | due 2026-12-04 ends 2026-12-05T00:00Z",
+    "forecast p50 2026-12-01T12:00Z to 2026-12-02T12:00Z | p85 2026-12-05T16:48Z to 2026-12-06T16:48Z | look_alike | from 13 cards still open 10d 0h after entering Review | 1 still open (counted as later), 1 too recent",
+    "due_risk at_risk (due before the earliest possible p85) | due 2026-12-04 ends 2026-12-05T00:00Z",
   ]);
 });
 

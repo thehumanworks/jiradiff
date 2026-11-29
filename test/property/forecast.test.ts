@@ -49,7 +49,7 @@ const later = (t: number | null): number => t ?? Number.POSITIVE_INFINITY;
 
 function checkShape(f: Forecast, now: number): void {
   if (f.method === "none") {
-    expect([f.p50At, f.p85At]).toEqual([null, null]);
+    expect([f.p50At, f.p85At, f.p50LowAt, f.p85LowAt]).toEqual([null, null, null, null]);
     return;
   }
   expect(later(f.p50At)).toBeLessThanOrEqual(later(f.p85At));
@@ -63,15 +63,18 @@ function checkShape(f: Forecast, now: number): void {
     expect(f.laterThanAt!).toBeGreaterThanOrEqual(now);
     if (f.p50At !== null) expect(f.p50At).toBeLessThanOrEqual(f.laterThanAt!);
   }
-  // A lower bound exactly where its percentile is unknown, never before now, in order.
-  expect(f.p50LowAt === null).toBe(f.p50At !== null);
-  expect(f.p85LowAt === null).toBe(f.p85At !== null);
-  for (const t of [f.p50LowAt, f.p85LowAt]) if (t !== null) expect(t).toBeGreaterThanOrEqual(now);
-  if (f.p50LowAt !== null && f.p85LowAt !== null) expect(f.p50LowAt).toBeLessThanOrEqual(f.p85LowAt);
+  // Each percentile's interval: the earliest possible value, never before now, at most the latest
+  // (+infinity convention), in order, and equal to it without still-open look-alikes.
+  expect(f.p50LowAt!).toBeGreaterThanOrEqual(now);
+  expect(f.p50LowAt!).toBeLessThanOrEqual(f.p85LowAt!);
+  expect(f.p50LowAt!).toBeLessThanOrEqual(later(f.p50At));
+  expect(f.p85LowAt!).toBeLessThanOrEqual(later(f.p85At));
+  if (f.stillOpen === 0) expect([f.p50LowAt, f.p85LowAt]).toEqual([f.p50At, f.p85At]);
   expect(f.elapsedSeconds).toBeGreaterThanOrEqual(0);
 }
 
-const RANK: Record<DueRiskKind, number> = { on_track: 0, at_risk: 1, likely_late: 2, overdue: 3, unknown: -1 };
+// Unknown lies between at_risk and on_track: the p85 could fall either side of the due day.
+const RANK: Record<DueRiskKind, number> = { on_track: 0, unknown: 0.5, at_risk: 1, likely_late: 2, overdue: 3 };
 
 test("forecast: p50 <= p85, never before now; an extra still-open look-alike never makes it earlier", () =>
   hegel.test((tc) => {
@@ -117,6 +120,8 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
 
     // Each still-open look-alike done exactly when it was last seen open: the percentiles become
     // known and equal the former lower bounds (by construction: the same values, interpolated alike).
+    // One of them done some time after it was seen open: each interval only shrinks, the latest
+    // end never moves later and the earliest never earlier.
     if (f.method === "look_alike" && f.stillOpen > 0) {
       const toDo = f.notStarted || f.backInToDo;
       const e = toDo ? 0 : f.elapsedSeconds;
@@ -125,15 +130,34 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
         x.issueId !== target.id &&
         (x.openSeconds ?? 0) >= e &&
         b.until - (x.openSeconds ?? 0) * 1000 + e * 1000 > b.since;
-      const finish = (list: ToDone[]): ToDone[] =>
-        list.map((x) => (looks(x) ? { issueId: x.issueId, staySeconds: 0, toDoneSeconds: x.openSeconds! } : x));
-      const b3 = toDo
-        ? { ...b, startToDone: finish(b.startToDone) }
-        : { ...b, toDone: new Map([...b.toDone, [f.column, finish(b.toDone.get(f.column) ?? [])]]) };
-      const h = forecastCard(target, b3, columns, NOW, statuses)!;
+      const finish = (list: ToDone[], only?: string, after = 0): ToDone[] =>
+        list.map((x) =>
+          looks(x) && (only === undefined || x.issueId === only)
+            ? { issueId: x.issueId, staySeconds: 0, toDoneSeconds: x.openSeconds! + after }
+            : x,
+        );
+      const withB = (fin: (l: ToDone[]) => ToDone[]) =>
+        toDo
+          ? { ...b, startToDone: fin(b.startToDone) }
+          : { ...b, toDone: new Map([...b.toDone, [f.column, fin(b.toDone.get(f.column) ?? [])]]) };
+      const h = forecastCard(target, withB(finish), columns, NOW, statuses)!;
       expect([h.method, h.stillOpen, h.lookAlikes]).toEqual(["look_alike", 0, f.lookAlikes + f.stillOpen]);
-      if (f.p50At === null) expect(h.p50At).toBe(f.p50LowAt);
-      if (f.p85At === null) expect(h.p85At).toBe(f.p85LowAt);
+      expect([h.p50At, h.p85At]).toEqual([f.p50LowAt, f.p85LowAt]);
+
+      const one = (toDo ? b.startToDone : (b.toDone.get(f.column) ?? [])).find(looks)!;
+      const after = tc.draw(gs.integers({ minValue: 0, maxValue: 60 * 24 })) * 3600;
+      const k = forecastCard(
+        target,
+        withB((l) => finish(l, one.issueId, after)),
+        columns,
+        NOW,
+        statuses,
+      )!;
+      expect(k.stillOpen).toBe(f.stillOpen - 1);
+      expect(later(k.p50At)).toBeLessThanOrEqual(later(f.p50At));
+      expect(later(k.p85At)).toBeLessThanOrEqual(later(f.p85At));
+      expect(k.p50LowAt!).toBeGreaterThanOrEqual(f.p50LowAt!);
+      expect(k.p85LowAt!).toBeGreaterThanOrEqual(f.p85LowAt!);
     }
 
     // A later due day never gives a higher risk.
@@ -143,6 +167,6 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
     const zone = tc.draw(gs.sampledFrom(["UTC", "Europe/Berlin", "America/Los_Angeles", "Pacific/Kiritimati"]));
     const [r1, r2] = [dueRisk(f, day(d1), zone)!, dueRisk(f, day(d2), zone)!];
     if (f.method === "none") expect([r1.risk, r2.risk].filter((r) => r !== "overdue" && r !== "unknown")).toEqual([]);
-    else if (r2.risk !== "unknown") expect(RANK[r2.risk]).toBeLessThanOrEqual(RANK[r1.risk]);
+    else expect(RANK[r2.risk]).toBeLessThanOrEqual(RANK[r1.risk]);
     expect(r1.dueAt!).toBeLessThanOrEqual(r2.dueAt!);
   }, settings(300)));
