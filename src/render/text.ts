@@ -192,6 +192,8 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
       out.push({ label: "Passed quickly", text: `${shown.join(" · ")}${more}` });
     }
   }
+  if (out.length)
+    out.push({ label: "Flow chart", text: "cards per column per day over the history: jiradiff flow (MCP jira_flow)" });
   return out;
 }
 

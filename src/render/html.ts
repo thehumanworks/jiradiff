@@ -13,6 +13,7 @@ import type { Seg } from "../textdiff.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
 import { sanitize } from "./ansi.ts";
+import { FLOW_CSS } from "./flowcss.ts";
 import { alignBand, buildBoard, hasDueMark, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
 import { clockLine, dayOf, plural, timeSuffix } from "./common.ts";
 import {
@@ -51,6 +52,8 @@ export interface HtmlOptions {
   controls?: string;
   /** Served pages: the address of an issue's explanation (`/explain?key=`); its key then links there. */
   explainHref?: (key: string) => string;
+  /** Served pages: the address of the scope's flow chart (`/flow`), linked from the flow section. */
+  flowHref?: string;
 }
 
 /** Escape text for HTML, after removing control characters. */
@@ -287,7 +290,7 @@ function scopeHeading(r: Report, scopeId: string): string {
 }
 
 /** `all`: every attention item of the untrimmed report, for the heading. */
-function summary(r: Report, all: number): string {
+function summary(r: Report, all: number, o: Pick<HtmlOptions, "flowHref"> = {}): string {
   const s = r.summary;
   // Counts as tiles: the number large, what it counts in small capitals. Zeros are left out,
   // except for the issues changed and the issues that need attention.
@@ -322,7 +325,7 @@ function summary(r: Report, all: number): string {
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
-  out.push(flowSection(r), "</section>");
+  out.push(flowSection(r, o.flowHref), "</section>");
   return out.join("");
 }
 
@@ -331,7 +334,7 @@ function summary(r: Report, all: number): string {
  * half of the done cards, the median and the 85th percentile), and the cards that passed a column
  * quickly in the window.
  */
-function flowSection(r: Report): string {
+function flowSection(r: Report, flowHref?: string): string {
   if (!r.flow?.length) return "";
   const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v, dayOf(r)), true));
   const inReport = new Set(r.issues.map((d) => d.key));
@@ -373,6 +376,8 @@ function flowSection(r: Report): string {
       out.push(`<p class="fast-h">Passed quickly</p><ul class="fast">${items.join("")}${more}</ul>`);
     }
   }
+  if (flowHref)
+    out.push(`<p class="muted"><a href="${esc(flowHref, true)}">Cards per column per day over the history</a></p>`);
   return out.join("");
 }
 
@@ -497,7 +502,7 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       `</div></nav>`,
     );
   }
-  body.push(`<main class="wrap">`, summary(r, report.attention.length));
+  body.push(`<main class="wrap">`, summary(r, report.attention.length, o));
 
   if (r.mode === "log" && !o.brief) body.push(logList(r));
 
@@ -548,7 +553,8 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
  * A whole page around `body`, with the report's stylesheet and, for a report with a comparison or
  * due dates, the extra ones: the only styles the CSP allows (all are hashed in CSP).
  */
-export function htmlDocument(title: string, body: string[], compare = false, due = false): string {
+/** `compare`, `due`, `flow`: add those views' styles (each one hashed in the CSP). */
+export function htmlDocument(title: string, body: string[], compare = false, due = false, flow = false): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -562,6 +568,7 @@ export function htmlDocument(title: string, body: string[], compare = false, due
     `<style>${CSS}</style>`,
     ...(compare ? [`<style>${COMPARE_CSS}</style>`] : []),
     ...(due ? [`<style>${DUE_CSS}</style>`] : []),
+    ...(flow ? [`<style>${FLOW_CSS}</style>`] : []),
     "</head>",
     `<body>`,
     ...body,
@@ -961,7 +968,7 @@ const sha256 = (s: string): string => `'sha256-${createHash("sha256").update(s).
 /** Content-Security-Policy for pages served by `jiradiff serve`: only this file's own style and script run. */
 export const CSP = [
   "default-src 'none'",
-  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)} ${sha256(DUE_CSS)}`,
+  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)} ${sha256(DUE_CSS)} ${sha256(FLOW_CSS)}`,
   `script-src ${sha256(SCRIPT)}`,
   "img-src 'self' data:",
   "form-action 'self'",

@@ -11,6 +11,7 @@ import {
   LOOKUP_COMMANDS,
   UsageError,
   hasScopeArgs,
+  loadColumnFlow,
   loadExplanation,
   loadReport,
   parseDisplay,
@@ -18,6 +19,7 @@ import {
   runChangedFields,
   runLookup,
 } from "./service.ts";
+import { columnFlowJson, columnFlowText } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
@@ -25,6 +27,7 @@ import { renderMarkdown } from "./render/markdown.ts";
 import { detectDepth, detectTheme, Painter, sanitize, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
+import { flowView } from "./render/flowchart.ts";
 import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
@@ -60,6 +63,10 @@ Usage
                                           the usual time, moves back, and
                                           while flagged, blocked or
                                           unassigned (see "Explain a card")
+  jiradiff flow [scope] [--until <time>] [-o visual|text|json]
+                                          Cards per column per day over the
+                                          history: where work piles up, with
+                                          findings (see "Cards per column")
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -164,6 +171,20 @@ Explain a card (jiradiff explain)
   conditions as bands, and each column's total against the usual range.
   -o text forces the text for agents; in a pipe it is the default.
 
+Cards per column (jiradiff flow)
+  jiradiff flow -b 42
+  Rebuilds from the history's changelogs (--history, default 12w; no other
+  Jira request) the cards in each in-progress column at the end of each day
+  (midnight in --tz, default your Jira profile zone), and the cards that
+  arrived in and left each column. To Do and Done get arrivals and
+  departures only. Then: which column grew most, where more cards arrived
+  than left day after day, and each column now against its usual range.
+  Unknown days (a changelog gap, a history cut at --history-max) are
+  marked, never guessed. Only cards in the scope now are counted.
+  On a terminal it draws a chart (-o visual); in a pipe, and with -o text,
+  it prints compact text for agents with weekly values; -o json has the
+  daily series.
+
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
        doppler run --project tools --config atlassian -- jiradiff serve -b 42
@@ -201,6 +222,7 @@ Examples
   jiradiff -p APP --since 2026-11-01 --until 2026-11-08 --format md
   jiradiff -b 42 --format json --ignore-bots > diff.json
   jiradiff explain APP-311 -b 42 --format json
+  jiradiff flow -b 42 --history 8w
 `;
 
 const OPTIONS = {
@@ -367,6 +389,34 @@ async function runExplain(
   out(explainText(explanation));
 }
 
+async function runFlow(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  // As explain: the chart on a terminal, the text for agents in a pipe (or with -o text).
+  const isTTY = Boolean(process.stdout.isTTY);
+  const format = (args.format ?? (isTTY ? "visual" : "text")).toLowerCase();
+  if (!["text", "txt", "json", "visual"].includes(format))
+    throw new UsageError(`flow prints text, visual or json; --format ${args.format} is for the diff.`);
+  if (rest.length)
+    throw new UsageError(`flow takes no other words; give the scope with -b, -F, -p or -q, got "${rest.join(" ")}".`);
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(40, positiveInt(args.width, "--width", 120));
+  const { flows, tz, warnings } = await loadColumnFlow(args, config, log);
+  if (format === "json") return out(columnFlowJson(flows, tz, warnings));
+  for (const w of warnings) log(`Warning: ${w}`);
+  if (format === "visual") {
+    const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    const asNow = !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now";
+    return out(`${flowView(flows, painter, { width: width ?? (process.stdout.columns || 100), asNow }).join("\n")}\n`);
+  }
+  out(columnFlowText(flows));
+}
+
 async function runServe(
   args: Args,
   config: FileConfig,
@@ -448,7 +498,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -498,12 +548,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const [command = "diff", ...rest] = positionals;
-    const format = parseFormat(args.format);
+    // explain and flow check their own formats (text, visual, json).
+    const format = command === "explain" || command === "flow" ? "text" : parseFormat(args.format);
     if (format === "html" && LOOKUP_COMMANDS.includes(command)) {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp", "explain"].includes(command)
+    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow"].includes(command)
       ? null
       : await runLookup(command, args, rest, log);
     if (lookup) {
@@ -516,6 +567,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (command === "ui") await runUi(args, config, log);
     else if (command === "serve") await runServe(args, config, path, log);
     else if (command === "explain") await runExplain(args, config, rest, out, log);
+    else if (command === "flow") await runFlow(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);
