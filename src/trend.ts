@@ -17,6 +17,7 @@ import { doneMoves, hasGap, percentile } from "./flow.ts";
 import { formatDuration, formatElapsed } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
+import { CALENDAR, type Clock } from "./workingtime.ts";
 
 export const DAY_MS = 86_400_000;
 export const WEEK_MS = 7 * DAY_MS;
@@ -26,7 +27,10 @@ export const MIN_WINDOWS = 6;
 export const MIN_COUNT_CHANGE = 3;
 /** Done cards with a known cycle time a window needs for its median cycle time. */
 export const MIN_CYCLE_CARDS = 5;
-/** A cycle time is flagged only this far beyond the usual range: at least a day, and at least a quarter of the usual median. */
+/**
+ * A cycle time is flagged only this far beyond the usual range: at least a day, and at least a
+ * quarter of the usual median. With a working clock, a working day (the clock's day length).
+ */
 export const MIN_CYCLE_CHANGE_SECONDS = 86_400;
 export const MIN_CYCLE_CHANGE_RATIO = 0.25;
 /** Earlier windows drawn in a trend strip at most (the newest). */
@@ -97,6 +101,8 @@ export interface ScopeTrend {
   limit?: string;
   /** Attention first, then other changes, then usual, then not enough history; in a fixed order within each. */
   measures: TrendMeasure[];
+  /** Only under working time: the length of a day "d" in cycle times (see formatElapsed). */
+  daySeconds?: number;
 }
 
 export interface TrendOptions {
@@ -109,6 +115,8 @@ export interface TrendOptions {
   /** With a truncated history: changes after this time are complete (see ScopeHistory.completeSince). */
   completeSince?: number;
   statuses: Map<string, StatusInfo>;
+  /** The clock cycle times are measured with; calendar time by default. The windows are always calendar time. */
+  clock?: Clock;
 }
 
 /** One card's events from its changelog, judged at `until`. */
@@ -134,6 +142,7 @@ export function cardEvents(
   columns: BoardColumn[] | undefined,
   until: number,
   statuses: Map<string, StatusInfo>,
+  clock: Clock = CALENDAR,
 ): CardEvents {
   const category = (id: string | null): StatusCategory => (id ? (statuses.get(id)?.category ?? "unknown") : "unknown");
   const isDone = (id: string | null): boolean => category(id) === "done";
@@ -162,7 +171,7 @@ export function cardEvents(
     const start = hasGap(issue, d.at, from ?? Number.NEGATIVE_INFINITY) ? null : startIn(from, d.at);
     return {
       at: d.at,
-      cycleSeconds: typeof start === "number" ? Math.floor((d.at - start) / 1000) : start,
+      cycleSeconds: typeof start === "number" ? Math.floor(clock.between(start, d.at) / 1000) : start,
     };
   });
   const started: number[] = [];
@@ -260,8 +269,8 @@ export function judgeTrend(
 
 const countChange = (): number => MIN_COUNT_CHANGE;
 /** The minimum change for cycle time, in seconds, given the usual median. */
-export const cycleChange = (median: number): number =>
-  Math.max(MIN_CYCLE_CHANGE_SECONDS, MIN_CYCLE_CHANGE_RATIO * median);
+export const cycleChange = (median: number, daySeconds = MIN_CYCLE_CHANGE_SECONDS): number =>
+  Math.max(daySeconds, MIN_CYCLE_CHANGE_RATIO * median);
 
 interface MeasureDef {
   name: TrendMeasureName;
@@ -339,7 +348,9 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
     o.historySince,
     o.truncated ? (o.completeSince ?? Number.POSITIVE_INFINITY) : o.historySince,
   );
-  const cards = issues.map((i) => cardEvents(i, columns, o.until, o.statuses));
+  const clock = o.clock ?? CALENDAR;
+  const day = clock.dayMs / 1000;
+  const cards = issues.map((i) => cardEvents(i, columns, o.until, o.statuses, clock));
   const cache = new Map<number, TrendWindow>();
   const win = (since: number, until: number): TrendWindow => {
     let w = cache.get(until);
@@ -370,7 +381,8 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
     limit = `the history holds ${earlier.length} earlier ${len} ${stride === WEEK_MS && length < WEEK_MS ? "windows at the same time of the week" : "windows"}${o.truncated ? " (it was cut at --history-max)" : ""}; ${MIN_WINDOWS} needed${o.truncated ? "" : `; use --history ${weeks}w or more`}`;
   }
 
-  const measures = MEASURES.map((def): TrendMeasure => {
+  const measures = MEASURES.map((d): TrendMeasure => {
+    const def = d.name === "cycle_time" ? { ...d, minChange: (median: number) => cycleChange(median, day) } : d;
     const value = def.get(current);
     const prev = previous ? def.get(previous) : null;
     const j = limit
@@ -406,7 +418,7 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
         : {}),
       text: "",
     };
-    m.text = `${def.label}: ${measureDetail(m, len)}`;
+    m.text = `${def.label}: ${measureDetail(m, len, day)}`;
     return m;
   });
   const rank = (m: TrendMeasure): number =>
@@ -422,15 +434,16 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
     truncated: o.truncated,
     ...(limit ? { limit } : {}),
     measures,
+    ...(clock.working ? { daySeconds: day } : {}),
   };
 }
 
 const defOf = (name: TrendMeasureName): MeasureDef => MEASURES.find((d) => d.name === name)!;
 
-/** A measure's value as the outputs print it: "4 cards", "3d 2h", "unknown". */
-export function trendValue(name: TrendMeasureName, v: number | null): string {
+/** A measure's value as the outputs print it: "4 cards", "3d 2h", "unknown". `daySeconds` as formatElapsed. */
+export function trendValue(name: TrendMeasureName, v: number | null, daySeconds?: number): string {
   if (v === null) return "unknown";
-  return name === "cycle_time" ? formatElapsed(v) : String(v);
+  return name === "cycle_time" ? formatElapsed(v, daySeconds) : String(v);
 }
 
 /** The measure's name as printed: "Done", "Cycle time", ... */
@@ -449,8 +462,8 @@ export function verdictWords(m: Pick<TrendMeasure, "measure" | "verdict">): stri
  * the previous 24h was usual". Cycle time: "median 3d 2h; ..." ("too few cards" without one).
  * Without a verdict, no usual range: "...: not enough history (<reason>)".
  */
-export function measureDetail(m: TrendMeasure, len: string): string {
-  const v = (x: number | null): string => trendValue(m.measure, x);
+export function measureDetail(m: TrendMeasure, len: string, daySeconds?: number): string {
+  const v = (x: number | null): string => trendValue(m.measure, x, daySeconds);
   const now =
     m.measure === "cycle_time"
       ? m.value === null
@@ -506,7 +519,10 @@ export function trendHeading(t: ScopeTrend): string {
 
 /** The measures with no notable change (within the usual range, or beyond it by less than the minimum change), folded into one line: "started 5 (usual 3 to 9) · ...". */
 export function foldedUsual(t: ScopeTrend): string {
-  return foldUsual(t.measures.filter((m) => m.verdict === "usual" && !m.tooFewToShowDrop));
+  return foldUsual(
+    t.measures.filter((m) => m.verdict === "usual" && !m.tooFewToShowDrop),
+    t.daySeconds,
+  );
 }
 
 /**
@@ -519,19 +535,19 @@ export function foldedTooFew(t: ScopeTrend): string {
   if (!few.length) return "";
   const len = spanLabel(t.windowMs);
   const longer = t.windowMs < WEEK_MS ? "7d" : "a longer window";
-  return `${foldUsual(few)}: too few cards per ${len} to show a drop; compare ${longer} for a trend`;
+  return `${foldUsual(few, t.daySeconds)}: too few cards per ${len} to show a drop; compare ${longer} for a trend`;
 }
 
-function foldUsual(measures: TrendMeasure[]): string {
+function foldUsual(measures: TrendMeasure[], daySeconds?: number): string {
   return measures
     .map((m) => {
-      const v = (x: number): string => trendValue(m.measure, x);
+      const v = (x: number): string => trendValue(m.measure, x, daySeconds);
       const range = m.usual
         ? m.usual.low === m.usual.high
           ? v(m.usual.low)
           : `${v(m.usual.low)} to ${v(m.usual.high)}`
         : "";
-      return `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value)}${range ? ` (usual ${range})` : ""}`;
+      return `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value, daySeconds)}${range ? ` (usual ${range})` : ""}`;
     })
     .join(" · ");
 }
@@ -542,7 +558,7 @@ export function foldedNotEnough(t: ScopeTrend): string {
     .filter((m) => m.verdict === "not_enough_history")
     .map(
       (m) =>
-        `${trendLabel(m.measure).toLowerCase()}${m.value === null ? "" : ` ${trendValue(m.measure, m.value)}`} (${m.reason})`,
+        `${trendLabel(m.measure).toLowerCase()}${m.value === null ? "" : ` ${trendValue(m.measure, m.value, t.daySeconds)}`} (${m.reason})`,
     )
     .join(" · ");
 }

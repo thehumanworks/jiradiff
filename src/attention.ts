@@ -4,6 +4,7 @@
 import type { FieldChange, IssueDiff } from "./diff.ts";
 import { norm } from "./fields.ts";
 import { daysBetween, formatElapsed } from "./time.ts";
+import { CALENDAR, type Clock } from "./workingtime.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
 
@@ -156,8 +157,13 @@ export interface StalledInfo {
 export interface StalledOptions {
   /** End of the window (epoch ms). */
   until: number;
-  /** No activity for at least this many days (of 24 hours). */
+  /**
+   * No activity for at least this many days: of 24 hours, or with a working clock, working days
+   * (24 working hours each on whole working days, or the length of the working hours).
+   */
   days: number;
+  /** The clock the quiet time and the times in status and column are measured with; calendar by default. */
+  clock?: Clock;
   statuses: Map<string, StatusInfo>;
   /** Columns of the board the issue is listed on, for the time in its column. */
   columns?: BoardColumn[];
@@ -181,11 +187,12 @@ export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: Stall
   // No known time at all (no creation time, no history): the changelog cannot tell, so nothing is shown.
   if (!times.length) return null;
   const last = Math.max(...times);
-  if (o.until - last < o.days * DAY_MS) return null;
+  const clock = o.clock ?? CALENDAR;
+  if (clock.between(last, o.until) < o.days * clock.dayMs) return null;
 
   const secs = (from: number | null): number | null =>
-    from !== null && from > 0 && from <= o.until ? Math.floor((o.until - from) / 1000) : null;
-  const steps = statusSteps(issue.histories, issue.created, o.columns);
+    from !== null && from > 0 && from <= o.until ? Math.floor(clock.between(from, o.until) / 1000) : null;
+  const steps = statusSteps(issue.histories, issue.created, o.columns, clock);
   const lastStep = steps[steps.length - 1];
   // The current status was entered by the last status change, or at creation when there is none.
   const statusEnteredAt = lastStep
@@ -197,7 +204,7 @@ export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: Stall
       : null;
   const info: StalledInfo = {
     lastActivityAt: last,
-    seconds: Math.floor((o.until - last) / 1000),
+    seconds: Math.floor(clock.between(last, o.until) / 1000),
     status: issue.status?.name ?? null,
     statusEnteredAt,
     statusSeconds: secs(statusEnteredAt),
@@ -234,10 +241,13 @@ export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: Stall
       held = info.columnSeconds;
     }
   }
-  return { info, attention: { code: "stalled", message: stalledMessage(info.seconds, held, where) } };
+  return {
+    info,
+    attention: { code: "stalled", message: stalledMessage(info.seconds, held, where, clock.dayMs / 1000) },
+  };
 }
 
 /** "No activity for 10d · 13d in column In Progress": the stalled rule's message; `held` null when the time there is unknown. */
-export function stalledMessage(quietSeconds: number, held: number | null, where: string): string {
-  return `No activity for ${formatElapsed(quietSeconds)}${held === null ? ` ${where}` : ` · ${formatElapsed(held)} ${where}`}`;
+export function stalledMessage(quietSeconds: number, held: number | null, where: string, daySeconds?: number): string {
+  return `No activity for ${formatElapsed(quietSeconds, daySeconds)}${held === null ? ` ${where}` : ` · ${formatElapsed(held, daySeconds)} ${where}`}`;
 }

@@ -21,6 +21,7 @@ import { evaluate, stateAt, tryParseJql, type Node } from "./jql.ts";
 import { lineDiff, type TextDiff } from "./textdiff.ts";
 import { formatDateTime, zonedParts } from "./time.ts";
 import { statusSteps, type StatusStep } from "./timeinstatus.ts";
+import { clockOf, type WorkingTime } from "./workingtime.ts";
 import type { Author, ChangeItem, IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
 
 export interface ColumnMove {
@@ -150,6 +151,8 @@ export interface DiffContext {
   me?: string;
   /** Days without activity for the stalled rule; 0 or absent when the rule is not checked. */
   stalledDays?: number;
+  /** Working time (--working-days, --working-hours): every duration is measured with it. Absent: calendar time. */
+  working?: WorkingTime;
 }
 
 interface TimedItem {
@@ -381,6 +384,7 @@ export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | nul
       issue.histories,
       issue.created,
       primaryScope?.columns?.length ? primaryScope.columns : undefined,
+      clockOf(ctx.working),
     ).filter((s) => s.at > ctx.since && s.at <= ctx.until);
   for (const items of groups.values()) {
     const ref = items[0]!.ref;
@@ -529,7 +533,7 @@ export function buildLog(issues: IssueRecord[], diffs: Map<string, IssueDiff>, c
         type: "created",
       });
     }
-    const steps = statusSteps(issue.histories, issue.created);
+    const steps = statusSteps(issue.histories, issue.created, undefined, clockOf(ctx.working));
     for (const t of timedItems(issue, ctx.catalog)) {
       if (t.at <= ctx.since || t.at > ctx.until) continue;
       if (ctx.ignoreBots && t.author.isBot) continue;

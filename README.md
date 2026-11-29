@@ -81,6 +81,7 @@ jiradiff -b 42 --since 2026-11-01 --until 2026-11-08       # a past week
 jiradiff -b 42 --fields @workflow,@people,duedate          # only some fields
 jiradiff -b 42 --exclude "Date-In*" --ignore-bots          # less noise
 jiradiff -b 42 --brief                                     # summary + attention only
+jiradiff -b 42 --working-hours 09:00-17:00                 # durations in working time, Mon to Fri
 jiradiff ui -b 42 --since monday                           # interactive viewer
 jiradiff -b 42 --display board                             # the board, with the change on it
 jiradiff -b 42 -d split --color always | less -R           # side by side, in a pager
@@ -133,7 +134,7 @@ Names also forgive small differences:
 
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
-- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down.
+- A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down; with `--working-days` or `--working-hours` they are [working time](#working-time).
 - The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed), `T` slow for its column (listed only for the `slow_for_column` rule; nothing changed).
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
@@ -220,6 +221,24 @@ The diff goes from `--since` (point "B") to `--until` (point "A").
 - Durations and calendar words in `--since` count back from `--until`. Thus `--until 2026-11-20 --since 3d` is 17 to 20 November. `--since now` is always the current time.
 - An `--until` in the future is cut to now. When `--since` is later than `--until`, the two are swapped, with a warning.
 - Times are read and shown in `--tz`, then the config `timezone`, then the time zone of the API user's Jira profile.
+- The window's boundaries are always calendar time, also under [working time](#working-time): `--since 3d` is 72 hours back.
+
+### Working time
+
+By default every hour counts: a card that went into Review on Friday at 15:00 and is still there on Monday at 10:00 has been there 2d 19h. With working time, only the team's working days and hours count, so that card has been there 19h (whole working days) or 3h (09:00 to 17:00).
+
+```sh
+jiradiff -b 42 --working-days mon-fri                      # weekends do not count
+jiradiff -b 42 --working-hours 09:00-17:00                 # only 09:00 to 17:00, Mon to Fri
+jiradiff -b 42 --working-days sun-thu --working-tz Asia/Jerusalem
+```
+
+- `--working-days`: a range (`mon-fri`, `sun-thu`, `fri-mon` wraps), a list (`mon,tue,thu`), or `off` for calendar time. `--working-hours` (`09:00-17:00`, `9-17:30`; not across midnight) alone means Monday to Friday. Also `workingDays`, `workingHours` and `workingTimezone` in the config file or a view.
+- **The zone** of the days and hours is `--working-tz`, then the config `workingTimezone`, then the time zone of the API user's Jira profile. Not `--tz`, which only changes how times are shown: the same report read in another zone counts the same hours. Hours are wall-clock times, so a working day across a daylight-saving change still runs 09:00 to 17:00, and a day of whole working days has the 23 or 25 hours it really has.
+- **What a day is.** In durations, `d` is 24 working hours with whole working days, and one working day with working hours: under 09:00 to 17:00, `1d 2h` is 10 working hours. Every output that shows durations says which clock it uses: a `Durations` line (text, Markdown, HTML, the viewer), a `clock` line in `jiradiff explain`, and `clock` in the JSON (`daySeconds` is the length of a `d`). Without the options, nothing changes: the outputs are as before, byte for byte.
+- **What uses it**: time in a status or column, the usual times and the slow and fast verdicts, the stalled rule (`--stalled-days 5` is 5 working days without activity), the cycle time in [Compared with before](#compared-with-before), `jiradiff explain` (the stays, conditions, shares, elapsed and last activity), and the forecast, whose finish dates are working time added to now and shown as calendar dates. The thresholds are in working time too: slow needs at least 4 working hours; a cycle time change needs at least one working day.
+- **What stays calendar time**: the window and the history period (`--history 12w` is 12 calendar weeks), the earlier windows of Compared with before, a done that lasted less than 24 hours (which does not count as a reopening), due dates and the time axis of the pictures (a stretch of the axis can hold no working time; the durations written on it are working time).
+- **Public holidays are out of scope**: jiradiff does not know them, so a holiday on a working day counts as a working day. The outputs say "holidays not known".
 
 ### Scope
 
@@ -284,7 +303,7 @@ The rules only look at the fields you selected.
 **Stalled work.** The other rules look at what changed; `stalled` finds the cards that did not move. An issue is stalled when, at the end of the window:
 
 - its status category is In Progress. This is the deciding fact on every scope: on a board, a card in a To Do or Done category status is never stalled, whichever column holds it;
-- its last changelog entry (any field, by anyone, bots included), its last comment (written or edited) and its creation are all at least `--stalled-days` days old. A day is 24 hours, weekends included. Exactly 5 days counts. Since any activity counts, a bot that comments on or edits a card regularly keeps it from being flagged.
+- its last changelog entry (any field, by anyone, bots included), its last comment (written or edited) and its creation are all at least `--stalled-days` days old. A day is 24 hours, weekends included; under [working time](#working-time), the days are working days. Exactly 5 days counts. Since any activity counts, a bot that comments on or edits a card regularly keeps it from being flagged.
 
 The message says how long, and since when the issue has been in its status, or on a board in its column: `No activity for 10d · 13d in column In Progress`. Stalled items come after the other attention items, longest first. Stalled issues that did not change in the window are listed too (with no changes), but are not counted in "issues changed"; the summary counts them as `stalled` and in "need attention". Printed output (text, Markdown, split, unified, compact, board) and HTML show the 20 longest per scope and then "and N more"; JSON and the interactive viewer (which scrolls) have all of them.
 
@@ -356,6 +375,7 @@ Not enough history  cycle time (1 done card with a known start; 5 needed)
 | Key | Where | Same as |
 |---|---|---|
 | `timezone` | top level | `--tz` |
+| `workingDays`, `workingHours`, `workingTimezone` | top level or in a view | `--working-days`, `--working-hours`, `--working-tz` |
 | `theme` | top level | `--theme` |
 | `defaultView` | top level | the view used when no scope is given |
 | `exclude`, `ignoreBots`, `display` | top level or in a view | `--exclude`, `--ignore-bots`, `--display` |
@@ -399,6 +419,7 @@ The text is the format for agents (and readable in a terminal): the lines always
 - **Columns.** Each column's total over all visits in the cycle, its share of the elapsed time, the usual range (25th to 75th percentile of the scope's done cards) and the verdict: `slow` (above the 85th percentile, at least twice the median and at least 4 hours), `fast`, `usual`, or `unknown` (fewer than 10 done cards, or a gap). Columns that are not in progress (To Do, Done) are not judged. The `verdict` line names the slowest judged column, else the current one.
 - **Conditions,** rebuilt from the changelog with the same rules as [needs attention](#needs-attention): `flagged` (the Flagged field set), `blocked_status` (a status whose name contains block, on hold or impediment), `blocked_link` with the blocking key (an "is blocked by" link present), `unassigned`. With more than one blocker, a row `blocked_link (any)` adds the time while any of them was linked; the main-condition rule uses it instead of the single blockers. Totals count only the elapsed time, and a condition with none of it is not listed. **Conditions overlap, so their shares can add up to more than 100%.**
 - **Main.** The largest condition is named only when it covers at least 40% of the elapsed time ("8d 4h of 14d 21h were while flagged"); otherwise `main none | no single condition; most time in <column>`.
+- **Working time.** Under [working time](#working-time) a line follows `scope`: `clock working mon,tue,wed,thu,fri 09:00-17:00 Europe/London | 1d = 8h (durations and shares in working time; holidays not known)`, and every duration and share is working time; in the JSON, `clock` as in the diff.
 - **Unknown.** Always "reasons outside Jira not recorded"; the blocker's status (not read); changelog gaps; columns without enough history.
 
 Finding the card: the window read and the history read (`--history`, default `12w`; the stalled read is skipped) usually hold it, and then one search reads its comments and checks that it is in the scope. A card that neither read found costs one search and its changelog. A key that does not exist, or a card outside the scope, is an error that says which.
@@ -506,9 +527,9 @@ Limits: Flagged, blocked links and the assignee are known only from their change
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-In a served report, each issue's key links to its `/explain` page with the report's scope, `until`, `tz` and `history` (the window's start does not matter to it), and a "Jira ↗" link opens the issue in Jira. Query parameters for `/explain` and `/api/explain`: `key`, `board`, `filter`, `project`, `jql`, `where`, `view`, `until`, `tz`, `history`, `historyMax`. Errors are JSON `{ "error": "…" }` (HTML on the page) with status 400 for bad input (no key, a card outside the scope), 404 for a key that does not exist or that the API user cannot see, 502 for a Jira failure.
+In a served report, each issue's key links to its `/explain` page with the report's scope, `until`, `tz` and `history` (the window's start does not matter to it), and a "Jira ↗" link opens the issue in Jira. Query parameters for `/explain` and `/api/explain`: `key`, `board`, `filter`, `project`, `jql`, `where`, `view`, `until`, `tz`, `history`, `historyMax`, `workingDays`, `workingHours`, `workingTz`. Errors are JSON `{ "error": "…" }` (HTML on the page) with status 400 for bad input (no key, a card outside the scope), 404 for a key that does not exist or that the API user cannot see, 502 for a Jira failure.
 
-Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, `history`, `historyMax`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
+Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, `history`, `historyMax`, `workingDays`, `workingHours`, `workingTz`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
 ## MCP server for AI agents: `jiradiff mcp`
 
@@ -516,8 +537,8 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
-| `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
+| `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -563,6 +584,8 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
   "mode": "net",                       // "log" adds an "events" array; status events also have "enteredAt" and "seconds"
   "site": "https://example.atlassian.net", "generatedAt": "...",
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
+  "clock": { "kind": "working", "days": ["mon", "tue", "wed", "thu", "fri"], "hours": "09:00-17:00",  // only with working time: every
+             "timezone": "Europe/London", "daySeconds": 28800, "text": "working time: ..." },        // seconds field below is then working seconds
   "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardId": 42, "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
   "fields": { "include": null, "exclude": [], "ignoreBots": false, "showReverted": false },  // the field selection
   "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "slow": 2, "byScope": [...] },  // byScope[] has "slow" too
@@ -610,6 +633,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
     "fast": [{ "issueKey": "APP-330", ..., "column": "Review", "seconds": 180, "verdict": "fast", ... }],  // passed quickly in the window
     "compare": {                                                                             // Compared with before (see that section)
       "windowMs": 86400000, "strideMs": 604800000,                                           // the window's length; the distance between the earlier windows
+                                                                                             // "daySeconds": 28800 with working time: a "d" in "text"
       "current":  { "since": "...", "until": "...", "done": 2, "cycleMedianSeconds": null, "cycleCards": 2,
                     "reopened": 0, "movedBack": 1, "started": 2, "wip": 12 },                // wip null when unknown
       "previous": { ... },                                                                   // the window just before; null when the history does not reach it

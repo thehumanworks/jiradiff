@@ -8,6 +8,7 @@
 import type { CardExplanation, ConditionKind } from "../explain.ts";
 import { type DueRiskKind, duePhrase, forecastPhrase } from "../forecast.ts";
 import { formatDateTime, formatDay, formatElapsed, startOfDay, zonedParts } from "../time.ts";
+import { clockOf, workingFromJson } from "../workingtime.ts";
 import { fit as cut, type Painter, type Role, sanitize, strWidth } from "./ansi.ts";
 
 const MINUTE = 60_000;
@@ -107,7 +108,7 @@ export function cardTimeline(e: CardExplanation): CardTimeline | null {
       start,
       end,
       open: r.open && r.end >= e.asof,
-      seconds: Math.floor((Math.min(r.end, e.asof) - start) / 1000),
+      seconds: spanSeconds(e, start, Math.min(r.end, e.asof)),
       back: Boolean(mb),
       backFrom: mb?.from ?? null,
       backBy: mb?.by ?? null,
@@ -117,6 +118,11 @@ export function cardTimeline(e: CardExplanation): CardTimeline | null {
   }
   if (cursor < to) gaps.push({ start: cursor, end: to });
   return { from, to, reopenedAt, doneAt: to < e.asof ? done : null, visits, gaps };
+}
+
+/** Whole seconds from `a` to `b` on the explanation's clock (working time under --working-days). */
+export function spanSeconds(e: Pick<CardExplanation, "clock">, a: number, b: number): number {
+  return Math.floor(clockOf(workingFromJson(e.clock)).between(a, b) / 1000);
 }
 
 /** A condition's name for people: "Flagged", "Blocked by APP-290". */
@@ -147,9 +153,9 @@ export function conditionPhrase(c: { kind: ConditionKind; blocker?: string; any?
   }
 }
 
-/** A duration for people: "14d 21h", "2h 50m", "<1m"; a lower bound starts with "≥". */
-export function duration(seconds: number, complete = true): string {
-  return `${complete ? "" : "≥"}${formatElapsed(seconds)}`;
+/** A duration for people: "14d 21h", "2h 50m", "<1m"; a lower bound starts with "≥". `day` as formatElapsed's daySeconds. */
+export function duration(seconds: number, complete = true, day?: number): string {
+  return `${complete ? "" : "≥"}${formatElapsed(seconds, day)}`;
 }
 
 /** A share in whole percent rounded down, as the agent text prints it; "" for none. */
@@ -162,14 +168,15 @@ export const pctOf = (share: number | null): string =>
  */
 export function mainSentence(e: CardExplanation): string {
   const m = e.main;
-  const total = formatElapsed(e.cycle.elapsedSeconds);
+  const day = e.clock?.daySeconds;
+  const total = formatElapsed(e.cycle.elapsedSeconds, day);
   if (!m)
     return e.cycle.elapsedSeconds > 0
       ? `No column time recorded in the ${total} elapsed: the changelog has a gap.`
       : "No elapsed time yet in this cycle.";
   if (m.kind === "condition")
-    return `${formatElapsed(m.seconds)} of the ${total} elapsed were while ${conditionPhrase({ kind: m.condition, blocker: m.blocker, any: m.any })} (${pctOf(m.share)}).`;
-  return `No single condition covers 40% of the ${total} elapsed; most time was in ${sanitize(m.column, true)}: ${formatElapsed(m.seconds)} (${pctOf(m.share)}).`;
+    return `${formatElapsed(m.seconds, day)} of the ${total} elapsed were while ${conditionPhrase({ kind: m.condition, blocker: m.blocker, any: m.any })} (${pctOf(m.share)}).`;
+  return `No single condition covers 40% of the ${total} elapsed; most time was in ${sanitize(m.column, true)}: ${formatElapsed(m.seconds, day)} (${pctOf(m.share)}).`;
 }
 
 /**
@@ -178,6 +185,7 @@ export function mainSentence(e: CardExplanation): string {
  */
 export function nowParts(e: CardExplanation, tz: string, asNow = true): string[] {
   const n = e.now;
+  const day = e.clock?.daySeconds;
   const parts: string[] = [];
   const where = n.column && n.column !== n.status ? `${n.status ?? "?"} (column ${n.column})` : (n.status ?? "?");
   const since = n.columnSince ?? n.statusSince;
@@ -186,14 +194,14 @@ export function nowParts(e: CardExplanation, tz: string, asNow = true): string[]
   parts.push(
     since === null || secs === null
       ? `${at} ${sanitize(where, true)}`
-      : `${at} ${sanitize(where, true)} for ${formatElapsed(secs)}, since ${formatDateTime(since, tz, false)}`,
+      : `${at} ${sanitize(where, true)} for ${formatElapsed(secs, day)}, since ${formatDateTime(since, tz, false)}`,
   );
   const c = e.cycle;
   if (c.reopenedAt !== null) parts.push(`reopened ${formatDateTime(c.reopenedAt, tz, false)}`);
   parts.push(c.startedAt === null ? "not started" : `started ${formatDateTime(c.startedAt, tz, false)}`);
   if (c.doneAt !== null) parts.push(`done ${formatDateTime(c.doneAt, tz, false)}`);
   parts.push(
-    `${c.startedAt === null ? "elapsed since created" : "elapsed"} ${formatElapsed(c.elapsedSeconds)}${c.doneAt === null ? "" : " to done"}`,
+    `${c.startedAt === null ? "elapsed since created" : "elapsed"} ${formatElapsed(c.elapsedSeconds, day)}${c.doneAt === null ? "" : " to done"}`,
   );
   if (e.dueDate) parts.push(`due ${sanitize(e.dueDate, true)}`);
   return parts;
@@ -226,7 +234,7 @@ export function forecastLines(
   if (!f) return null;
   const sentence = (s: string): string => `${s.charAt(0).toUpperCase()}${s.slice(1)}.`;
   return {
-    forecast: sentence(forecastPhrase(f, tz)),
+    forecast: sentence(forecastPhrase(f, tz, e.clock?.daySeconds)),
     due: f.due
       ? { text: sentence(duePhrase(f.due, f, tz)), label: DUE_LABEL[f.due.risk], tone: dueTone(f.due.risk) }
       : null,
@@ -243,7 +251,7 @@ export function lastActivitySentence(e: CardExplanation, tz: string): string {
       : la.kind === "comment"
         ? "comment"
         : "created";
-  return `Last activity ${formatDateTime(la.at, tz, false)}: ${what}${la.by ? ` by ${sanitize(la.by, true)}` : ""} (${formatElapsed(la.secondsAgo)} ago).`;
+  return `Last activity ${formatDateTime(la.at, tz, false)}: ${what}${la.by ? ` by ${sanitize(la.by, true)}` : ""} (${formatElapsed(la.secondsAgo, e.clock?.daySeconds)} ago).`;
 }
 
 /** Why there is little to draw, or null when the card moved. */
@@ -428,6 +436,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
   const W = Math.max(20, Math.min(160, Math.floor(o.width)));
   const tz = o.tz;
   const asNow = o.asNow ?? true;
+  const day = e.clock?.daySeconds;
   const L: string[] = [];
   const rich = p.backgrounds;
   const glyph = (h: Heat): string => (rich ? "█" : HEAT_GLYPH[h]!);
@@ -472,6 +481,10 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
         W,
       ),
     );
+    // The axis is calendar time; the totals, shares and the path are working time.
+    if (e.clock)
+      for (const l of wrapWords(`Durations in ${e.clock.text}; the axis shows calendar time.`, W))
+        L.push(p.paint(l, "muted"));
     const bounds = [
       t.reopenedAt === null ? "" : `Reopened ${formatDateTime(t.reopenedAt, tz, false)}: the axis starts there.`,
       t.doneAt === null ? "" : `Done ${formatDateTime(t.doneAt, tz, false)}: the axis ends shortly after.`,
@@ -515,7 +528,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
           [cut(sanitize(c.column, true), LW), c.verdict === "slow" ? "attn" : null],
           [" ", null],
           ...strip(cells, BW),
-          ...right(duration(c.seconds, c.complete), pctOf(c.share), tag),
+          ...right(duration(c.seconds, c.complete, day), pctOf(c.share), tag),
         ]),
       );
     }
@@ -525,13 +538,14 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
         const [a, b] = cellsOf(g.start, g.end, t.from, cell, n);
         for (let i = a; i < b; i++) cells[i] = ["?", "muted"];
       }
-      const secs = Math.floor(t.gaps.reduce((s, g) => s + g.end - g.start, 0) / 1000);
+      const clock = clockOf(workingFromJson(e.clock));
+      const secs = Math.floor(t.gaps.reduce((s, g) => s + clock.between(g.start, g.end), 0) / 1000);
       L.push(
         line(p, [
           [cut("Not recorded", LW), "muted"],
           [" ", null],
           ...strip(cells, BW),
-          ...right(duration(secs), "", null),
+          ...right(duration(secs, true, day), "", null),
         ]),
       );
     }
@@ -547,7 +561,7 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
           [cut(conditionLabel(k), LW), "cond"],
           [" ", null],
           ...strip(cells, BW),
-          ...right(duration(k.seconds), pctOf(k.share), null),
+          ...right(duration(k.seconds, true, day), pctOf(k.share), null),
         ]),
       );
     }
@@ -602,9 +616,9 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
     );
     const parts = steps.map((s, i) => {
       const lead = i === 0 ? "" : "v" in s && s.v.back ? `${BACK} ` : "→ ";
-      if ("g" in s) return `${lead}? ${duration(Math.floor((s.g.end - s.g.start) / 1000))} not recorded`;
+      if ("g" in s) return `${lead}? ${duration(spanSeconds(e, s.g.start, s.g.end), true, day)} not recorded`;
       const v = s.v;
-      return `${lead}${sanitize(v.column, true)} ${duration(v.seconds)}${v.open ? (asNow ? " (now)" : " (at the end)") : ""}`;
+      return `${lead}${sanitize(v.column, true)} ${duration(v.seconds, true, day)}${v.open ? (asNow ? " (now)" : " (at the end)") : ""}`;
     });
     // A long path keeps its first and last steps.
     const shown =
@@ -649,12 +663,12 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
             [cut(sanitize(c.column, true), LW), c.verdict === "slow" ? "attn" : null],
             [" ", null],
             ...strip(cells, UW),
-            ...right(duration(c.seconds, c.complete), c.ratio === null ? "" : `${c.ratio.toFixed(1)}×`, tag),
+            ...right(duration(c.seconds, c.complete, day), c.ratio === null ? "" : `${c.ratio.toFixed(1)}×`, tag),
           ]),
         );
         const u = c.usual;
         const usual = u
-          ? `usual ${formatElapsed(u.p25Seconds)}–${formatElapsed(u.p75Seconds)}, 85% within ${formatElapsed(u.p85Seconds)} (${u.n} cards${u.n < e.baseline.minCards ? `, needs ${e.baseline.minCards}` : ""})`
+          ? `usual ${formatElapsed(u.p25Seconds, day)}–${formatElapsed(u.p75Seconds, day)}, 85% within ${formatElapsed(u.p85Seconds, day)} (${u.n} cards${u.n < e.baseline.minCards ? `, needs ${e.baseline.minCards}` : ""})`
           : e.baseline.until > e.baseline.since
             ? "no done cards in the history"
             : "no history read";

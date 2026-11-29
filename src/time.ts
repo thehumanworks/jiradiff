@@ -213,8 +213,19 @@ export function formatDuration(ms: number): string {
   return hours ? `${days}d ${hours}h` : `${days}d`;
 }
 
-/** Time spent somewhere, compact: "45m", "3h 20m", "6d 4h". Rounds down, so it never overstates. */
-export function formatElapsed(seconds: number): string {
+/**
+ * Time spent somewhere, compact: "45m", "3h 20m", "6d 4h". Rounds down, so it never overstates.
+ * `daySeconds` is the length of a day "d": 24 hours, or one working day under --working-hours
+ * (8 hours for 09:00 to 17:00), so "1d 2h" is then 10 working hours.
+ */
+export function formatElapsed(seconds: number, daySeconds = 86_400): string {
+  if (daySeconds !== 86_400) {
+    const s = Math.floor(seconds);
+    if (s < daySeconds) return formatElapsed(s);
+    const d = Math.floor(s / daySeconds);
+    const h = Math.floor((s - d * daySeconds) / 3600);
+    return h ? `${d}d ${h}h` : `${d}d`;
+  }
   const m = Math.floor(seconds / 60);
   if (m < 1) return "<1m";
   if (m < 60) return `${m}m`;

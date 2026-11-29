@@ -14,7 +14,7 @@ import { fastPhrase } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
 import { sanitize } from "./ansi.ts";
 import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
-import { plural, timeSuffix } from "./common.ts";
+import { clockLine, dayOf, plural, timeSuffix } from "./common.ts";
 import {
   foldedNotEnough,
   foldedTooFew,
@@ -315,7 +315,7 @@ function summary(r: Report): string {
  */
 function flowSection(r: Report): string {
   if (!r.flow?.length) return "";
-  const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v), true));
+  const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v, dayOf(r)), true));
   const inReport = new Set(r.issues.map((d) => d.key));
   const scopeTitle = (id: string): string =>
     r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === id)?.title ?? id, true)}: ` : "";
@@ -337,7 +337,7 @@ function flowSection(r: Report): string {
       const items = f.fast.slice(0, FAST_SHOWN).map((c) => {
         const key = `<code>${esc(c.issueKey, true)}</code>`;
         const link = inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
-        return `<li>${link} ${esc(fastPhrase(c), true)}</li>`;
+        return `<li>${link} ${esc(fastPhrase(c, dayOf(r)), true)}</li>`;
       });
       const more =
         f.fast.length > FAST_SHOWN
@@ -369,13 +369,13 @@ function compareBlock(c: ScopeTrend, title: string): string {
   if (c.limit) {
     const now = c.measures
       .filter((m) => m.value !== null)
-      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value)}`);
+      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value, c.daySeconds)}`);
     return `<p class="cmp-h">${title}Not enough history: ${esc(c.limit, true)}. This ${esc(len, true)}: ${esc(now.join(" · "), true)}</p>`;
   }
   const changed = c.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
   const items = changed.map(
     (m) =>
-      `<li class="${m.attention ? "attn" : "chg"}">${sparkSvg(trendSeries(c, m.measure), m.value, m.attention)}<span><b>${esc(trendLabel(m.measure), true)}</b> ${esc(measureDetail(m, len), true)}</span></li>`,
+      `<li class="${m.attention ? "attn" : "chg"}">${sparkSvg(trendSeries(c, m.measure), m.value, m.attention)}<span><b>${esc(trendLabel(m.measure), true)}</b> ${esc(measureDetail(m, len, c.daySeconds), true)}</span></li>`,
   );
   const usual = foldedUsual(c);
   const notEnough = foldedNotEnough(c);
@@ -403,7 +403,7 @@ function logList(r: Report): string {
         ? "created"
         : e.type === "comment"
           ? `${esc(e.field ?? "Comment", true)}: “${esc(e.text ?? "", true)}”`
-          : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)}${timeSuffix(e.seconds)} → ${esc(e.to ?? "—", true)}`;
+          : `<b>${esc(e.field ?? "", true)}</b> ${esc(e.from ?? "—", true)}${timeSuffix(e.seconds, dayOf(r))} → ${esc(e.to ?? "—", true)}`;
     out.push(
       `<li><time>${formatClock(e.at, r.window.timezone)}</time> ${ext(`${r.site}/browse/${e.issueKey}`, esc(e.issueKey, true), "key")} <span class="who">${esc(e.author || "", true)}</span> <span class="what">${what}</span></li>`,
     );
@@ -434,6 +434,7 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   body.push(
     `<header class="top wrap"><p class="eyebrow">Jira diff · read-only</p><h1>${esc(scopes, true)}</h1>`,
     `<p class="win"><time datetime="${new Date(r.window.since).toISOString()}">${esc(formatDateTime(r.window.since, tz), true)}</time> → <time datetime="${new Date(r.window.until).toISOString()}">${esc(formatDateTime(r.window.until, tz), true)}</time> <span class="muted">(${formatDuration(r.window.until - r.window.since)}, ${esc(tz, true)})</span></p>`,
+    ...(clockLine(r) ? [`<p class="win muted">Durations in ${esc(clockLine(r)!, true)}</p>`] : []),
     o.controls ?? "",
     `</header>`,
   );

@@ -22,6 +22,7 @@ import { sanitize } from "./render/ansi.ts";
 import { formatIsoInZone } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, ChangeHistory, ChangeItem, IssueRecord, StatusInfo } from "./types.ts";
+import { CALENDAR, type WorkingJson, workingJson, workingSpec } from "./workingtime.ts";
 
 /** A condition is the main one only when it covers at least this share of the elapsed time. */
 export const MAIN_SHARE = 0.4;
@@ -138,6 +139,11 @@ export interface CardExplanation {
   /** The time the card is explained at (--until). */
   asof: number;
   baseline: { since: number; until: number; cards: number; truncated: boolean; minCards: number };
+  /**
+   * Only under working time: the clock every duration and share here is measured with (the
+   * baseline's), with the length of a day "d" (`daySeconds`). Absent: calendar time.
+   */
+  clock?: WorkingJson;
   /** Where the card is at `asof`: status, column, since when (column entry) and who moved it there. */
   now: {
     status: string | null;
@@ -258,6 +264,9 @@ export function explainCard(
   o: ExplainOptions = {},
 ): CardExplanation {
   const unknown: string[] = [];
+  const clock = b.clock ?? CALENDAR;
+  /** Whole seconds of the clock's time from `a` to `b2`. */
+  const span = (a: number, b2: number): number => Math.floor(clock.between(a, b2) / 1000);
   const items = itemsOf(issue);
   const author = (at: number, pred: (it: ChangeItem) => boolean): string | null =>
     items.find((x) => x.h.at === at && pred(x.it))?.h.author.displayName ?? null;
@@ -278,7 +287,7 @@ export function explainCard(
   // The cycle and its timeline.
   const steps = statusSteps(issue.histories, issue.created).filter((s) => s.at <= until);
   const cs = cycleStart(issue, until, statuses);
-  const stays = staysFor(issue, columns, until, statuses).filter((s) => cs === undefined || s.enteredAt >= cs);
+  const stays = staysFor(issue, columns, until, statuses, clock).filter((s) => cs === undefined || s.enteredAt >= cs);
   if (!known(issue.created)) unknown.push("creation time unknown");
   // Without a creation time, the cycle starts at the first change the changelog shows.
   const from = cs ?? (known(issue.created) ? issue.created : (items.find((x) => x.h.at <= until)?.h.at ?? null));
@@ -308,11 +317,11 @@ export function explainCard(
   }
   const elapsedFrom = startedAt ?? from;
   const elapsedTo = Math.max(elapsedFrom ?? until, doneAt ?? until);
-  const elapsedSeconds = elapsedFrom === null ? 0 : Math.floor((elapsedTo - elapsedFrom) / 1000);
+  const elapsedSeconds = elapsedFrom === null ? 0 : span(elapsedFrom, elapsedTo);
   const share = (seconds: number): number | null => (elapsedSeconds > 0 ? seconds / elapsedSeconds : null);
   /** Whole seconds of [a, b] within the elapsed time. */
   const inElapsed = (a: number, b: number): number =>
-    elapsedFrom === null ? 0 : Math.max(0, Math.floor((Math.min(b, elapsedTo) - Math.max(a, elapsedFrom)) / 1000));
+    elapsedFrom === null ? 0 : Math.max(0, span(Math.max(a, elapsedFrom), Math.min(b, elapsedTo)));
 
   // Columns.
   // A reopened card's cycle begins with the done that a reopening followed: that stay in done
@@ -320,7 +329,7 @@ export function explainCard(
   const before =
     cs === undefined ? undefined : stays.find((s) => s.enteredAt === cs && isDone(statusAtStep(s.enteredAt)));
   const shown = before ? stays.filter((s) => s !== before) : stays;
-  const times = cardColumnTimes(issue, columns, until, statuses).flatMap((t) =>
+  const times = cardColumnTimes(issue, columns, until, statuses, clock).flatMap((t) =>
     before && t.column === before.column
       ? t.visits > 1
         ? [{ ...t, visits: t.visits - 1, seconds: t.seconds - before.seconds }]
@@ -513,7 +522,7 @@ export function explainCard(
   const openStay = stays.find((s) => s.leftAt === null);
   const statusSince = lastStep ? lastStep.at : known(issue.created) && issue.created <= until ? issue.created : null;
   const columnSince = openStay?.enteredAt ?? null;
-  const secs = (t: number | null): number | null => (t === null ? null : Math.floor((until - t) / 1000));
+  const secs = (t: number | null): number | null => (t === null ? null : span(t, until));
   const now = {
     status: statusName(statusIdAt, statusTextAt),
     statusSince,
@@ -543,7 +552,7 @@ export function explainCard(
   if (known(issue.created) && issue.created <= until)
     acts.push({ at: issue.created, kind: "created", by: null, secondsAgo: 0 });
   const last = acts.sort((x, y) => y.at - x.at)[0];
-  const lastActivity = last ? { ...last, secondsAgo: Math.floor((until - last.at) / 1000) } : null;
+  const lastActivity = last ? { ...last, secondsAgo: span(last.at, until) } : null;
 
   // What the changelog cannot tell.
   for (const c of conditions) if (c.blocker) unknown.push(`blocker ${c.blocker} status not read`);
@@ -573,6 +582,7 @@ export function explainCard(
     scopeLabel: o.scopeLabel ?? null,
     asof: until,
     baseline: { since: b.since, until: b.until, cards: b.issues, truncated: b.truncated, minCards: b.minCards },
+    ...(clock.working ? { clock: workingJson(clock.working) } : {}),
     now,
     cycle: {
       from,
@@ -608,11 +618,14 @@ export function utcMinute(t: number): string {
   return `${new Date(t).toISOString().slice(0, 16)}Z`;
 }
 
-/** A duration with explicit days and hours: "0d 16h", "10d 19h"; minutes only under an hour: "0d 0h 3m". */
-export function dh(seconds: number): string {
+/**
+ * A duration with explicit days and hours: "0d 16h", "10d 19h"; minutes only under an hour: "0d 0h 3m".
+ * `daySeconds`: the length of a day "d", 24 hours or one working day (see formatElapsed).
+ */
+export function dh(seconds: number, daySeconds = 86_400): string {
   const s = Math.max(0, Math.floor(seconds));
-  const d = Math.floor(s / 86_400);
-  const h = Math.floor((s % 86_400) / 3600);
+  const d = Math.floor(s / daySeconds);
+  const h = Math.floor((s % daySeconds) / 3600);
   return d === 0 && h === 0 ? `0d 0h ${Math.floor(s / 60)}m` : `${d}d ${h}h`;
 }
 
@@ -659,6 +672,7 @@ const VERBS: Record<ConditionKind, [string, string]> = {
 export function explainText(e: CardExplanation): string {
   const L: string[] = [];
   const at = (t: number | null): string => (t === null ? "-" : utcMinute(t));
+  const dd = (seconds: number): string => dh(seconds, e.clock?.daySeconds);
   L.push(
     `card ${cell(e.key)} | ${cell(e.summary)} | ${cell(e.issueType)} | ${cell(e.priority)} | ${e.assignee ? `assignee ${cell(e.assignee)}` : "unassigned"}`,
   );
@@ -667,10 +681,11 @@ export function explainText(e: CardExplanation): string {
       ? `baseline ${historyLength(e.baseline.until - e.baseline.since)}, ${e.baseline.cards} cards${e.baseline.truncated ? ", capped" : ""}`
       : "baseline none";
   L.push(`scope ${cell(e.scopeId)}${e.scopeLabel ? ` ${cell(e.scopeLabel)}` : ""} | asof ${at(e.asof)} | ${base}`);
+  if (e.clock) L.push(`clock ${workingSpec(e.clock)} (durations and shares in working time; holidays not known)`);
 
   const n = e.now;
   const since = (t: number | null, secs: number | null, by: string | null): string =>
-    `${t === null ? "since unknown" : `since ${at(t)} (${dh(secs!)})`}${by ? ` moved by ${cell(by)}` : ""}`;
+    `${t === null ? "since unknown" : `since ${at(t)} (${dd(secs!)})`}${by ? ` moved by ${cell(by)}` : ""}`;
   if (n.column === null || (n.columnSince === n.statusSince && n.column === n.status))
     L.push(`now ${cell(n.status)} ${since(n.statusSince, n.statusSeconds, n.statusBy)}`);
   else
@@ -681,8 +696,8 @@ export function explainText(e: CardExplanation): string {
   const c = e.cycle;
   const started =
     c.startedAt === null
-      ? `started - (not started) | elapsed ${dh(c.elapsedSeconds)} since ${c.reopenedAt === null ? "created" : "reopened"} ${at(c.elapsedFrom)}`
-      : `started ${at(c.startedAt)}${c.startedBy ? ` by ${cell(c.startedBy)}` : ""} | elapsed ${dh(c.elapsedSeconds)}`;
+      ? `started - (not started) | elapsed ${dd(c.elapsedSeconds)} since ${c.reopenedAt === null ? "created" : "reopened"} ${at(c.elapsedFrom)}`
+      : `started ${at(c.startedAt)}${c.startedBy ? ` by ${cell(c.startedBy)}` : ""} | elapsed ${dd(c.elapsedSeconds)}`;
   const parts = [started];
   if (c.doneAt !== null) parts.push(`done ${at(c.doneAt)}`);
   if (c.reopenedAt !== null)
@@ -693,10 +708,10 @@ export function explainText(e: CardExplanation): string {
   const v = e.verdict ? e.columns.find((x) => x.column === e.verdict!.column) : undefined;
   if (!v) L.push("verdict - | no in-progress column in this cycle");
   else {
-    const total = `${v.complete ? "" : ">="}${dh(v.seconds)}${v.visits > 1 ? ` over ${v.visits} visits` : ""}`;
+    const total = `${v.complete ? "" : ">="}${dd(v.seconds)}${v.visits > 1 ? ` over ${v.visits} visits` : ""}`;
     const u = v.usual;
     const vs = u
-      ? ` vs usual ${dh(u.p25Seconds)}-${dh(u.p75Seconds)}, p85 ${dh(u.p85Seconds)}, n=${u.n}${u.n < e.baseline.minCards ? ` (needs ${e.baseline.minCards})` : ""}`
+      ? ` vs usual ${dd(u.p25Seconds)}-${dd(u.p75Seconds)}, p85 ${dd(u.p85Seconds)}, n=${u.n}${u.n < e.baseline.minCards ? ` (needs ${e.baseline.minCards})` : ""}`
       : e.baseline.until > e.baseline.since
         ? "; no done cards in the history"
         : "; no history read";
@@ -707,18 +722,18 @@ export function explainText(e: CardExplanation): string {
   if (!m) L.push("main none | no elapsed time");
   else if (m.kind === "condition")
     L.push(
-      `main ${conditionName({ kind: m.condition, blocker: m.blocker, any: m.any })} ${dh(m.seconds)} = ${pct(m.share)} of elapsed (conditions overlap; shares can exceed 100%)`,
+      `main ${conditionName({ kind: m.condition, blocker: m.blocker, any: m.any })} ${dd(m.seconds)} = ${pct(m.share)} of elapsed (conditions overlap; shares can exceed 100%)`,
     );
   else
     L.push(
-      `main none | no single condition; most time in ${cell(m.column)} (${dh(m.seconds)} = ${pct(m.share)} of elapsed)`,
+      `main none | no single condition; most time in ${cell(m.column)} (${dd(m.seconds)} = ${pct(m.share)} of elapsed)`,
     );
 
   L.push("stays: column | visits | total | share | usual p25-p75 | verdict");
   for (const s of e.columns) {
-    const usual = s.usual ? `${dh(s.usual.p25Seconds)}-${dh(s.usual.p75Seconds)}` : "-";
+    const usual = s.usual ? `${dd(s.usual.p25Seconds)}-${dd(s.usual.p75Seconds)}` : "-";
     L.push(
-      `  ${cell(s.column)} | ${s.visits} | ${s.complete ? "" : ">="}${dh(s.seconds)} | ${pct(s.share)} | ${usual} | ${s.verdict ?? "-"}`,
+      `  ${cell(s.column)} | ${s.visits} | ${s.complete ? "" : ">="}${dd(s.seconds)} | ${pct(s.share)} | ${usual} | ${s.verdict ?? "-"}`,
     );
   }
 
@@ -734,7 +749,7 @@ export function explainText(e: CardExplanation): string {
         const w = [p.setBy && `${on} ${cell(p.setBy)}`, p.clearedBy && `${off} ${cell(p.clearedBy)}`].filter(Boolean);
         return w.length ? w.join("; ") : "-";
       });
-      L.push(`  ${conditionName(k)} | ${dh(k.seconds)} | ${pct(k.share)} | ${spans.join(" + ")} | ${who.join(" + ")}`);
+      L.push(`  ${conditionName(k)} | ${dd(k.seconds)} | ${pct(k.share)} | ${spans.join(" + ")} | ${who.join(" + ")}`);
     }
   }
 
@@ -749,7 +764,7 @@ export function explainText(e: CardExplanation): string {
   if (!la) L.push("last_activity unknown");
   else {
     const what = la.kind === "change" ? `change ${la.fields!.map(cell).join(",")}` : la.kind;
-    L.push(`last_activity ${at(la.at)} ${what}${la.by ? ` by ${cell(la.by)}` : ""} (${dh(la.secondsAgo)} ago)`);
+    L.push(`last_activity ${at(la.at)} ${what}${la.by ? ` by ${cell(la.by)}` : ""} (${dd(la.secondsAgo)} ago)`);
   }
 
   const f = e.forecast;
@@ -762,8 +777,8 @@ export function explainText(e: CardExplanation): string {
         low === null || low === t ? at(t) : t === null ? `at least ${at(low)}` : `${at(low)} to ${at(t)}`;
       const from =
         f.method === "rough"
-          ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dh(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`
-          : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted || f.backInToDo ? "started in the history" : `still open ${dh(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
+          ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dd(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`
+          : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted || f.backInToDo ? "started in the history" : `still open ${dd(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
       L.push(
         `forecast p50 ${later(f.p50At, f.p50LowAt)} | p85 ${later(f.p85At, f.p85LowAt)} | ${from}${f.notStarted ? " | not started: as if work started now" : f.backInToDo ? ` | back in ${cell(f.column)}: as if work started again now` : ""}`,
       );

@@ -9,6 +9,7 @@ import { compareSlow, scopeFlow, slowMessage, type FlowCard, type Judged, type S
 import { scopeTitle } from "./scope.ts";
 import { scopeTrend } from "./trend.ts";
 import type { IssueRecord } from "./types.ts";
+import { clockOf, type WorkingJson, workingJson } from "./workingtime.ts";
 
 export type Mode = "net" | "log";
 
@@ -43,6 +44,11 @@ export interface Report {
   site: string;
   generatedAt: number;
   window: { since: number; until: number; timezone: string };
+  /**
+   * Only under --working-days / --working-hours: the clock every duration in the report is
+   * measured with, and the length of a day "d" in it. Absent: calendar time (a day is 24 hours).
+   */
+  clock?: WorkingJson;
   scopes: Array<{
     id: string;
     kind: string;
@@ -158,6 +164,7 @@ function addStalled(issues: IssueRecord[], byIssueId: Map<string, IssueDiff>, ct
       days,
       statuses: ctx.statuses,
       columns: columns?.length ? columns : undefined,
+      ...(ctx.working ? { clock: clockOf(ctx.working) } : {}),
     });
     if (!s) continue;
     const d = existing ?? unchangedDiff(issue, ctx, primaryScopeId, scopeIds, s.info.lastActivityAt);
@@ -177,9 +184,13 @@ const VERDICT_RANK = { slow: 0, fast: 1, usual: 2 } as const;
  * slow card that did not change gets a diff of its own with no changes.
  */
 function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx: DiffContext): ScopeFlow[] {
+  const clock = ctx.working ? { clock: clockOf(ctx.working) } : {};
+  const day = clockOf(ctx.working).dayMs / 1000;
   const results = ctx.scopes.flatMap((scope) => {
     const h = history.find((x) => x.scopeId === scope.id);
-    return h ? [{ scope, h, ...scopeFlow(h, scope, { windowSince: ctx.since, statuses: ctx.statuses }) }] : [];
+    return h
+      ? [{ scope, h, ...scopeFlow(h, scope, { windowSince: ctx.since, statuses: ctx.statuses, ...clock }) }]
+      : [];
   });
   const inHistory = (id: string): string[] =>
     results.filter((r) => r.h.issues.some((i) => i.id === id)).map((r) => r.scope.id);
@@ -207,9 +218,9 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
     if (stalled && d.stalled) {
       const board = Boolean(ctx.scopes.find((s) => s.id === d.primaryScopeId)?.columns?.length);
       const where = `in ${board ? "column " : ""}${d.flow.column}${d.flow.visits > 1 ? ` over ${d.flow.visits} visits` : ""}`;
-      stalled.message = `${stalledMessage(d.stalled.seconds, d.flow.seconds, where)}; ${usualPhrase(d.flow.usual)}`;
+      stalled.message = `${stalledMessage(d.stalled.seconds, d.flow.seconds, where, day)}; ${usualPhrase(d.flow.usual, day)}`;
     } else {
-      d.attention.push({ code: "slow_for_column", message: slowMessage(d.flow) });
+      d.attention.push({ code: "slow_for_column", message: slowMessage(d.flow, day) });
     }
   }
   // The section's cards with their values at the end of the window, as the issues show them.
@@ -229,6 +240,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
         truncated: h.truncated,
         ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
         statuses: ctx.statuses,
+        ...clock,
       },
     );
     const named = (c: FlowCard): FlowCard => {
@@ -361,6 +373,7 @@ export function buildReport(input: ReportInput): Report {
     site: input.site,
     generatedAt: input.now,
     window: { since: ctx.since, until: ctx.until, timezone: ctx.timezone },
+    ...(ctx.working ? { clock: workingJson(ctx.working) } : {}),
     scopes: ctx.scopes.map((s) => ({
       id: s.id,
       kind: s.kind,

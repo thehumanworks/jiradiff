@@ -2,6 +2,7 @@
 // Computed from the full changelog, so time spent before a report's window counts too.
 
 import type { BoardColumn, ChangeHistory } from "./types.ts";
+import { CALENDAR, type Clock } from "./workingtime.ts";
 
 /** One status change, with the time spent in the status it left. */
 export interface StatusStep {
@@ -33,15 +34,21 @@ const blank = (v: string | null | undefined): string | null =>
  *
  * The result never guesses: when the creation time is unknown, or the changelog has a gap (a
  * change leaves a status that the previous change did not enter), the times are null.
- * A step depends only on earlier changes, so later changes never alter it.
+ * A step depends only on earlier changes, so later changes never alter it. Times are measured with
+ * `clock`: calendar time by default, or working time (see workingtime.ts).
  */
-export function statusSteps(histories: ChangeHistory[], created: number | null, columns?: BoardColumn[]): StatusStep[] {
+export function statusSteps(
+  histories: ChangeHistory[],
+  created: number | null,
+  columns?: BoardColumn[],
+  clock: Clock = CALENDAR,
+): StatusStep[] {
   const sorted = [...histories].sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id));
   const columnOf = (id: string | null): string | null =>
     id ? (columns?.find((c) => c.statusIds.includes(id))?.name ?? null) : null;
   const known = (t: number | null | undefined): t is number => typeof t === "number" && Number.isFinite(t) && t > 0;
   const span = (from: number | null, to: number): number | null =>
-    from !== null && to >= from ? Math.floor((to - from) / 1000) : null;
+    from !== null && to >= from ? Math.floor(clock.between(from, to) / 1000) : null;
 
   const out: StatusStep[] = [];
   let enteredAt: number | null = known(created) ? created : null;

@@ -5,6 +5,7 @@ import { loadExplanation } from "../src/service.ts";
 import { type Baseline, columnStats, type ToDone } from "../src/flow.ts";
 import { dueRisk, duePhrase, endOfDueDay, type Forecast, forecastCard, forecastPhrase } from "../src/forecast.ts";
 import type { IssueRecord } from "../src/types.ts";
+import { parseWorkingDays, workingClock } from "../src/workingtime.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "./helpers.ts";
 
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
@@ -238,6 +239,22 @@ describe("forecastCard", () => {
       lookAlikes: 8,
       stillOpen: 2,
     });
+  });
+
+  test("working time: elapsed and remaining in working days, finish dates back on the calendar", () => {
+    // Mon to Fri in UTC. The card entered Review 10 calendar days ago (Sunday 15 Nov, 12:00): 7.5
+    // working days by Wednesday noon. Look-alikes: the 13 done 9d or more after entering Review.
+    const working = base(twelve, {
+      clock: workingClock({ days: parseWorkingDays("mon-fri"), hours: null, timezone: "UTC" }),
+    });
+    const f = forecastCard(card(), working, BOARD.columns, NOW, statuses)!;
+    expect(f).toMatchObject({ method: "look_alike", elapsedSeconds: 7.5 * DS, lookAlikes: 13, stillOpen: 0 });
+    // p50: 8.5 working days after Wednesday noon is the end of Monday 7 Dec; p85 12.7: Monday 14 Dec, 04:48.
+    expect(new Date(f.p50At!).toISOString()).toBe("2026-12-08T00:00:00.000Z");
+    expect(new Date(f.p85At!).toISOString()).toBe("2026-12-14T04:48:00.000Z");
+    expect(forecastPhrase(f, "UTC")).toStartWith(
+      "Of 13 cards still open 7d 12h after entering Review, half were done by 8 Dec",
+    );
   });
 
   test("rough with fewer than 10 look-alikes: what is left of the column's median plus the later medians", () => {
