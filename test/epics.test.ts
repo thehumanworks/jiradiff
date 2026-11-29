@@ -128,6 +128,9 @@ describe("the pace forecast", () => {
     // A partial first week is left out with its cards: the pace is not lowered by it.
     const partial = paceForecast([...done, U - 10 * W - D], U - 10 * W - 3 * D, U - 12 * W, U, 4);
     expect([partial.weeks, partial.done]).toEqual([10, 10]);
+    expect(paceForecast(done, U - 10 * W - 3 * D, U - 7 * W - 3 * D, U, 2).reason).toBe(
+      "history too short: 7 whole weeks (needs 8)",
+    );
     expect(paceForecast(done, U - 10 * W - 3 * D, U - 10 * D, U, 2).reason).toBe(
       "history too short: 1 whole week (needs 8)",
     );
@@ -491,7 +494,7 @@ describe("the roll-up", () => {
 });
 
 /** A fake Jira for jira_epics: an epic with eight weeks of done cards, its open cards, and failures on request. */
-function fakeJira(o: { fail?: string; noFlagged?: boolean; done?: number } = {}) {
+function fakeJira(o: { fail?: string; noFlagged?: boolean; done?: number; odd?: boolean } = {}) {
   const now = Date.now();
   const iso = (t: number): string => new Date(t).toISOString().replace("Z", "+0000");
   const st = (id: string) =>
@@ -510,7 +513,15 @@ function fakeJira(o: { fail?: string; noFlagged?: boolean; done?: number } = {})
   const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
   // ABC-1 (an epic on the board, due in a week): nine cards done a week apart (eight in its whole
   // weeks), ABC-20 in progress.
-  type Fake = { id: string; key: string; parent: string | null; status: string; logs: unknown[]; epic?: boolean };
+  type Fake = {
+    id: string;
+    key: string;
+    parent: string | null;
+    status: string;
+    logs: unknown[];
+    epic?: boolean;
+    due?: string;
+  };
   const history: Fake[] = [
     ...Array.from({ length: o.done ?? 9 }, (_, k) => {
       const done = now - (k * 7 + 2) * D;
@@ -532,6 +543,20 @@ function fakeJira(o: { fail?: string; noFlagged?: boolean; done?: number } = {})
       logs: [mv(now - 8 * D, "1", "2"), mv(now - 5 * D, "2", "3")],
     },
     { id: "1", key: "ABC-1", parent: null, status: "2", logs: [mv(now - 70 * D, "1", "2")], epic: true },
+    // With `odd`, the epic ABC-3: ABC-23 in progress behind a gap in its changelog (it leaves To Do
+    // twice), and ABC-24 not started with a due date that no forecast covers.
+    ...(o.odd
+      ? [
+          {
+            id: "23",
+            key: "ABC-23",
+            parent: "ABC-3",
+            status: "2",
+            logs: [mv(now - 9 * D, "1", "2"), mv(now - 4 * D, "1", "2")],
+          },
+          { id: "24", key: "ABC-24", parent: "ABC-3", status: "1", logs: [], due: day(now + 20 * D) },
+        ]
+      : []),
   ];
   const raw = (c: Fake) => ({
     id: c.id,
@@ -543,9 +568,11 @@ function fakeJira(o: { fail?: string; noFlagged?: boolean; done?: number } = {})
       issuetype: c.epic ? { name: "Epic", hierarchyLevel: 1 } : story,
       ...(c.parent ? { parent: { key: c.parent } } : {}),
       ...(c.epic ? { duedate: day(now + 7 * D) } : {}),
+      ...(c.due ? { duedate: c.due } : {}),
     },
   });
   const openCards = [
+    ...history.filter((c) => c.parent === "ABC-3").map(raw),
     raw(history.find((c) => c.key === "ABC-1")!),
     raw(history.find((c) => c.key === "ABC-20")!),
     raw(history.find((c) => c.key === "ABC-40")!),
@@ -756,6 +783,9 @@ describe("jira_epics on a fake Jira", () => {
     const ot = (await o.call("jira_epics", {})).content[0].text as string;
     expect(ot).toContain("\nepics: unknown | the open cards could not be read\n");
     expect(ot).not.toContain("epics: none");
+    // The epic's own due date is not a card's.
+    expect(ot).not.toContain("on the open card ABC-1:");
+    expect(ot).not.toMatch(/due date risk unknown on [^\n]*ABC-1\b/);
     // The epics' own fields: the epic due column unknown for the epic not read, or not returned.
     for (const fail of ["bulk", "bulk-none"]) {
       const b = (await fakeJira({ fail }).call("jira_epics", {})).content[0].text as string;
@@ -766,6 +796,11 @@ describe("jira_epics on a fake Jira", () => {
     const s = (await fakeJira({ fail: "stalled" }).call("jira_epics", {})).content[0].text as string;
     expect(s).toContain("| 2: blocked ABC-22; flagged ABC-21; not judged: stalled |");
     expect(s).toContain("\nunknown stalled read failed: stalled not judged, stalled cards may be missing\n");
+    // A card behind a changelog gap: slow not judged on it; a due date no forecast covers: not judged either.
+    const odd = (await fakeJira({ done: 12, odd: true }).call("jira_epics", {})).content[0].text as string;
+    const row = odd.split("\n").find((l) => l.startsWith("  ABC-3 "))!;
+    expect(row).toContain("| none found; not judged: slow on ABC-23, card due on ABC-24 |");
+    expect(row).not.toContain("0: none");
     // Too few done cards in In Progress: slow not judged on the epic's card there (ABC-20), only.
     const c = (await fakeJira({ done: 8 }).call("jira_epics", {})).content[0].text as string;
     expect(c).toContain("| 2: blocked ABC-22; flagged ABC-21; not judged: slow in In Progress |");

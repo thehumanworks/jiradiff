@@ -913,11 +913,15 @@ export async function loadEpics(
       // The epics' own due dates are this view's to judge: only their cards count here.
       const cardKeys = open ? new Set(open.filter((c) => c.level === 0).map((c) => c.key)) : null;
       const unknownDue = f.due.filter(
-        (d) => d.risk === "unknown" && (!cardKeys || cardKeys.has(d.issueKey.toUpperCase())),
+        (d) =>
+          d.risk === "unknown" &&
+          (cardKeys ? cardKeys.has(d.issueKey.toUpperCase()) : !epics.has(d.issueKey.toUpperCase())),
       );
       for (const d of unknownDue) add(d.issueKey.toUpperCase(), `card due on ${d.issueKey}`);
       if (unknownDue.length)
-        lines.push(`card due date risk unknown on ${keysText(unknownDue.map((d) => d.issueKey))}: no forecast`);
+        lines.push(
+          `due date risk unknown on the open ${unknownDue.length === 1 ? "card" : "cards"} ${keysText(unknownDue.map((d) => d.issueKey))}: no forecast`,
+        );
     }
     return { lines, notJudged: { kinds, cards } };
   };
