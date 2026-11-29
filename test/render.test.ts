@@ -284,7 +284,7 @@ describe("renderers", () => {
     const risk = sampleReport().summary.risk.map((l) => l.text);
     expect(risk).toEqual([
       "unknown (no history read)",
-      "no card blocked or flagged; slow for their column unknown (no history read); stalled not checked",
+      "no card became blocked or flagged in the window; slow for their column unknown (no history read); stalled not checked",
       "unknown (no history read)",
     ]);
     expect(none.split("\n").slice(6).join("\n")).not.toMatch(/Flow|Passed quickly|slow|[Dd]ue (dates|risk|at risk)/);
@@ -347,8 +347,9 @@ describe("renderers", () => {
     const split = renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 });
     expect(split).toMatch(/ D ABC-112 .* ! 1 {2}no change/);
     expect(split).toContain(`\nAt risk  ${atRisk}\n`);
+    // Narrower than the line: it wraps at a space, under its text.
     expect(renderVisual(r, plain, { width: 100, split: false, brief: false, context: 2, maxRows: 30 })).toContain(
-      `\nAt risk  ${atRisk}\n`,
+      `\nAt risk  ${atRisk.replace(" ABC-115", "\n         ABC-115")}\n`,
     );
     const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });
     expect(viewer.frame(200, 60).join("\n")).toContain(`Likely late (1)  ${late}`);

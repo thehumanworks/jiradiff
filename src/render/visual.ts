@@ -547,8 +547,9 @@ export function renderVisual(raw: Report, p: Painter, o: VisualOptions): string 
   const report = cleanReport(raw);
   const r = trimStalled(report);
   // The untrimmed report, as in renderBoards: renderText trims it the same way, and folds and counts from all items.
-  if (r.mode === "log") return renderText(report, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
-  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
+  if (r.mode === "log")
+    return renderText(report, { color: p.on, brief: o.brief, textLines: 0, width: o.width, wrapRisk: true });
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width, wrapRisk: true });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.summary.byScope) {

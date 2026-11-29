@@ -203,11 +203,11 @@ describe("slow", () => {
   test("what it cannot judge: no history, no column with enough done cards, stalled off", () => {
     expect(slowLine(input())).toMatchObject({
       level: "ok",
-      text: "no card slow for its column, stalled, blocked or flagged",
+      text: "no card slow for its column or stalled; none became blocked or flagged in the window",
     });
     expect(slowLine(input({ flow: undefined }))).toMatchObject({
       level: "unknown",
-      text: "no card stalled, blocked or flagged; slow for their column unknown (no history read)",
+      text: "no card stalled; none became blocked or flagged in the window; slow for their column unknown (no history read)",
     });
     // A column with cards in it but too few done cards: those cards were not judged.
     const blocked = input({
@@ -217,7 +217,7 @@ describe("slow", () => {
     });
     expect(slowLine(blocked)).toMatchObject({
       level: "unknown",
-      text: "no card stalled, blocked or flagged; slow for their column: none in the judged columns; unknown in Blocked (not enough history)",
+      text: "no card stalled; none became blocked or flagged in the window; slow for their column: none in the judged columns; unknown in Blocked (not enough history)",
     });
     expect(riskSummary(blocked)).toHaveLength(3);
     // With slow cards found, the unknown part follows them.
@@ -238,11 +238,11 @@ describe("slow", () => {
     });
     expect(slowLine(two)).toMatchObject({
       level: "unknown",
-      text: "no card stalled, blocked or flagged; slow for their column: none in the judged columns; unknown in Q (Team B), R (Team B), S (Team B) and 2 more columns (not enough history)",
+      text: "no card stalled; none became blocked or flagged in the window; slow for their column: none in the judged columns; unknown in Q (Team B), R (Team B), S (Team B) and 2 more columns (not enough history)",
     });
     expect(slowLine(input({ stalledDays: null }))).toMatchObject({
       level: "unknown",
-      text: "no card slow for its column, blocked or flagged; stalled not checked",
+      text: "no card slow for its column; none became blocked or flagged in the window; stalled not checked",
     });
     // Cards not judged: a gap in the changelog, a status on no board column; a cut history.
     const gaps = (keys: string[], reason: "changelog_gap" | "no_column" = "changelog_gap") =>
@@ -251,11 +251,11 @@ describe("slow", () => {
     expect(
       slowLine(input({ flow: [flowOf({ columns: [enough, thin("Blocked")], unjudged: gaps(["A-7"]) })] })).text,
     ).toBe(
-      "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown in Blocked (not enough history); unknown for 1 card (gap in the changelog): A-7",
+      "no card stalled; none became blocked or flagged in the window; slow for their column: none among the judged cards; unknown in Blocked (not enough history); unknown for 1 card (gap in the changelog): A-7",
     );
     expect(slowLine(input({ flow: [flowOf({ unjudged: gaps(["A-7"]) })] }))).toMatchObject({
       level: "unknown",
-      text: "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown for 1 card (gap in the changelog): A-7",
+      text: "no card stalled; none became blocked or flagged in the window; slow for their column: none among the judged cards; unknown for 1 card (gap in the changelog): A-7",
       issueKeys: ["A-7"],
     });
     expect(
@@ -263,11 +263,11 @@ describe("slow", () => {
         input({ flow: [flowOf({ unjudged: [...gaps(["A-1", "A-2", "A-3", "A-4"]), ...gaps(["B-1"], "no_column")] })] }),
       ).text,
     ).toBe(
-      "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown for 4 cards (gap in the changelog): A-1, A-2, A-3 and 1 more; unknown for 1 card (status on no board column): B-1",
+      "no card stalled; none became blocked or flagged in the window; slow for their column: none among the judged cards; unknown for 4 cards (gap in the changelog): A-1, A-2, A-3 and 1 more; unknown for 1 card (status on no board column): B-1",
     );
     expect(slowLine(input({ flow: [flowOf({ truncated: true })] }))).toMatchObject({
       level: "unknown",
-      text: "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown (history cut at --history-max: open cards may be missing; raise --history-max)",
+      text: "no card stalled; none became blocked or flagged in the window; slow for their column: none among the judged cards; unknown (history cut at --history-max: open cards may be missing; raise --history-max)",
     });
     // A finding is still said, with what could not be judged after it.
     expect(slowLine(input({ flow: undefined, issues: [stalledDiff("A-1", 1)] }))).toMatchObject({
@@ -403,7 +403,7 @@ describe("a scope without a history read, beside one with", () => {
       ["unknown", "none overdue or at risk: 1 on track; unknown in Team B (no history read)"],
       [
         "unknown",
-        "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown in Team B (no history read)",
+        "no card stalled; none became blocked or flagged in the window; slow for their column: none among the judged cards; unknown in Team B (no history read)",
       ],
       ["unknown", "against the earlier 24h windows: Team A: no notable change · Team B: unknown (no history read)"],
     ]);
@@ -419,27 +419,46 @@ describe("the summary", () => {
     expect(riskSummary(input()).map((l) => l.question)).toEqual(["at_risk", "slow", "changed"]);
     const clear = input({ flow: [flowOf({ due: [due("A-1", "on_track")], compare: trend([measure({})]) })] });
     expect(riskSummary(clear)).toEqual([
-      { question: "all", level: "ok", label: "Risk", text: "nothing at risk, slow or changed", issueKeys: [] },
+      {
+        question: "all",
+        level: "ok",
+        label: "Risk",
+        text: "nothing at risk, slow, newly blocked or changed",
+        issueKeys: [],
+      },
     ]);
-    // One question not ok keeps all three.
-    expect(riskSummary({ ...clear, stalledDays: null })).toHaveLength(3);
+    // One question not ok keeps all three; blocked and flagged are said to be in the window.
+    const three = riskSummary({ ...clear, stalledDays: null });
+    expect(three).toHaveLength(3);
+    expect(three[1]!.text).toContain("none became blocked or flagged in the window");
+    expect(riskSummary({ ...clear, reads: [{ scopeId: "a", search: "truncated" }] })[1]!.text).toContain(
+      "blocked or flagged in the window unknown",
+    );
   });
 
   test("a read that failed or was cut: never the all-clear; the line it touches says what is unknown", () => {
     const clear = input({ flow: [flowOf({ due: [due("A-1", "on_track")], compare: trend([measure({})]) })] });
     const ok = "no card slow for its column";
     const cases: Array<[Omit<NonNullable<RiskInput["reads"]>[number], "scopeId">, number, string]> = [
-      [{ stalled: "failed" }, 1, `${ok}, blocked or flagged; stalled unknown (the read failed)`],
+      [
+        { stalled: "failed" },
+        1,
+        `${ok}; none became blocked or flagged in the window; stalled unknown (the read failed)`,
+      ],
       [
         { stalled: "truncated" },
         1,
-        `${ok}, blocked or flagged; stalled unknown (search cut at --max-issues; raise it)`,
+        `${ok}; none became blocked or flagged in the window; stalled unknown (search cut at --max-issues; raise it)`,
       ],
-      [{ search: "truncated" }, 1, `${ok}, stalled; blocked or flagged unknown (search cut at --max-issues; raise it)`],
+      [
+        { search: "truncated" },
+        1,
+        `${ok} or stalled; blocked or flagged in the window unknown (search cut at --max-issues; raise it)`,
+      ],
       [
         { left: "failed" },
         1,
-        `${ok}, stalled; blocked or flagged unknown for cards that left the scope (the read failed)`,
+        `${ok} or stalled; blocked or flagged in the window unknown for cards that left the scope (the read failed)`,
       ],
     ];
     for (const [read, at, text] of cases) {
@@ -454,12 +473,15 @@ describe("the summary", () => {
       riskSummary({ ...clear, flow: [], reads: [{ scopeId: "a", history: "failed" }] }).map((l) => [l.level, l.text]),
     ).toEqual([
       ["unknown", "unknown (the history read failed)"],
-      ["unknown", "no card stalled, blocked or flagged; slow for their column unknown (the history read failed)"],
+      [
+        "unknown",
+        "no card stalled; none became blocked or flagged in the window; slow for their column unknown (the history read failed)",
+      ],
       ["unknown", "unknown (the history read failed)"],
     ]);
     // The left read cut, and a read flag with every line clear (a guard): three lines, no all-clear.
     expect(riskSummary({ ...clear, reads: [{ scopeId: "a", left: "truncated" }] })[1]!.text).toBe(
-      `${ok}, stalled; blocked or flagged unknown for cards that left the scope (search cut at --max-issues; raise it)`,
+      `${ok} or stalled; blocked or flagged in the window unknown for cards that left the scope (search cut at --max-issues; raise it)`,
     );
     expect(riskSummary({ ...clear, stalledDays: 5, reads: [{ scopeId: "zz", stalled: "failed" }] })).toHaveLength(3);
     // A cut history: its line is the flow's (flow.truncated), the read is kept too.
@@ -487,7 +509,7 @@ describe("the summary", () => {
     });
     expect(slowLine(two)).toMatchObject({
       level: "unknown",
-      text: `${ok}, blocked or flagged; stalled unknown in Team B (the read failed)`,
+      text: `${ok}; none became blocked or flagged in the window; stalled unknown in Team B (the read failed)`,
     });
     // Only one scope's history failed: that scope is named with why.
     expect(atRiskLine({ ...two, reads: [{ scopeId: "b", history: "failed" }], flow: [flowOf({ due: [] })] }).text).toBe(

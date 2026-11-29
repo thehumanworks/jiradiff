@@ -40,6 +40,8 @@ export interface TextOptions {
   /** Changed lines shown per long text field. */
   textLines: number;
   width: number;
+  /** Wrap the risk summary's lines at `width` (the split, unified and board views, drawn within the width). */
+  wrapRisk?: boolean;
 }
 
 type Paint = (s: string) => string;
@@ -284,9 +286,23 @@ export function scopeExtras(s: ScopeSummary): string[] {
 export function riskText(
   lines: RiskLine[],
   paint: (l: RiskLine, part: "label" | "text", s: string) => string,
+  width = Number.POSITIVE_INFINITY,
 ): string[] {
   const w = Math.max(0, ...lines.map((l) => l.label.length));
-  return lines.map((l) => `${paint(l, "label", l.label.padEnd(w))}  ${paint(l, "text", l.text)}`);
+  // A line longer than the width wraps at spaces, under its text.
+  const room = Math.max(20, width - w - 2);
+  return lines.flatMap((l) => {
+    const rows: string[] = [];
+    let row = "";
+    for (const word of l.text.split(" ")) {
+      if (row && row.length + 1 + word.length > room) {
+        rows.push(row);
+        row = word;
+      } else row = row ? `${row} ${word}` : word;
+    }
+    rows.push(row);
+    return rows.map((t, i) => `${i ? " ".repeat(w) : paint(l, "label", l.label.padEnd(w))}  ${paint(l, "text", t)}`);
+  });
 }
 
 function header(r: Report, p: ReturnType<typeof palette>): string[] {
@@ -376,8 +392,11 @@ export function renderText(raw: Report, opts: TextOptions): string {
   const report = cleanReport(raw);
   const r = trimStalled(report);
   const p = palette(opts.color);
-  const risk = riskText(r.summary.risk, (l, part, s) =>
-    part === "label" ? p.bold(s) : l.level === "attention" ? p.yellow(s) : l.level === "unknown" ? p.dim(s) : s,
+  const risk = riskText(
+    r.summary.risk,
+    (l, part, s) =>
+      part === "label" ? p.bold(s) : l.level === "attention" ? p.yellow(s) : l.level === "unknown" ? p.dim(s) : s,
+    opts.wrapRisk ? opts.width : undefined,
   );
   const out: string[] = [...header(r, p), "", ...risk, "", p.bold(summaryLine(r))];
 

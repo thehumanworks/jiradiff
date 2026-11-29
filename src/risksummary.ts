@@ -8,7 +8,7 @@
 //   column unknown in Blocked (not enough history)", "not judged: cycle time"), and its level is
 //   then `unknown`; a line is never left out, so that a missing line cannot read as "nothing to
 //   see". Only when all three were fully judged and found nothing do they become one line:
-//   "nothing at risk, slow or changed".
+//   "nothing at risk, slow, newly blocked or changed" (blocked and flagged: in the window).
 // - One summary per report, not per scope: each card counts once, in its primary scope, as in the
 //   summary counts; "Compared with before" is per scope, so its changes name the scope when the
 //   report has several.
@@ -49,6 +49,8 @@ export const RISK_COLUMNS_SHOWN = 3;
 
 export type RiskInput = Pick<Report, "scopes" | "issues" | "attention" | "flow" | "stalledDays" | "reads">;
 
+/** The single line when nothing was found: "newly blocked", since blocked and flagged are what happened in the window. */
+export const ALL_CLEAR = "nothing at risk, slow, newly blocked or changed";
 const NO_HISTORY = "no history read";
 const FAILED = "the read failed";
 const HISTORY_FAILED = "the history read failed";
@@ -234,23 +236,29 @@ export function slowLine(r: RiskInput): RiskLine {
   }
   note(
     readsOf(r, "search", "truncated"),
-    (at) => `${more(blocked.length)}blocked or flagged unknown${at} (${SEARCH_CUT})`,
+    (at) => `${more(blocked.length)}blocked or flagged in the window unknown${at} (${SEARCH_CUT})`,
   );
   note(
     readsOf(r, "left", "failed"),
-    (at) => `blocked or flagged unknown for cards that left the scope${at} (${FAILED})`,
+    (at) => `blocked or flagged in the window unknown for cards that left the scope${at} (${FAILED})`,
   );
   note(
     readsOf(r, "left", "truncated"),
-    (at) => `blocked or flagged unknown for cards that left the scope${at} (${SEARCH_CUT})`,
+    (at) => `blocked or flagged in the window unknown for cards that left the scope${at} (${SEARCH_CUT})`,
   );
   // What was checked in every scope, for "no card …".
   const everywhere = (...kinds: ReadKind[]): boolean =>
     r.scopes.every((s) => !kinds.some((k) => r.reads?.some((x) => x.scopeId === s.id && x[k])));
-  const checks = [
-    ...(r.stalledDays !== null && everywhere("stalled") ? ["stalled"] : []),
-    ...(everywhere("search", "left") ? ["blocked or flagged"] : []),
-  ];
+  const stalledChecked = r.stalledDays !== null && everywhere("stalled");
+  // Blocked and flagged are what happened in the window, not the state now: the sentence says so.
+  const blockedChecked = everywhere("search", "left");
+  /** "no card slow for its column or stalled; none became blocked or flagged in the window", from what was checked. */
+  const noCard = (slowChecked: boolean): string[] => {
+    const first = [...(slowChecked ? ["slow for its column"] : []), ...(stalledChecked ? ["stalled"] : [])];
+    const window = "became blocked or flagged in the window";
+    if (first.length) return [`no card ${first.join(" or ")}${blockedChecked ? `; none ${window}` : ""}`];
+    return blockedChecked ? [`no card ${window}`] : [];
+  };
 
   const parts: Array<[string, string[]]> = [
     ...(slow.length
@@ -287,7 +295,7 @@ export function slowLine(r: RiskInput): RiskLine {
     const unknown = notJudged.map((u) => `slow for their column ${say(u)}`);
     return line("attention", [...found, ...unknown, ...readNotes, ...stalledOff].join("; "));
   }
-  const none = checks.length ? [`no card ${checks.join(", ")}`] : [];
+  const none = noCard(false);
   if (!flow.length)
     return line(
       "unknown",
@@ -296,7 +304,7 @@ export function slowLine(r: RiskInput): RiskLine {
   if (!notJudged.length)
     return line(
       stalledOff.length || readNotes.length ? "unknown" : "ok",
-      [["no card slow for its column", ...checks].join(", "), ...readNotes, ...stalledOff].join("; "),
+      [...noCard(true), ...readNotes, ...stalledOff].join("; "),
     );
   const judged = notJudged.length === 1 && thin.length ? "none in the judged columns" : "none among the judged cards";
   return line(
@@ -403,7 +411,7 @@ export function riskSummary(r: RiskInput): RiskLine[] {
   const lines = [atRiskLine(r), slowLine(r), changedLine(r)];
   // The one all-clear line only when every read came back whole.
   if (lines.every((l) => l.level === "ok") && !r.reads?.length)
-    return [{ question: "all", level: "ok", label: "Risk", text: "nothing at risk, slow or changed", issueKeys: [] }];
+    return [{ question: "all", level: "ok", label: "Risk", text: ALL_CLEAR, issueKeys: [] }];
   return lines;
 }
 
