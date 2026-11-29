@@ -199,7 +199,6 @@ export function nowParts(e: CardExplanation, tz: string, asNow = true): string[]
   return parts;
 }
 
-/** The last activity, for people. */
 /** How strongly a due-date risk is shown: overdue and likely late strongest, at risk medium, the rest plain. */
 export type DueTone = "strong" | "medium" | "plain";
 
@@ -234,6 +233,7 @@ export function forecastLines(
   };
 }
 
+/** The last activity, for people. */
 export function lastActivitySentence(e: CardExplanation, tz: string): string {
   const la = e.lastActivity;
   if (!la) return "Last activity: unknown.";
@@ -492,12 +492,21 @@ export function explainView(e: CardExplanation, p: Painter, o: ExplainViewOption
 
     for (const c of rows) {
       const cells: Array<Piece | null> = Array.from({ length: n }, () => null);
+      // A move back starting in a cell no earlier visit drew (◀ hides no bar), by cell.
+      const marks = new Map<number, Role>();
       for (const v of t.visits.filter((x) => x.column === c.column)) {
         const [a, b] = cellsOf(v.start, v.end, t.from, cell, n);
-        // ◀ marks a move back once per cell, and only in a cell no earlier visit drew.
-        const mark = v.back && cells[a] === null;
+        if (v.back && cells[a] === null) marks.set(a, HEAT_ROLE[Math.max(1, v.heat)]!);
         for (let i = a; i < b; i++) cells[i] = [glyph(v.heat), HEAT_ROLE[v.heat]!];
-        if (mark) cells[a] = [BACK, HEAT_ROLE[Math.max(1, v.heat)]!];
+      }
+      // ◀ only on the first such move back in each run of drawn cells: many short visits stay a block.
+      let marked = false;
+      for (let i = 0; i < n; i++) {
+        if (cells[i] === null) marked = false;
+        else if (!marked && marks.has(i)) {
+          cells[i] = [BACK, marks.get(i)!];
+          marked = true;
+        }
       }
       const tag: Piece | null =
         c.verdict === "slow" ? ["slow", "attn"] : c.verdict === "fast" ? ["fast", "after"] : null;

@@ -4,6 +4,7 @@ import {
   argsFromQuery,
   controlsHtml,
   explainForm,
+  MAX_CACHED,
   queryFromArgs,
   scopeKey,
   serve,
@@ -256,6 +257,15 @@ describe("explain", () => {
     expect(count()).toBe(2);
     expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(500);
     expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(200);
+    // At most MAX_CACHED answers are kept: one more drops the oldest, within the cache time too.
+    const asked = (key: string): number => explainCalls.filter(([k]) => k === key).length;
+    for (let i = 0; i <= MAX_CACHED; i++) await get(`/api/explain?key=CAP-${i}&board=42`, bearer);
+    await get(`/api/explain?key=CAP-${MAX_CACHED}&board=42`, bearer);
+    expect(asked(`CAP-${MAX_CACHED}`)).toBe(1);
+    await get("/api/explain?key=CAP-1&board=42", bearer);
+    expect(asked("CAP-1")).toBe(1);
+    await get("/api/explain?key=CAP-0&board=42", bearer);
+    expect(asked("CAP-0")).toBe(2);
   });
 
   test("the key form keeps the scope and escapes the key", () => {

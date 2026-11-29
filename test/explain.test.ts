@@ -9,6 +9,7 @@ import {
   cellSize,
   cellsOf,
   DONE_TAIL,
+  dueTone,
   emptyNote,
   explainView,
   forecastLines,
@@ -355,6 +356,41 @@ describe("the picture: timeline, terminal and HTML", () => {
       expect(text).toMatch(/^In Progress +▓+ +◀▓+ +5d 18h +38%$/m);
       if (width >= 100) expect(text).toContain("◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex Kim");
     }
+    // The forecast and the due risk: below the main sentence, only with a forecast, the risk toned.
+    expect(explainView(e, plain, { width: 80, tz: "UTC" }).join("\n")).not.toMatch(/cards still open|^Due /m);
+    const due = explainView(dueSample(), plain, { width: 120, tz: "UTC" });
+    const main = due.indexOf(mainSentence(dueSample()));
+    expect(due.slice(main + 1, main + 3)).toEqual([
+      "Of 12 cards still open 3d after entering In Progress, half were done by 30 Nov and about 85% by 2 Dec.",
+      "Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.",
+    ]);
+    const toned = explainView(dueSample(), new Painter("truecolor"), { width: 100, tz: "UTC" });
+    expect(toned.find((l) => l.includes("Due 30 Nov"))).toContain("\x1b[");
+    expect((["overdue", "likely_late", "at_risk", "on_track", "unknown"] as const).map(dueTone)).toEqual([
+      "strong",
+      "strong",
+      "medium",
+      "plain",
+      "plain",
+    ]);
+    const none = dueSample();
+    expect(
+      forecastLines(
+        {
+          ...none,
+          forecast: {
+            ...none.forecast!,
+            method: "none",
+            note: "too few",
+            due: { ...none.forecast!.due!, risk: "unknown" },
+          },
+        },
+        "UTC",
+      ),
+    ).toEqual({
+      forecast: "No forecast: too few.",
+      due: { text: "Due 30 Nov; no forecast: risk unknown.", label: "risk unknown", tone: "plain" },
+    });
     // Jira text in a column name cannot reach the terminal as an escape sequence.
     const evil = { ...e, columns: e.columns.map((c) => ({ ...c, column: `${c.column}\x1b[2J\x1b]0;x\x07` })) };
     const shown = explainView(evil, plain, { width: 100, tz: "UTC" }).join("\n");
@@ -379,27 +415,30 @@ describe("the picture: timeline, terminal and HTML", () => {
   });
 
   test("exact cells: one bar and one condition band; the zone is named", () => {
-    // To Do for 1h, then In Progress for 10h, flagged from 5h to 9h after the start: 22 cells of 30 minutes.
-    const start = UNTIL - 10 * H;
+    // To Do for 1h, In Progress for 10h10m (a third of a cell past 20 cells: rounded down, not up), then
+    // Review for 50m; flagged from 5h to 9h after the start: 24 cells of 30 minutes.
+    const start = UNTIL - 11 * H;
     const e = explain(
       issue({
         key: "APP-40",
         created: start - H,
-        status: statuses.get("2")!,
+        status: statuses.get("3")!,
         histories: [
           hist(start, [statusItem("1", "2")], sam),
           hist(start + 4 * H, [flag(true)], jo),
           hist(start + 8 * H, [flag(false)], jo),
+          hist(start + 10 * H + 10 * 60_000, [statusItem("2", "3")], sam),
         ],
       }),
     );
     const lines = explainView(e, plain, { width: 60, tz: "Europe/Berlin" });
     expect(lines).toContain("Where the time went");
     expect(lines.join("\n")).toContain("· 1 cell = 30m · Europe/Berlin");
-    const strip = (label: string): string => lines.find((l) => l.startsWith(label))!.slice(12, 12 + 22);
-    expect(strip("To Do")).toBe(`··${" ".repeat(20)}`);
-    expect(strip("In Progress")).toBe(`  ${"█".repeat(20)}`);
-    expect(strip("Flagged")).toBe(`${" ".repeat(10)}${"━".repeat(8)}${" ".repeat(4)}`);
+    const strip = (label: string): string => lines.find((l) => l.startsWith(label))!.slice(12, 12 + 24);
+    expect(strip("To Do")).toBe(`··${" ".repeat(22)}`);
+    expect(strip("In Progress")).toBe(`  ${"█".repeat(20)}  `);
+    expect(strip("Review")).toBe(`${" ".repeat(22)}░░`);
+    expect(strip("Flagged")).toBe(`${" ".repeat(10)}${"━".repeat(8)}${" ".repeat(6)}`);
   });
 
   test("a reopened card: the axis starts at the reopening, and says so; no known time is 'not recorded'", () => {
@@ -457,7 +496,7 @@ describe("the picture: timeline, terminal and HTML", () => {
     expect([lt.to - lt.from, lt.gaps, lt.visits.map((v) => v.column)]).toEqual([H, [], ["Done"]]);
   });
 
-  test("thirty short visits: at most one ◀ per cell, three moved-back lines, a shortened path", () => {
+  test("thirty short visits: one ◀ per run of cells, three moved-back lines, a shortened path", () => {
     const s0 = UNTIL - 2 * D;
     const hs = [hist(s0, [statusItem("1", "2")], sam)];
     for (let i = 1; i <= 30; i++)
@@ -470,36 +509,9 @@ describe("the picture: timeline, terminal and HTML", () => {
       expect(text.match(/◀ moved back \w{3} /g)).toHaveLength(3);
       expect(text).toContain("and 12 more moves back");
       expect(text).toContain("… 20 more …");
-      expect((lines.find((l) => l.startsWith("In Progress"))!.match(/◀/g) ?? []).length).toBeLessThanOrEqual(1);
+      // More visits than cells: one ◀ for the run, the rest a solid block.
+      expect(lines.find((l) => l.startsWith("In Progress"))).toMatch(/^In Progress +█?◀█{10,} /);
     }
-    // The forecast and the due risk: below the main sentence, only with a forecast, the risk toned.
-    expect(explainView(e, plain, { width: 80, tz: "UTC" }).join("\n")).not.toMatch(/cards still open|^Due /m);
-    const due = explainView(dueSample(), plain, { width: 120, tz: "UTC" });
-    const main = due.indexOf(mainSentence(dueSample()));
-    expect(due.slice(main + 1, main + 3)).toEqual([
-      "Of 12 cards still open 3d after entering In Progress, half were done by 30 Nov and about 85% by 2 Dec.",
-      "Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.",
-    ]);
-    const toned = explainView(dueSample(), new Painter("truecolor"), { width: 100, tz: "UTC" });
-    expect(toned.find((l) => l.includes("Due 30 Nov"))).toContain("\x1b[");
-    const none = dueSample();
-    expect(
-      forecastLines(
-        {
-          ...none,
-          forecast: {
-            ...none.forecast!,
-            method: "none",
-            note: "too few",
-            due: { ...none.forecast!.due!, risk: "unknown" },
-          },
-        },
-        "UTC",
-      ),
-    ).toEqual({
-      forecast: "No forecast: too few.",
-      due: { text: "Due 30 Nov; no forecast: risk unknown.", label: "risk unknown", tone: "plain" },
-    });
   });
 
   test("the main line: a gap with elapsed time is said, not 'no elapsed time'", () => {
@@ -564,6 +576,10 @@ describe("the picture: timeline, terminal and HTML", () => {
     expect(fc).toContain(
       '<span class="badge due medium">at risk</span> Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.',
     );
+    // A hostile due date in the due line.
+    const hostile = renderExplainPage(dueSample(`<img src=x onerror=alert(1)>`), { tz: "UTC" });
+    expect(hostile).toContain('<p class="xp-due"><span class="badge due plain">risk unknown</span> Due &lt;img');
+    expect(hostile).not.toContain("<img");
   });
 });
 

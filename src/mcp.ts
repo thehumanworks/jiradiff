@@ -43,6 +43,11 @@ export interface McpOptions {
   historyCache?: HistoryCache;
 }
 
+/** jira_explain's text: the text for agents, then its warnings, sanitised, in a second text block. */
+export function explainToolText(body: string, warnings: string[]): string | string[] {
+  return warnings.length ? [body, warnings.map((w) => `warning ${sanitize(w, true)}`).join("\n")] : body;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tools
 
@@ -479,8 +484,7 @@ export class McpServer {
           },
         );
         if (format === "json") return explainJson(explanation, tz, warnings);
-        const body = explainText(explanation);
-        return warnings.length ? [body, warnings.map((w) => `warning ${sanitize(w, true)}`).join("\n")] : body;
+        return explainToolText(explainText(explanation), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

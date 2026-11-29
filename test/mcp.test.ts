@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JiraClient, type FetchLike } from "../src/jira.ts";
-import { McpServer, PROTOCOL_VERSIONS, TOOLS, diffArgsFrom } from "../src/mcp.ts";
+import { diffArgsFrom, explainToolText, McpServer, PROTOCOL_VERSIONS, TOOLS } from "../src/mcp.ts";
 
 const server = (): McpServer =>
   new McpServer({
@@ -271,6 +271,15 @@ describe("MCP jira_diff with a history", () => {
     ]);
     expect((await explain({})).content[0].text).toContain("jira_explain needs key");
     expect((await explain({ key: "ABC-50", format: "board" })).isError).toBe(true);
+    // Warnings follow in a second block, one line each, without terminal escapes.
+    expect(explainToolText("card\n", [])).toBe("card\n");
+    const warned = explainToolText("card\n", ["a \x1b[2J\x1b]8;;http://x\x07b", "c"]);
+    expect(warned[0]).toBe("card\n");
+    const lines = (warned[1] as string).split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toStartWith("warning a ");
+    expect(lines[1]).toBe("warning c");
+    for (const l of lines) expect(l).not.toMatch(/[\x00-\x1f\x7f]/);
 
     // --history 0: no history read, no flow.
     calls.length = 0;
