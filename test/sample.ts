@@ -123,12 +123,51 @@ export function fastIssue(): IssueRecord {
 }
 
 /**
- * `extra` adds issues, for previews that need more kinds of change; `over` changes the context
+ * For previews of "Compared with before", history only: 5 to 8 cards done on each of the 83 days
+ * before the window (start to done 1 to 3 days), and none in the window. Against the same weekday
+ * before, the window then has fewer done, fewer started and less in progress than usual.
+ */
+export function trendCards(): IssueRecord[] {
+  const out: IssueRecord[] = [];
+  for (let day = 1; day <= 83; day++) {
+    const n = 5 + (Math.floor(day / 7) % 4);
+    for (let j = 0; j < n; j++) {
+      const id = 1000 + out.length;
+      const doneAt = T0 - (day - 1) * 24 * H - (2 + 4 * j) * H;
+      const cycle = (24 + ((day + j) % 3) * 24) * H;
+      out.push(
+        issue({
+          id: String(id),
+          key: `ABC-${id}`,
+          summary: `Earlier card ${id}`,
+          url: `https://example.atlassian.net/browse/ABC-${id}`,
+          status: { id: "4", name: "Done", category: "done" },
+          created: doneAt - cycle - 24 * H,
+          histories: [
+            hist(doneAt - cycle, [statusItem("1", "2")]),
+            hist(doneAt - cycle / 3, [statusItem("2", "3")]),
+            hist(doneAt, [statusItem("3", "4")]),
+          ],
+        }),
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * `extra` adds issues, for previews that need more kinds of change; `historyOnly` adds cards to
+ * the history read alone (with `flow`); `over` changes the context
  * (e.g. `{ stalledDays: 5 }`). `flow` adds a history read: the done cards, a slow card that did
  * not change (ABC-107), a card that passed Review quickly (ABC-108), and every issue of the report
  * in the board. ABC-103 is then slow in In Progress, and a stalled ABC-106 slow too.
  */
-export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContext> = {}, flow = false): Report {
+export function sampleReport(
+  extra: IssueRecord[] = [],
+  over: Partial<DiffContext> = {},
+  flow = false,
+  historyOnly: IssueRecord[] = [],
+): Report {
   const ctx = context(over);
   const ann = human("Ann Lee");
   const bob = human("Bob Ray");
@@ -139,7 +178,9 @@ export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContex
           scopeId: "board:1",
           since: ctx.until - 12 * 7 * 24 * H,
           until: ctx.until,
-          issues: [...issues, slowIssue(), ...doneCards()].filter((i) => i.inScopeIds.includes("board:1")),
+          issues: [...issues, slowIssue(), ...doneCards(), ...historyOnly].filter((i) =>
+            i.inScopeIds.includes("board:1"),
+          ),
           truncated: false,
           issuesRead: 0,
           requests: 0,

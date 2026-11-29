@@ -12,7 +12,7 @@ import {
 } from "../src/server.ts";
 import { UsageError, type DiffArgs } from "../src/service.ts";
 import { formatDateTime } from "../src/time.ts";
-import { sampleReport } from "./sample.ts";
+import { sampleReport, trendCards } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
@@ -21,7 +21,7 @@ const backend: Backend = {
     calls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
     return {
-      report: sampleReport(),
+      report: args.board?.includes("trend") ? sampleReport([], {}, true, trendCards()) : sampleReport(),
       extras: { counts: new Map([["board:1", [5, 7, 3, 12]]]), cards: new Map(), warnings: [] },
     };
   },
@@ -132,6 +132,13 @@ describe("access", () => {
     const html = await r.text();
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]!;
     expect(csp).toContain(`'sha256-${createHash("sha256").update(script).digest("base64")}'`);
+    // Every style element, also the one that only a page with "Compared with before" has, is in style-src.
+    const styleSrc = csp.split("; ").find((d) => d.startsWith("style-src "))!;
+    const page = await (await get("/?board=trend", cookie)).text();
+    const styles = [...page.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!);
+    expect(styles.length).toBe(2);
+    for (const css of styles)
+      expect(styleSrc).toContain(`'sha256-${createHash("sha256").update(css).digest("base64")}'`);
   });
 
   test("only GET and HEAD on pages", async () => {

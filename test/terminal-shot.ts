@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { Painter } from "../src/render/ansi.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue } from "./sample.ts";
+import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -52,6 +52,8 @@ const report = sampleReport(
   ],
   { stalledDays: 5 },
   true,
+  // The diff view shows "Compared with before" over earlier cards; the board view (docs/board.png) keeps the plain sample.
+  view === "diff" ? trendCards() : [],
 );
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
 const viewer = new Viewer(report, new Painter("truecolor", theme), {

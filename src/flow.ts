@@ -341,7 +341,7 @@ export const MIN_DONE_MS = 24 * 3_600_000;
  * The moves into a done status (from one that is not) that count, oldest first, each with the
  * reopening (the next move out of done) that followed it by `until`, if any; see MIN_DONE_MS.
  */
-function doneMoves(issue: IssueRecord, until: number, statuses: Map<string, StatusInfo>) {
+export function doneMoves(issue: IssueRecord, until: number, statuses: Map<string, StatusInfo>) {
   const isDone = (id: string | null): boolean => !!id && statuses.get(id)?.category === "done";
   const all = statusSteps(issue.histories, issue.created);
   const steps = all.filter((s) => s.at <= until);
