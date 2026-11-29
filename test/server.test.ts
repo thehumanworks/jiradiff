@@ -230,10 +230,9 @@ describe("download", () => {
   const extras = { counts: new Map([["board:1", [5, 7, 3, 12]]]), cards: new Map(), warnings: [] };
   const links = (html: string): Record<string, string> =>
     Object.fromEntries(
-      [...html.matchAll(/<a href="(\/api\/diff\?[^"]*)" download>([^<]*)<\/a>/g)].map((m) => [
-        m[2]!,
-        m[1]!.replace(/&amp;/g, "&"),
-      ]),
+      [...html.matchAll(/<a href="(\/api\/diff\?[^"]*)" download="jiradiff-report\.(html|md|json)">([^<]*)<\/a>/g)]
+        .filter((m) => m[2] === { "HTML file": "html", Markdown: "md", JSON: "json" }[m[3]!])
+        .map((m) => [m[3]!, m[1]!.replace(/&amp;/g, "&")]),
     );
 
   test("the page's links give its report as the --format files, from the cache: one report for page and files", async () => {
@@ -275,18 +274,35 @@ describe("download", () => {
   });
 
   test("API: format and download, defaults, refusals; the same access rules", async () => {
-    const md = await get("/api/diff?board=42&format=Markdown", bearer);
-    expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
-    expect(md.headers.get("content-disposition")).toBeNull();
-    expect(await md.text()).toBe(renderMarkdown(sampleReport(), { brief: false, textLines: 4 }));
-    const html = await get("/api/diff?board=42&format=html&textLines=0", bearer);
-    expect(await html.text()).toBe(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false, extras }));
-    expect((await get("/api/diff?board=42", bearer)).headers.get("content-disposition")).toBeNull();
+    const markdown = renderMarkdown(sampleReport(), { brief: false, textLines: 4 });
+    for (const f of ["Markdown", "md"]) {
+      const md = await get(`/api/diff?board=42&format=${f}`, bearer);
+      expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect(md.headers.get("content-disposition")).toBeNull();
+      expect(await md.text()).toBe(markdown);
+    }
+    const page = renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false, extras });
+    expect(await (await get("/api/diff?board=42&format=html&textLines=0", bearer)).text()).toBe(page);
+    expect(await (await get("/api/diff?board=42&format=HTM", bearer)).text()).toBe(page);
+    // download: 1, true, on or yes (any case) make it a file; anything else does not.
+    for (const [d, file] of [
+      ["", false],
+      ["0", false],
+      ["TRUE", true],
+      ["yes", true],
+    ] as const) {
+      const r = await get(`/api/diff?board=42${d ? `&download=${d}` : ""}`, bearer);
+      expect(r.headers.get("content-disposition")).toBe(
+        file ? `attachment; filename="${downloadName(sampleReport(), "json")}"` : null,
+      );
+    }
+    // An unknown format is refused before Jira is asked (a scope nothing else asks for).
     const before = calls.length;
-    const bad = await get("/api/diff?board=42&format=pdf", bearer);
+    const bad = await get("/api/diff?board=fmt-unasked&format=pdf", bearer);
     expect(bad.status).toBe(400);
     expect((await bad.json()).error).toBe('Unknown format "pdf". Use json, markdown or html.');
-    expect((await get("/api/diff?board=42&format=toString", bearer)).status).toBe(400);
+    for (const f of ["constructor", "__proto__"])
+      expect((await get(`/api/diff?board=fmt-unasked&format=${f}`, bearer)).status).toBe(400);
     expect(calls.length).toBe(before);
     expect((await get("/api/diff?board=42&format=html&download=1")).status).toBe(401);
     expect((await get("/api/diff?board=42&format=html&download=1", { Cookie: "jiradiff_token=nope" })).status).toBe(
@@ -311,6 +327,10 @@ describe("download", () => {
     expect(named("¿…!", oneDay)).toBe("jiradiff-report-2026-11-25.md");
     expect(named(`${"a".repeat(59)} b`, oneDay)).toBe(`jiradiff-${"a".repeat(59)}-2026-11-25.md`);
     expect(named(".v1.2_x")).toBe("jiradiff-v1.2_x-2026-11-25-to-2026-11-26.md");
+    // The days are in the report's zone (UTC+14 here: a day later).
+    expect(downloadName({ ...report, window: { ...report.window, timezone: "Pacific/Kiritimati" } }, "md")).toContain(
+      "-2026-11-26-to-2026-11-27.md",
+    );
   });
 });
 
@@ -329,6 +349,7 @@ describe("explain", () => {
     expect(html).toContain('<input type="hidden" name="board" value="42">');
     expect(html).toContain("capped &lt;b&gt;");
     expect(html).not.toContain("<script");
+    expect(html).not.toContain("Download this report"); // one card's view: its JSON is linked on the page
     // Working time is part of the question: the keys link to an explanation on the same clock.
     const working = await (await get("/?board=42&workingDays=mon-fri&workingHours=9-17&workingTz=UTC", cookie)).text();
     expect(working).toContain(

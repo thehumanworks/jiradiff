@@ -419,17 +419,18 @@ export function downloadName(r: Report, ext: string): string {
 export function downloadControl(a: DiffArgs, textLines?: number): string {
   const q = queryFromArgs(a);
   if (textLines !== undefined) q.set("textLines", String(textLines));
-  const href = (format: string): string => {
+  // The server's Content-Disposition names the file; download="…" is the name if that is missing.
+  const link = (format: string, label: string): string => {
     const f = new URLSearchParams(q);
     f.set("format", format);
     f.set("download", "1");
-    return esc(`/api/diff?${f}`, true);
+    return `<a href="${esc(`/api/diff?${f}`, true)}" download="jiradiff-report.${REPORT_FORMATS[format]!.ext}">${label}</a>`;
   };
   return [
     `<details class="controls"><summary>Download this report</summary><div class="ctl"><div class="actions">`,
-    `<a href="${href("html")}" download>HTML file</a>`,
-    `<a href="${href("markdown")}" download>Markdown</a>`,
-    `<a href="${href("json")}" download>JSON</a>`,
+    link("html", "HTML file"),
+    link("markdown", "Markdown"),
+    link("json", "JSON"),
     `<span class="hint">The HTML file is the whole report in one page: it opens without this server.</span>`,
     `</div></div></details>`,
   ].join("");
@@ -625,7 +626,9 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
 
       if (url.pathname === "/api/diff") {
         const q = url.searchParams;
-        const format = (q.get("format") ?? "json").toLowerCase();
+        // The names --format takes: md and htm too.
+        const given = (q.get("format") ?? "json").toLowerCase();
+        const format = given === "md" ? "markdown" : given === "htm" ? "html" : given;
         try {
           const kind = Object.hasOwn(REPORT_FORMATS, format) ? REPORT_FORMATS[format]! : null;
           if (!kind) throw new UsageError(`Unknown format "${q.get("format")}". Use json, markdown or html.`);

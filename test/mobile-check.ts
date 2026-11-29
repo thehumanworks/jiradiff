@@ -417,7 +417,12 @@ async function main(): Promise<void> {
                 fail(`${v.name} ${scheme} served`, "tapping Download this report does not open it");
               for (const p of await layoutProblems(page, v.mobile))
                 fail(`${v.name} ${scheme} served, download open`, p);
-              if (shots) await page.screenshot({ path: join(shots, `${v.name}-${scheme}-download.png`) });
+              if (shots) {
+                // Without the tap's focus and highlight on the summary.
+                await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+                await page.waitForTimeout(300);
+                await page.screenshot({ path: join(shots, `${v.name}-${scheme}-download.png`) });
+              }
             }
             if (shots && pg.name.startsWith("explain"))
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
