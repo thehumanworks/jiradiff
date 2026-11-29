@@ -27,6 +27,7 @@ function changelog(
   const links = new Set<string>();
   const histories: ChangeHistory[] = [];
   for (let i = 0; i < n; i++) {
+    // Often no time passes, so a gap (a move from another status) is often of no length.
     at += tc.draw(gs.oneOf(gs.just(0), gs.integers({ minValue: 1, maxValue: 3 * 24 * H })));
     const kind = tc.draw(
       gs.sampledFrom(withLinks ? (["status", "status", "flag", "link"] as const) : (["status"] as const)),
@@ -53,6 +54,42 @@ function changelog(
     histories.push(hist(at, [it]));
   }
   return { histories, status: n ? status : first, end: at };
+}
+
+/**
+ * A model of a card's work seconds in (since, until], written apart from src/blocked.ts: walk the
+ * status items; a gap (a move from another status than the last, of any length, or no creation time)
+ * forgets whether work had started; In Progress starts it, Done ends it.
+ */
+function modelWork(
+  c: IssueRecord,
+  since: number,
+  until: number,
+  clock: { between(a: number, z: number): number } | undefined,
+): number {
+  const moves = [...c.histories]
+    .sort((a, b) => a.at - b.at || Number(a.id) - Number(b.id))
+    .flatMap((h) => h.items.filter((it) => it.fieldId === "status").map((it) => ({ at: h.at, it })));
+  let cur = moves.length ? moves[0]!.it.from : (c.status?.id ?? null);
+  let t: number | null = typeof c.created === "number" && c.created > 0 ? c.created : null;
+  let started = false;
+  let ms = 0;
+  const run = (a: number, z: number): void => {
+    const cat = statuses.get(cur ?? "")?.category;
+    if (cat === "indeterminate") started = true;
+    else if (cat !== "new") started = false;
+    const lo = Math.max(a, since);
+    const hi = Math.min(z, until);
+    if (started && hi > lo) ms += clock ? clock.between(lo, hi) : hi - lo;
+  };
+  for (const { at, it } of moves) {
+    if (t === null || it.from !== cur) started = false;
+    else run(t, at);
+    cur = it.to;
+    t = at;
+  }
+  if (t !== null) run(t, Number.POSITIVE_INFINITY);
+  return Math.floor(ms / 1000);
 }
 
 test("blocked time: a card's total never exceeds its work time in the period, nor any line its total; lines add up their cards", () =>
@@ -144,6 +181,7 @@ test("blocked time: a card's total never exceeds its work time in the period, no
       expect(alone.total.seconds).toBeLessThanOrEqual(alone.workSeconds);
       expect(alone.workSeconds).toBeLessThanOrEqual(periodSeconds);
       expect(alone.total.seconds).toBe(total.get(c.key) ?? 0);
+      expect(alone.workSeconds).toBe(modelWork(c, since, until, clock));
     }
     // Most time first.
     for (let i = 1; i < b.lines.length; i++) expect(b.lines[i]!.seconds).toBeLessThanOrEqual(b.lines[i - 1]!.seconds);

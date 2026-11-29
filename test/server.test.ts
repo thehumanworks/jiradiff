@@ -660,7 +660,7 @@ describe("blocked", () => {
   test("the report links to it; the page, the JSON and the agent text, escaped, with the error shapes", async () => {
     const report = await (await get("/?board=blk&since=7d&history=8w&workingDays=mon-fri", cookie)).text();
     expect(report).toContain(
-      '<p class="muted">Blocked time: most in the last 12w, from the history: Status On &lt;Hold&gt;: 3.0 card-days while 1 card was in it. <a href="/blocked?board=blk&amp;workingDays=mon-fri&amp;history=8w">Blocked time by cause</a></p>',
+      '<p class="muted">Blocked time: most in the last 12w, from the history: Status On &lt;Hold&gt;: 3.0 card-days while 1 card was in it · links Jira holds now not checked here. <a href="/blocked?board=blk&amp;workingDays=mon-fri&amp;history=8w">Blocked time by cause</a></p>',
     );
     const page = await get("/blocked?board=42&history=8w&since=7d&workingHours=09:00-17:00", cookie);
     expect(page.status).toBe(200);
@@ -679,6 +679,10 @@ describe("blocked", () => {
       'href="/api/blocked?board=42&amp;workingHours=09%3A00-17%3A00&amp;history=8w&amp;format=text"',
     );
     expect(html).toContain("cut &lt;b&gt;");
+    // The cards in the unknown list link to their explain pages too; the blocker of an unknown link does not.
+    expect(html).toContain(
+      'not counted: <a href="/explain?key=APP-355&amp;board=42&amp;workingHours=09%3A00-17%3A00&amp;history=8w"><code>APP-355</code></a> by PLAT-88.',
+    );
     const j = await get("/api/blocked?board=42", bearer);
     expect(j.headers.get("content-type")).toContain("application/json");
     const body = await j.json();

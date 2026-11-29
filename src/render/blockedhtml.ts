@@ -61,6 +61,21 @@ function lineItem(l: BlockedLine, b: ScopeBlocked, max: number, o: BlockedPageOp
   ].join("");
 }
 
+/** The scope's card keys in escaped text, linked to their explain pages as on the lines. */
+function linkKeys(html: string, b: ScopeBlocked, o: BlockedPageOptions): string {
+  if (!o.explainHref) return html;
+  const u = b.unknown;
+  const cards = new Set([
+    ...u.sinceUnknown.map((x) => x.issueKey),
+    ...u.endUnknown.map((x) => x.issueKey),
+    ...u.unread.flatMap((x) => x.cards),
+    ...u.gaps,
+  ]);
+  return html.replace(/\b[A-Z][A-Z0-9_]*-\d+\b/g, (k) =>
+    cards.has(k) ? `<a href="${esc(o.explainHref!(k), true)}"><code>${k}</code></a>` : k,
+  );
+}
+
 function scopeSection(b: ScopeBlocked, named: boolean, o: BlockedPageOptions): string {
   const title = named ? `<h2>${esc(b.scopeLabel ?? b.scopeId, true)}</h2>` : "";
   const shown = b.lines.slice(0, LINES_SHOWN);
@@ -77,7 +92,7 @@ function scopeSection(b: ScopeBlocked, named: boolean, o: BlockedPageOptions): s
     more ? `<p class="muted xp-note">${esc(cap(more), true)}.</p>` : "",
     `<p class="muted xp-note">Lines overlap, so they do not add up to the total. What Jira recorded, not why.</p>`,
     unknown.length
-      ? `<h2>Unknown, so not counted</h2><ul class="xp-list">${unknown.map((u) => `<li>${esc(cap(u), true)}.</li>`).join("")}</ul>`
+      ? `<h2>Unknown, so not counted</h2><ul class="xp-list">${unknown.map((u) => `<li>${linkKeys(esc(cap(u), true), b, o)}.</li>`).join("")}</ul>`
       : "",
     `<h2>What this counts</h2><ul class="xp-list">`,
     ...blockedNotes(b).map((x) => `<li>${esc(cap(x), true)}.</li>`),
@@ -92,7 +107,7 @@ export function renderBlockedPage(scopes: ScopeBlocked[], o: BlockedPageOptions 
   const b0 = scopes[0];
   const names = scopes.map((b) => b.scopeLabel ?? b.scopeId).join(", ");
   const period = b0
-    ? `last ${periodLength(b0.until - b0.since)} to ${asNow ? "now" : formatDateTime(b0.until, tz, false)} · ${unitName(b0)}, 1d = ${daySecondsOf(b0) / 3600}h`
+    ? `last ${periodLength(b0.until - b0.since)} to ${asNow ? "now" : formatDateTime(b0.until, tz, false)} · ${unitName(b0)}, 1d\u00a0=\u00a0${daySecondsOf(b0) / 3600}h`
     : "";
   const links = [
     o.reportHref ? `<a href="${esc(o.reportHref, true)}">Back to the report</a>` : "",

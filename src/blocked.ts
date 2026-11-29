@@ -162,26 +162,38 @@ function categoryOf(id: string | null, statuses: Map<string, StatusInfo>, issue:
  * The status of an issue over time from its changelog: spans with the status id and name, and the
  * spans a changelog gap hides (or before the first change, when the creation time is unknown).
  */
-function statusSpans(
-  issue: IssueRecord,
-  statuses: Map<string, StatusInfo>,
-): { spans: Array<{ iv: Iv; id: string | null; name: string | null }>; gaps: Iv[] } {
+interface Span {
+  iv: Iv;
+  id: string | null;
+  name: string | null;
+  /** A changelog gap (of any length, even none) ends where this span starts. */
+  afterGap: boolean;
+}
+
+function statusSpans(issue: IssueRecord, statuses: Map<string, StatusInfo>): { spans: Span[]; gaps: Iv[] } {
   const steps = statusSteps(issue.histories, issue.created);
-  const spans: Array<{ iv: Iv; id: string | null; name: string | null }> = [];
+  const spans: Span[] = [];
   const gaps: Iv[] = [];
   let cur = steps.length ? steps[0]!.fromId : (issue.status?.id ?? null);
   let curText = steps.length ? steps[0]!.from : (issue.status?.name ?? null);
   let t: number | null = known(issue.created) ? issue.created : null;
   const name = (id: string | null, text: string | null): string | null =>
     (id ? statuses.get(id)?.name : undefined) ?? text ?? id;
+  // The next span follows a gap (even one of no length): what came before it is unknown.
+  let afterGap = false;
   for (const s of steps) {
-    if (t === null || s.fromId !== cur) gaps.push([t ?? NEG, s.at]);
-    else spans.push({ iv: [t, s.at], id: cur, name: name(cur, curText) });
+    if (t === null || s.fromId !== cur) {
+      gaps.push([t ?? NEG, s.at]);
+      afterGap = true;
+    } else {
+      spans.push({ iv: [t, s.at], id: cur, name: name(cur, curText), afterGap });
+      afterGap = false;
+    }
     cur = s.toId;
     curText = s.to;
     t = s.at;
   }
-  if (t !== null) spans.push({ iv: [t, POS], id: cur, name: name(cur, curText) });
+  if (t !== null) spans.push({ iv: [t, POS], id: cur, name: name(cur, curText), afterGap });
   else gaps.push([NEG, POS]);
   return { spans, gaps };
 }
@@ -198,15 +210,13 @@ export function workSpans(
   const { spans, gaps } = statusSpans(issue, statuses);
   const work: Array<{ iv: Iv; name: string | null }> = [];
   let started = false;
-  let prevEnd: number | null = null;
   for (const s of spans) {
-    // A gap before this span: whether the card had started is unknown, so only In Progress counts.
-    if (prevEnd !== s.iv[0]) started = false;
+    // After a gap, whether the card had started is unknown, so only In Progress counts.
+    if (s.afterGap) started = false;
     const c = categoryOf(s.id, statuses, issue);
     if (c === "indeterminate") started = true;
     else if (c === "done" || c === "unknown") started = false;
     if (started) work.push({ iv: s.iv, name: s.name });
-    prevEnd = s.iv[1];
   }
   return { work, gaps };
 }
@@ -346,7 +356,8 @@ export function blockedTime(cards: IssueRecord[], o: BlockedOptions): ScopeBlock
       w.work.map((x) => x.iv),
       [period],
     );
-    if (intersect(w.gaps, [period]).length) gaps.push(card.key);
+    // A gap touches the period, even one of no length (it still hides whether the card had started).
+    if (w.gaps.some(([a, z]) => a <= o.until && z >= o.since)) gaps.push(card.key);
     if (!work.length) continue;
     workSeconds += secs(measure(work, clock));
     const counted: Iv[] = [];
@@ -548,6 +559,10 @@ export function blockedNotes(b: ScopeBlocked): string[] {
   ];
   if (!b.currentLinksRead)
     notes.push("links Jira holds now were not read: links without a recorded addition are not seen");
+  else
+    notes.push(
+      "the daily report's Blocked time line can differ: it counts from the history and the window alone, without the links Jira holds now or the blockers outside them",
+    );
   if (b.truncated) notes.push("history cut at --history-max: older cards are missing");
   return notes;
 }

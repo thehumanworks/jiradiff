@@ -454,7 +454,6 @@ export class JiraClient {
     return this.bulkChangelogUnsupported;
   }
 
-  /** Full changelog per issue id. Uses the bulk endpoint, and falls back to one request per issue. */
   /**
    * Issues by key or id (POST /rest/api/3/issue/bulkfetch, 100 per request), with the given
    * fields. Keys Jira does not return (no such issue, or not visible to the API user) are left out.
@@ -471,6 +470,7 @@ export class JiraClient {
     return out;
   }
 
+  /** Full changelog per issue id. Uses the bulk endpoint, and falls back to one request per issue. */
   async changelogs(issueIds: string[]): Promise<Map<string, ChangeHistory[]>> {
     const out = new Map<string, ChangeHistory[]>();
     for (const id of issueIds) out.set(id, []);

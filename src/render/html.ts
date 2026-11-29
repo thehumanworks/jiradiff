@@ -380,7 +380,7 @@ function flowSection(r: Report, flowHref?: string, blockedHref?: string): string
     }
     const bl = blockedLine(f);
     if (bl) {
-      const text = blockedHref ? bl.replace(/ · all causes: .*$/, "") : bl;
+      const text = blockedHref ? bl.replace(/; all causes: .*$/, "") : bl;
       const link = blockedHref ? ` <a href="${esc(blockedHref, true)}">Blocked time by cause</a>` : "";
       out.push(`<p class="muted">${title}Blocked time: ${esc(text, true)}.${link}</p>`);
     }

@@ -212,7 +212,7 @@ export function blockedLine(f: ScopeFlow): string | null {
   const head = b.top
     ? `most in the last ${historyLength(f.historyDays)}, from the history: ${b.top.text}${unread ? ` (${unread})` : ""}`
     : `${unread}`;
-  return `${head} · all causes: jiradiff blocked (MCP jira_blocked)`;
+  return `${head} · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)`;
 }
 
 /** A line of the flow section. `tone`: a compared measure outside the usual range ("attention": in the direction that can delay work). */

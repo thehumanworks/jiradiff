@@ -123,9 +123,11 @@ function row(
   const clean = (s: string): string => sanitize(s, true);
   const d = daySecondsOf(b);
   const num = cardDays(l.seconds, d);
-  const keys = keysText(
-    l.cards.map((c) => c.issueKey),
-    KEYS_SHOWN,
+  const keys = clean(
+    keysText(
+      l.cards.map((c) => c.issueKey),
+      KEYS_SHOWN,
+    ),
   );
   const bar = hbar(l.seconds, w.max, w.barW);
   const first = [

@@ -5,8 +5,10 @@ import {
   blockedTime,
   blockedTop,
   blockerKeys,
+  blockedNotes,
   cardDays,
   KEYS_SHOWN,
+  keysText,
   LINES_SHOWN,
   linkHistories,
   type BlockedOptions,
@@ -15,7 +17,12 @@ import type { ChangeItem, IssueRecord } from "../src/types.ts";
 import { blockedLine } from "../src/render/text.ts";
 import type { ScopeFlow } from "../src/flowreport.ts";
 import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
-import { H, hist, issue, STATUSES, statusItem, T0, item } from "./helpers.ts";
+import { blockedByKeys } from "../src/collect.ts";
+import { Painter } from "../src/render/ansi.ts";
+import { renderBlockedPage } from "../src/render/blockedhtml.ts";
+import { blockedView } from "../src/render/blockedview.ts";
+import { buildReport } from "../src/report.ts";
+import { BOARD, context, H, hist, issue, STATUSES, statusItem, T0, item } from "./helpers.ts";
 
 const D = 24 * H;
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
@@ -339,12 +346,158 @@ describe("blocked time by cause", () => {
     });
     const flow = { historyDays: 84, blocked: top } as ScopeFlow;
     expect(blockedLine(flow)).toBe(
-      "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged (1 blocking issue outside the history not read here) · all causes: jiradiff blocked (MCP jira_blocked)",
+      "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged (1 blocking issue outside the history not read here) · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)",
     );
     expect(blockedLine({ ...flow, blocked: { ...top, unreadBlockers: 0 } })).toBe(
-      "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged · all causes: jiradiff blocked (MCP jira_blocked)",
+      "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)",
     );
     expect(blockedTop(blockedTime([card("ABC-2")], opts()))).toBeNull();
     expect(blockedLine({ historyDays: 84 } as ScopeFlow)).toBeNull();
+  });
+
+  test("a gap of no length still hides whether the card had started; a later one too; gaps outside the period are not listed", () => {
+    // The reviewer's case: In Progress, Review, then at the same instant a change from Done, which
+    // no change entered, to To Do. Whether the card had started is unknown: no work time.
+    const zero = issue({
+      key: "ABC-1",
+      created: T0 - 72 * H,
+      histories: [
+        hist(T0 - 72 * H, [flag(true)]),
+        hist(T0 - 48 * H, [statusItem("1", "2")]),
+        hist(T0 - 24 * H, [statusItem("2", "3")]),
+        hist(T0 - 24 * H, [statusItem("4", "1")]),
+      ],
+    });
+    const p = { since: T0 - 24 * H, until: T0 + 24 * H };
+    const r = blockedTime([zero], opts([], p));
+    expect([r.workSeconds, r.lines, r.unknown.gaps]).toEqual([0, [], ["ABC-1"]]);
+    // The same a minute later, with a gap of a minute.
+    const later = {
+      ...zero,
+      histories: [...zero.histories.slice(0, 3), hist(T0 - 24 * H + 60_000, [statusItem("4", "1")])],
+    };
+    const rl = blockedTime([later], opts([], p));
+    expect([rl.workSeconds, rl.lines, rl.unknown.gaps]).toEqual([0, [], ["ABC-1"]]);
+    // A gap before the period is not listed.
+    expect(blockedTime([zero], opts([], { since: T0, until: T0 + 24 * H })).unknown.gaps).toEqual([]);
+  });
+
+  test("unknown status categories never count: not as work, not as an open blocker", () => {
+    // The card moves to a status the site does not list: work stops there.
+    const a = card("ABC-1", [
+      hist(T0 - 4 * D, [flag(true)]),
+      hist(T0 - 2 * D, [statusItem("2", null), { ...statusItem("2", "2"), to: "99", toText: "Mystery" }]),
+    ]);
+    expect(summary(blockedTime([a], opts()))).toEqual([["flagged", "Flagged", 2, ["ABC-1"]]]);
+    // A blocker in a status of unknown category is not counted as open, and not listed as unread: it was read.
+    const odd = issue({
+      key: "XYZ-9",
+      created: T0 - 40 * D,
+      status: { id: "99", name: "Mystery", category: "unknown" },
+      inScopeIds: [],
+    });
+    const b = card("ABC-2", [hist(T0 - 5 * D, [link("XYZ-9", true)])]);
+    const r = blockedTime([b], opts([odd]));
+    expect([r.lines, r.unknown.unread]).toEqual([[], []]);
+  });
+
+  test("links: removed in the changelog but held now; unread blockers in the unknown lists; unread only when touching work", () => {
+    // Recorded as added and removed, but Jira holds it now: re-added at a time the changelog does not show.
+    const a = card("ABC-1", [hist(T0 - 6 * D, [link("XYZ-9", true)]), hist(T0 - 5 * D, [link("XYZ-9", false)])]);
+    const r = blockedTime([a], opts([blocker("XYZ-9")], { currentLinks: new Map([["ABC-1", ["XYZ-9"]]]) }));
+    expect(summary(r)).toEqual([["blocker", "XYZ-9", 1, ["ABC-1"]]]);
+    expect(r.unknown.sinceUnknown).toEqual([{ issueKey: "ABC-1", blocker: "XYZ-9" }]);
+    // A blocker that could not be read: its unknown-start and unknown-end links are still listed.
+    const b = card("ABC-2", [hist(T0 - 3 * D, [link("NOPE-1", false)])]);
+    const c = card("ABC-3", [hist(T0 - 3 * D, [link("NOPE-2", true)])]);
+    const u = blockedTime([b, c], opts([], { currentLinks: new Map() }));
+    expect(u.unknown.sinceUnknown).toEqual([{ issueKey: "ABC-2", blocker: "NOPE-1" }]);
+    expect(u.unknown.endUnknown).toEqual([{ issueKey: "ABC-3", blocker: "NOPE-2" }]);
+    // Unread only when the link touched work time: linked and unlinked before the start, or for no time at all.
+    const before = card("ABC-4", [
+      hist(T0 - 25 * D, [link("NOPE-3", true)]),
+      hist(T0 - 22 * D, [link("NOPE-3", false)]),
+    ]);
+    const instant = card("ABC-5", [
+      hist(T0 - 2 * D, [link("NOPE-4", true)]),
+      hist(T0 - 2 * D, [link("NOPE-4", false)]),
+    ]);
+    expect(blockedTime([before, instant], opts()).unknown.unread).toEqual([]);
+    // A key in lower case is the same issue.
+    const lower = card("ABC-6", [hist(T0 - 2 * D, [{ ...link("XYZ-9", true), to: "xyz-9" }])]);
+    expect(summary(blockedTime([lower], opts([blocker("XYZ-9")])))).toEqual([["blocker", "XYZ-9", 2, ["ABC-6"]]]);
+  });
+
+  test("Jira's current links: the inward and the outward 'is blocked by' side", () => {
+    const type = (inward: string, outward: string) => ({ name: "t", inward, outward });
+    expect(
+      blockedByKeys([
+        { type: type("is blocked by", "blocks"), inwardIssue: { key: "abc-1" } },
+        { type: type("blocks", "is blocked by"), outwardIssue: { key: "ABC-2" } },
+        { type: type("is blocked by", "blocks"), outwardIssue: { key: "ABC-3" } },
+        { type: type("relates to", "relates to"), inwardIssue: { key: "ABC-4" } },
+      ]),
+    ).toEqual(["ABC-1", "ABC-2"]);
+    expect(blockedByKeys(undefined)).toEqual([]);
+  });
+
+  test("keys: five shown, then the rest counted; the capped-history note", () => {
+    expect(keysText(["A-1", "A-2", "A-3", "A-4", "A-5", "A-6"])).toBe("A-1, A-2, A-3, A-4, A-5 and 1 more");
+    expect(keysText(["A-1", "A-2", "A-3", "A-4", "A-5"])).toBe("A-1, A-2, A-3, A-4, A-5");
+    const b = blockedTime([], opts([], { truncated: true }));
+    expect(blockedNotes(b)).toContain("history cut at --history-max: older cards are missing");
+    expect(blockedNotes(blockedTime([], opts()))).not.toContain(
+      "history cut at --history-max: older cards are missing",
+    );
+  });
+
+  test("Jira text is cleaned in the text, the terminal and the page", () => {
+    const evil = "On Hold\x1b[2J\x07 <img src=x>";
+    const evilItem = (from: string, to: string): ChangeItem => ({
+      ...statusItem(from, to),
+      toText: to === "5" ? evil : statusItem(from, to).toText,
+    });
+    const a = card("ABC-1\x1b[31m", [hist(T0 - 2 * D, [evilItem("2", "5")])]);
+    const st = new Map(statuses);
+    st.set("5", { id: "5", name: evil, category: "indeterminate" });
+    const r = blockedTime([a], opts([], { statuses: st }));
+    expect(r.lines[0]!.cause).toBe(evil); // raw in the model and the JSON
+    for (const out of [blockedText([r]), blockedView([r], new Painter("none"), { width: 100 }).join("\n")]) {
+      expect(out).not.toMatch(/[\x00-\x08\x0b-\x1f\x7f]/);
+      expect(out).toContain("Status On Hold");
+    }
+    const page = renderBlockedPage([r]);
+    expect(page).not.toContain("<img");
+    expect(page).not.toMatch(/[\x07\x1b]/);
+    expect(page).toContain("Status On Hold &lt;img src=x&gt;");
+  });
+
+  test("the report uses the window's cards as blockers, with no other read", () => {
+    const blk = issue({ id: "9", key: "XYZ-9", created: T0 - 40 * D, inScopeIds: ["board:1"] });
+    const a = card("ABC-1", [hist(T0 - 2 * D, [link("XYZ-9", true)])]);
+    const ctx = context({ since: T0 - D, until: T0 });
+    const history = [
+      { scopeId: BOARD.id, since: T0 - 14 * D, until: T0, issues: [a], truncated: false, issuesRead: 1, requests: 0 },
+    ];
+    const r = buildReport({
+      site: "x",
+      mode: "net",
+      ctx,
+      issues: [blk],
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      now: T0,
+      history,
+    });
+    expect(r.flow![0]!.blocked).toEqual({
+      top: {
+        kind: "blocker",
+        cause: "XYZ-9",
+        text: "XYZ-9 open: 2.0 card-days while 1 card was linked as blocked by it",
+        seconds: 2 * 86_400,
+        cards: 1,
+      },
+      unreadBlockers: 0,
+    });
   });
 });
