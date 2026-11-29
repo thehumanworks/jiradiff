@@ -113,6 +113,9 @@ export function argsFromQuery(q: URLSearchParams): DiffArgs {
     since: one("since"),
     until: one("until"),
     tz: one("tz"),
+    "working-days": one("workingDays"),
+    "working-hours": one("workingHours"),
+    "working-tz": one("workingTz"),
     fields: many("fields"),
     exclude: many("exclude"),
     "ignore-bots": on("ignoreBots"),
@@ -148,6 +151,9 @@ export function queryFromArgs(a: DiffArgs): URLSearchParams {
   one("since", a.since ?? a.from);
   one("until", a.until ?? a.to);
   one("tz", a.tz);
+  one("workingDays", a["working-days"]);
+  one("workingHours", a["working-hours"]);
+  one("workingTz", a["working-tz"]);
   list("fields", a.fields);
   list("exclude", a.exclude);
   on("ignoreBots", a["ignore-bots"]);
@@ -176,6 +182,9 @@ export function explainArgs(a: DiffArgs): DiffArgs {
     view: a.view,
     until: a.until ?? a.to,
     tz: a.tz,
+    "working-days": a["working-days"],
+    "working-hours": a["working-hours"],
+    "working-tz": a["working-tz"],
     history: a.history,
     "history-max": a["history-max"],
   };
@@ -326,6 +335,8 @@ export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], op
     input("From", "since", val(a.since), ` list="dl-since" placeholder="24h, monday, 2026-11-01"`),
     input("To", "until", val(a.until), ` list="dl-until" placeholder="now"`),
     input("Only fields", "fields", val(a.fields), ` placeholder="all, or e.g. @workflow, duedate"`),
+    input("Working days", "workingDays", val(a["working-days"]), ` placeholder="calendar, or e.g. mon-fri"`),
+    input("Working hours", "workingHours", val(a["working-hours"]), ` placeholder="all day, or e.g. 09:00-17:00"`),
     views.length
       ? `<label>Saved view<select name="view"><option value="">—</option>${views.map((v) => `<option${a.view === v ? " selected" : ""}>${esc(v, true)}</option>`).join("")}</select></label>`
       : "",

@@ -5,7 +5,8 @@ import { spawn } from "node:child_process";
 import { release as osRelease } from "node:os";
 import type { Report } from "./report.ts";
 import { fit, sanitize, strWidth, wrapSegs, type Painter } from "./render/ansi.ts";
-import { flowLines } from "./render/text.ts";
+import { type FlowLine, flowLines } from "./render/text.ts";
+import { workingShort } from "./workingtime.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
 import { boardLegend, buildBoard, hasDueMark, layoutBoard, type CardPos } from "./render/board.ts";
@@ -705,7 +706,7 @@ export class Viewer {
     const r = this.report;
     const tz = r.window.timezone;
     const scopes = r.scopes.map((s) => s.title).join(", ");
-    const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)})`;
+    const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)}${r.clock ? ` calendar; ${workingShort(r.clock)}` : ""})`;
     const right = ` ${plural(r.summary.issues, "issue")} · ${r.summary.attention} need attention `;
     const tab = (name: string, mode: ViewMode): Part =>
       this.mode === mode ? [`[${name}]`, "selKey"] : [` ${name} `, "bar"];
@@ -791,7 +792,8 @@ export class Viewer {
 
   /** The flow lines of a scope (usual time per column, quick passes), wrapped and dimmed. */
   private flowRows(scopeId: string | undefined, width: number): string[] {
-    return flowLines(this.report, scopeId).flatMap((l) =>
+    const clock = this.report.clock ? [{ label: "Durations", text: this.report.clock.text }] : [];
+    return [...clock, ...flowLines(this.report, scopeId)].flatMap((l: FlowLine) =>
       wrapSegs([{ text: sanitize(`${l.label}  ${l.text}`, true) }], Math.max(1, width - 2)).map((segs) =>
         compose(
           this.p,

@@ -10,6 +10,8 @@ import { renderMarkdown } from "../src/render/markdown.ts";
 import { renderText } from "../src/render/text.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { stalledDaysToCheck } from "../src/service.ts";
+import { stalledJql } from "../src/collect.ts";
+import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
 import type { IssueRecord } from "../src/types.ts";
 import { BOARD, H, STATUSES, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { doneCards, sampleReport, slowIssue, stalledIssue } from "./sample.ts";
@@ -147,6 +149,22 @@ describe("stalled", () => {
     );
   });
 
+  test("working time: 5 working days of 09:00 to 17:00 are 40 working hours, the week before Thursday noon", () => {
+    const clock = clockOf({
+      days: parseWorkingDays("mon-fri"),
+      hours: { start: "09:00", end: "17:00" },
+      timezone: "UTC",
+    });
+    const w = { ...opts, clock };
+    // until is Thursday 26 Nov 12:00: 40 working hours back is Thursday 19 Nov 12:00, 7 calendar days.
+    const s = stalledFor(rec(until - 7 * DAY), w)!;
+    expect(s.info).toMatchObject({ seconds: 40 * 3600, columnSeconds: 48 * 3600 });
+    expect(s.attention.message).toBe("No activity for 5d · 6d in column In Progress");
+    expect(stalledFor(rec(until - 7 * DAY + 1000), w)).toBeNull();
+    // The JQL reads every candidate: updated at most 5 working days (5 x 8h) before until, plus a minute.
+    expect(stalledJql(BOARD, until, 5, "UTC", clock.dayMs)).toContain('updated <= "2026/11/24 20:01"');
+  });
+
   test("checked only when on, selected and the window ends now", () => {
     const warnings: string[] = [];
     const sel = (s: Partial<FieldSelection>) => makeSelector({ include: null, exclude: [], defaultExclude: [], ...s });
@@ -158,6 +176,9 @@ describe("stalled", () => {
     expect(warnings).toEqual([]);
     expect(stalledDaysToCheck(5, sel({}), false, warnings)).toBe(0);
     expect(warnings[0]).toContain("checked only when the window ends now");
+    expect(warnings[0]).toContain("(no activity for 5 days)");
+    stalledDaysToCheck(5, sel({}), false, warnings, true);
+    expect(warnings[1]).toContain("(no activity for 5 working days)");
   });
 
   test("the report lists unchanged stalled issues after the changes, not as changed", () => {
@@ -483,6 +504,18 @@ describe("due date at risk", () => {
       );
       expect(r.summary.dueAtRisk).toBe(message ? 1 : 0);
     }
+  });
+
+  test("working time: the forecast skips the weekend, and the due day stays a calendar day", () => {
+    // Started Thursday 00:30. On the calendar about 85% of the look-alikes were done by Tuesday
+    // 06:06, before 1 Dec ends: on track. Mon to Fri, the weekend does not count: at risk.
+    const c = card("510", "2026-12-01", -12.5);
+    expect(report([c]).attention).toEqual([]);
+    const r = report([c], { working: { days: parseWorkingDays("mon-fri"), hours: null, timezone: "UTC" } });
+    expect(r.attention.map((a) => [a.code, a.risk, a.message])).toEqual([
+      ["due_date_at_risk", "at_risk", "due 1 Dec; likely done 30 Nov to 2 Dec: at risk"],
+    ]);
+    expect(r.flow![0]!.due![0]).toMatchObject({ dueAt: Date.parse("2026-12-02T00:00:00Z"), lookAlikes: 12 });
   });
 
   test("most at risk first: overdue, likely late, at risk, then unknown and on track; the earliest due first", () => {

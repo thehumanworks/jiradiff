@@ -232,6 +232,13 @@ describe("explain", () => {
     expect(html).toContain('<input type="hidden" name="board" value="42">');
     expect(html).toContain("capped &lt;b&gt;");
     expect(html).not.toContain("<script");
+    // Working time is part of the question: the keys link to an explanation on the same clock.
+    const working = await (await get("/?board=42&workingDays=mon-fri&workingHours=9-17&workingTz=UTC", cookie)).text();
+    expect(working).toContain(
+      'href="/explain?key=ABC-101&amp;board=42&amp;workingDays=mon-fri&amp;workingHours=9-17&amp;workingTz=UTC"',
+    );
+    await get("/explain?key=APP-311&board=42&workingDays=mon-fri&workingHours=9-17", cookie);
+    expect(explainCalls.at(-1)![1]).toMatchObject({ "working-days": "mon-fri", "working-hours": "9-17" });
   });
 
   test("API: JSON by default, the agent text with format=text, and the error shapes", async () => {
@@ -491,7 +498,7 @@ describe("query and form", () => {
   test("lists split on commas, JQL does not, flags read 1/true/on", () => {
     const a = argsFromQuery(
       new URLSearchParams(
-        "board=API2,42&board=Team&jql=project = A, B&ignoreBots=on&allCards=0&mode=log&since=7d&until=",
+        "board=API2,42&board=Team&jql=project = A, B&ignoreBots=on&allCards=0&mode=log&since=7d&until=&workingDays=mon-fri",
       ),
     );
     expect(a).toMatchObject({
@@ -500,6 +507,7 @@ describe("query and form", () => {
       "ignore-bots": true,
       log: true,
       since: "7d",
+      "working-days": "mon-fri",
     });
     expect(a["all-cards"]).toBeUndefined();
     expect(a.until).toBeUndefined();
@@ -533,6 +541,9 @@ describe("query and form", () => {
       "max-issues": "50",
       history: "0",
       "history-max": "500",
+      "working-days": "sun-thu",
+      "working-hours": "9-17",
+      "working-tz": "Asia/Jerusalem",
     };
     const { from, to, ...same } = rest;
     expect(argsFromQuery(queryFromArgs(rest))).toMatchObject({ ...same, since: from, until: to });

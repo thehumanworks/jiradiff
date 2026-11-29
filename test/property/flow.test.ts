@@ -13,6 +13,7 @@ import {
 } from "../../src/flow.ts";
 import { statusSteps } from "../../src/timeinstatus.ts";
 import type { ChangeHistory } from "../../src/types.ts";
+import { parseWorkingDays, workingClock } from "../../src/workingtime.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "../helpers.ts";
 import { settings } from "./settings.ts";
 
@@ -47,6 +48,18 @@ test("stays: never overlap, match statusSteps, the open stay is never guessed, a
     const columns = board ? BOARD.columns : undefined;
     const card = issue({ created, histories, status: statuses.get(n ? cur : first)! });
     const stays = staysFor(card, columns, until, statuses);
+    // A working clock changes how long, never which: the same stays, each with its working time, never more.
+    const working = workingClock({
+      days: parseWorkingDays(tc.draw(gs.sampledFrom(["mon-fri", "sun-thu", "sat"]))),
+      hours: tc.draw(gs.booleans()) ? { start: "09:00", end: "17:30" } : null,
+      timezone: tc.draw(gs.sampledFrom(["UTC", "Pacific/Kiritimati", "America/New_York"])),
+    });
+    const ws = staysFor(card, columns, until, statuses, working);
+    expect(ws.map(({ seconds, ...s }) => s)).toEqual(stays.map(({ seconds, ...s }) => s));
+    ws.forEach((s, i) => {
+      expect(s.seconds).toBe(Math.floor(working.between(s.enteredAt, s.leftAt ?? until) / 1000));
+      expect(s.seconds).toBeLessThanOrEqual(stays[i]!.seconds);
+    });
 
     stays.forEach((s, i) => {
       const end = s.leftAt ?? until;
