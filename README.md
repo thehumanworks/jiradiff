@@ -94,6 +94,7 @@ jiradiff doctor -b 42                                      # check jiradiff's as
 jiradiff -b 42 --format json                               # for agents and scripts
 jiradiff explain APP-311 -b 42                             # where one card's time went
 jiradiff flow -b 42                                        # cards per column per day: where work piles up
+jiradiff blocked -b 42                                     # blocked time by cause: blockers, flags, waiting statuses
 ```
 
 Run `jiradiff --help` for all options.
@@ -552,6 +553,53 @@ finding usual | In Progress | now 2 cards; usual 2 to 5 (10th to 95th percentile
 
 On `jiradiff serve` the page is `/flow` (linked from the report's flow section), the JSON `/api/flow` (`format=text` for the text), and MCP has `jira_flow`. The daily report's text and Markdown point to it in one line.
 
+## Blocked time by cause: `jiradiff blocked`
+
+`jiradiff blocked [scope] [--until <time>] [--history <d>] [-o visual|text|json]` adds up what cost the board the most time over the [flow history](#flow-history) (default the last 12 weeks): per blocking issue, flags, and waiting statuses. It says what Jira recorded, "while", never "because".
+
+```
+$ jiradiff blocked -b 42 -o text
+blocked board:42 Team board | asof 2026-11-26T17:00Z | period 2026-09-03T17:00Z..2026-11-26T17:00Z (12w) | cards 12 | unit card-days, 1d = 24h
+note counted: a card's time from its move into an In Progress status to its next move into Done, within the period
+note lines overlap (a card flagged in a Blocked status is in both); the total counts each card's time once
+note cards in the scope now: cards that left it, and cards that sat all period in a To Do status, are not read
+total 174 card-days while 10 cards were linked as blocked by an open issue, flagged or in a waiting status (each card's time counted once), of 350 card-days of work in the period
+lines: kind | cause | card-days | cards | in words
+  blocker | PLAT-88 | 71 | 3: APP-311 30, APP-322 25, APP-318 16 | PLAT-88 open: 71 card-days while 3 cards were linked as blocked by it | now In Progress: Upgrade the payments SDK
+  status | Blocked | 48 | 3: APP-311 30, APP-360 10, APP-350 8.0 | Status Blocked: 48 card-days while 3 cards were in it
+  blocker | PLAT-91 | 42 | 2: APP-333 22, APP-330 20 | PLAT-91 open: 42 card-days while 2 cards were linked as blocked by it | now Done: Staging database migration
+  flagged | Flagged | 28 | 3: APP-341 12, APP-340 9.0, APP-322 7.0 | Flagged: 28 card-days while 3 cards were flagged
+unknown 1 link since a time the changelog does not show, not counted: APP-355 by PLAT-88
+unknown 1 blocking issue not read, so whether open is unknown, not counted: VEND-7 (1 card)
+unknown changelog gap, status unknown there, not counted: APP-360
+```
+
+**The rules** (one set for every board, from the changelog, not from board settings):
+
+- **Work time.** Only a card's time from its move into a status of the In Progress category to its next move into Done counts, within the period. Time in To Do before the start does not; a card moved back to To Do after it started still counts. A card in progress before its first recorded change counts from its creation.
+- **Blocking issue** (one line per blocker): the time a card was linked as "is blocked by" the issue *and* the issue was open (its status category not Done, from its own changelog). Links come from the changelog's `Link` items (`This issue is blocked by PLAT-88`, added and removed). `ABC-12 open: 14 card-days while 3 cards were linked as blocked by it`.
+- **Flagged** (one line): the time the Flagged field was set, as the `flagged` attention rule reads it. A flag set before the field's first recorded change was set at creation.
+- **Waiting status** (one line per status): the time in a status whose name says blocked, on hold or impediment: the same rule as the `blocked` attention rule and `jiradiff explain`. Statuses named "Waiting for …" do not count: they are mostly queues (review, QA, deploy) whose time the flow section and `jiradiff flow` already show per column, and widening the rule would change the attention list too.
+- **Overlap.** Each line counts a card's time once. Lines overlap: a card flagged while in a Blocked status is in both lines, a card blocked by two open issues is in both blockers' lines, so the lines do not add up. The **total** counts each instant of each card once (the union of all its lines), so it never exceeds the card's work time; the outputs say "of N card-days of work in the period" beside it.
+- **Units.** Card-days: one decimal under 10, whole above. Under [working time](#working-time) the durations are working card-days (1d = one working day), and the outputs carry the clock.
+- **Order and caps.** Most time first (ties: blockers, then flags, then statuses, then by name). Printed outputs show the 10 costliest lines, then `and N more causes (… card-days; JSON has all)`, and 5 card keys per line, then `and N more`. JSON has every line and every card with its seconds.
+
+**What the data allows, and the limits.** The changelog records issue links (added and removed, with the other issue's key), but not on every path: a link made at creation, by an import or by some apps may have no record, and a link whose blocker was deleted can disappear without one. So nothing is guessed:
+
+- A link the changelog shows only as removed, or that Jira holds now with no recorded addition, began at an unknown time: it is listed as "since unknown", never counted. A link recorded as added that Jira no longer holds was removed at an unknown time: listed, not counted. Such a link is not listed when its blocker was Done throughout the card's work.
+- A blocker that cannot be read (deleted, not visible to the API user, or renamed by a move to another project) is listed with its cards, not counted.
+- A gap in a card's changelog hides its status: that stretch is not counted, and the card is listed.
+- The history is read with the scope's JQL as it matches now, and holds the cards whose status changed in the period, in progress now, or open with a due date. Cards that left the scope, and cards that sat all period in a To Do status, are missing.
+- A card in two scopes counts in the first one whose history holds it.
+
+**Requests.** It reads what `jiradiff flow` reads (the window and the history; serve and MCP reuse the history in memory), and then: per scope one search for the cards Jira holds an "is blocked by" link on now (`(<scope JQL>) AND issueLinkType = "is blocked by"`, with the `issuelinks` field; paged, capped at `--history-max`), and for the blockers neither read holds one bulk issue read per 100 keys (`POST /rest/api/3/issue/bulkfetch`) and their changelogs (one bulk changelog page, usually). In the tests' fake Jira, 3 more requests than `jiradiff flow`. A site without the default "Blocks" link type gets a warning, and links are then only read from the changelog.
+
+**In the daily report** the flow section gets one line per scope when anything was blocked: the costliest cause from the history and the window alone (no extra request; blockers outside them are counted as not read, and the links Jira holds now are not checked), and a pointer: `Blocked time  most in the last 12w, from the history: PLAT-88 open: 71 card-days while 3 cards were linked as blocked by it · all causes: jiradiff blocked (MCP jira_blocked)`. The JSON has it as `flow[].blocked` (`top`, `unreadBlockers`); the served HTML links to `/blocked`.
+
+- **`-o visual`** (the default on a terminal): the total, then a table of the causes with a bar each on one scale, the card keys, the blocker's summary and status now, the unknowns and the rules. **`-o text`** (the default in a pipe): the text for agents above, Jira text cleaned. **`-o json`** (`schemaVersion: 1`): per scope `since`, `until`, `cards`, `clock`, `daySeconds`, `currentLinksRead`, `workSeconds`, `total` (`seconds`, `cardDays`, `text`, `cards`), `lines` (`kind` `blocker`/`flagged`/`status`, `cause`, `text`, `seconds`, `cardDays`, `blocker` with key, summary, url and status now, `cards` with `issueKey` and `seconds`), `unknown` (`sinceUnknown`, `endUnknown`, `unread`, `gaps`), `notes`; the rules as `rules`; Jira text raw.
+
+On `jiradiff serve` the page is `/blocked` (linked from the report's flow section; card keys link to `/explain`), the JSON `/api/blocked` (`format=text` for the text), and MCP has `jira_blocked`. They take the query parameters of `/explain` without `key`, working time included.
+
 ## Web view and API: `jiradiff serve`
 
 `jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
@@ -583,6 +631,8 @@ On `jiradiff serve` the page is `/flow` (linked from the report's flow section),
 | `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`), followed by one `warning …` line per warning |
 | `GET /flow?…` | Cards per column per day over the history: the findings, a bar chart per in-progress column with its usual range, arrivals per day for To Do and Done. HTML and CSS with inline SVG, no script |
 | `GET /api/flow?…` | The same as JSON (the `flow -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
+| `GET /blocked?…` | Blocked time by cause over the history: the total, the costliest causes with a bar and their cards, what could not be counted. HTML, no script |
+| `GET /api/blocked?…` | The same as JSON (the `blocked -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
@@ -600,6 +650,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes (due dates at risk folded per risk in text and Markdown, `flow[].due` slimmed in JSON). |
 | `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `jira_flow` | Cards per column per day over the history: the scope, `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#cards-per-column-jiradiff-flow), with any warnings in a second text block) or `json` (the daily series) |
+| `jira_blocked` | Blocked time by cause over the history: the scope, `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#blocked-time-by-cause-jiradiff-blocked), with any warnings in a second text block) or `json` (every line and card) |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -859,7 +910,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
-| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, or of `flow` on the flow sample (`bun run shot board\|diff\|explain\|flow`) |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, of `flow` on the flow sample, or of `blocked` on the blocked sample (`bun run shot board\|diff\|explain\|flow\|blocked`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
@@ -876,6 +927,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
+| `src/blocked.ts` | Blocked time by cause (`jiradiff blocked`): work time, blocking links, flags and waiting statuses rebuilt from the changelogs, the overlap, the unknowns; their words, text and JSON |
+| `src/render/blockedview.ts`, `blockedhtml.ts` | The blocked table for a terminal, and its page on `jiradiff serve` (`/blocked`) |
 | `src/columnflow.ts` | Cards per column per day (`jiradiff flow`): the daily counts, arrivals and departures rebuilt from the history, the unknown days, the findings; their text and JSON |
 | `src/render/flowchart.ts` | The flow chart for a terminal (`jiradiff flow -o visual`) |
 | `src/render/flowhtml.ts`, `flowcss.ts` | The flow chart page of `jiradiff serve` (`/flow`): inline SVG, and its stylesheet (hashed in the CSP) |

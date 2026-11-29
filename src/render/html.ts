@@ -32,6 +32,7 @@ import {
   DUE_KEYS_SHOWN,
   DUE_NOT_JUDGED,
   dueGroups,
+  blockedLine,
   FAST_SHOWN,
   historyLength,
   moreThan,
@@ -54,6 +55,8 @@ export interface HtmlOptions {
   explainHref?: (key: string) => string;
   /** Served pages: the address of the scope's flow chart (`/flow`), linked from the flow section. */
   flowHref?: string;
+  /** Served pages: the address of the scope's blocked time by cause (`/blocked`), linked from the flow section. */
+  blockedHref?: string;
 }
 
 /** Escape text for HTML, after removing control characters. */
@@ -290,7 +293,7 @@ function scopeHeading(r: Report, scopeId: string): string {
 }
 
 /** `all`: every attention item of the untrimmed report, for the heading. */
-function summary(r: Report, all: number, o: Pick<HtmlOptions, "flowHref"> = {}): string {
+function summary(r: Report, all: number, o: Pick<HtmlOptions, "flowHref" | "blockedHref"> = {}): string {
   const s = r.summary;
   // Counts as tiles: the number large, what it counts in small capitals. Zeros are left out,
   // except for the issues changed and the issues that need attention.
@@ -325,7 +328,7 @@ function summary(r: Report, all: number, o: Pick<HtmlOptions, "flowHref"> = {}):
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
-  out.push(flowSection(r, o.flowHref), "</section>");
+  out.push(flowSection(r, o.flowHref, o.blockedHref), "</section>");
   return out.join("");
 }
 
@@ -334,7 +337,7 @@ function summary(r: Report, all: number, o: Pick<HtmlOptions, "flowHref"> = {}):
  * half of the done cards, the median and the 85th percentile), and the cards that passed a column
  * quickly in the window.
  */
-function flowSection(r: Report, flowHref?: string): string {
+function flowSection(r: Report, flowHref?: string, blockedHref?: string): string {
   if (!r.flow?.length) return "";
   const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v, dayOf(r)), true));
   const inReport = new Set(r.issues.map((d) => d.key));
@@ -374,6 +377,12 @@ function flowSection(r: Report, flowHref?: string): string {
           ? `<li class="muted">and ${f.fast.length - FAST_SHOWN} more (JSON has all)</li>`
           : "";
       out.push(`<p class="fast-h">Passed quickly</p><ul class="fast">${items.join("")}${more}</ul>`);
+    }
+    const bl = blockedLine(f);
+    if (bl) {
+      const text = blockedHref ? bl.replace(/ · all causes: .*$/, "") : bl;
+      const link = blockedHref ? ` <a href="${esc(blockedHref, true)}">Blocked time by cause</a>` : "";
+      out.push(`<p class="muted">${title}Blocked time: ${esc(text, true)}.${link}</p>`);
     }
   }
   if (flowHref)

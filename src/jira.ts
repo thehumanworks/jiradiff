@@ -1,5 +1,5 @@
 // Read-only Jira Cloud REST client. It only sends GET requests and read-only POST queries
-// (JQL search and bulk changelog fetch). It never changes data in Jira.
+// (JQL search, bulk issue and changelog fetch). It never changes data in Jira.
 
 import { adfToText } from "./adf.ts";
 import { sanitize } from "./render/ansi.ts";
@@ -455,6 +455,22 @@ export class JiraClient {
   }
 
   /** Full changelog per issue id. Uses the bulk endpoint, and falls back to one request per issue. */
+  /**
+   * Issues by key or id (POST /rest/api/3/issue/bulkfetch, 100 per request), with the given
+   * fields. Keys Jira does not return (no such issue, or not visible to the API user) are left out.
+   */
+  async bulkIssues(keys: string[], fields: string[]): Promise<RawIssue[]> {
+    const out: RawIssue[] = [];
+    for (let i = 0; i < keys.length; i += 100) {
+      const page = await this.request<any>("POST", "/rest/api/3/issue/bulkfetch", {
+        issueIdsOrKeys: keys.slice(i, i + 100),
+        fields,
+      });
+      for (const r of page.issues ?? []) out.push({ id: String(r.id), key: String(r.key), fields: r.fields ?? {} });
+    }
+    return out;
+  }
+
   async changelogs(issueIds: string[]): Promise<Map<string, ChangeHistory[]>> {
     const out = new Map<string, ChangeHistory[]>();
     for (const id of issueIds) out.set(id, []);

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { createHash } from "node:crypto";
 import {
   argsFromQuery,
+  blockedHref,
   controlsHtml,
   explainForm,
   flowHref,
@@ -13,10 +14,12 @@ import {
   type Backend,
   type Running,
 } from "../src/server.ts";
+import { blockedText } from "../src/blocked.ts";
 import { columnFlowText } from "../src/columnflow.ts";
 import { explainText } from "../src/explain.ts";
 import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleExplanation } from "./explain-sample.ts";
+import { blockedSample } from "./blocked-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { formatDateTime } from "../src/time.ts";
 import { dueCards, sampleReport, trendCards } from "./sample.ts";
@@ -25,10 +28,32 @@ const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
 const explainCalls: Array<[string, DiffArgs]> = [];
 const flowCalls: DiffArgs[] = [];
+const blockedCalls: DiffArgs[] = [];
+/** The blocked sample with Jira text that must be escaped on the page. */
+function evilBlocked() {
+  const b = blockedSample();
+  b.lines[0]!.blocker!.summary = '<img src=x onerror=alert(1)> "SDK"';
+  b.lines[0]!.cause = "PLAT-88";
+  return b;
+}
 const backend: Backend = {
   async report(args) {
     calls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    if (args.board?.includes("blk")) {
+      const report = sampleReport([], {}, true, trendCards());
+      report.flow![0]!.blocked = {
+        top: {
+          kind: "status",
+          cause: "On <Hold>",
+          text: "Status On <Hold>: 3.0 card-days while 1 card was in it",
+          seconds: 259_200,
+          cards: 1,
+        },
+        unreadBlockers: 0,
+      };
+      return { report };
+    }
     return {
       report: args.board?.includes("trend")
         ? sampleReport([], {}, true, trendCards())
@@ -52,6 +77,11 @@ const backend: Backend = {
     flowCalls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
     return { flows: [flowSample()], tz: "Europe/London", warnings: ["cut <b>"] };
+  },
+  async blocked(args) {
+    blockedCalls.push(args);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return { scopes: [evilBlocked()], tz: "UTC", warnings: ["cut <b>"] };
   },
   async pickers() {
     return {
@@ -181,6 +211,13 @@ describe("access", () => {
     styles.push(...[...flHtml.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
     expect(styles.length).toBe(6);
     expect(flHtml).not.toContain("<script");
+    // And the blocked page, with the report's style element only.
+    const bl = await get("/blocked?board=42", cookie);
+    expect(bl.headers.get("content-security-policy")).toBe(csp);
+    const blHtml = await bl.text();
+    const blStyles = [...blHtml.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!);
+    expect(blStyles).toEqual([styles[0]!]);
+    expect(blHtml).not.toContain("<script");
     for (const css of styles)
       expect(styleSrc).toContain(`'sha256-${createHash("sha256").update(css).digest("base64")}'`);
   });
@@ -616,5 +653,51 @@ describe("flow", () => {
     const badPage = await get("/flow?board=bad", cookie);
     expect(badPage.status).toBe(400);
     expect(await badPage.text()).toContain("No board matches");
+  });
+});
+
+describe("blocked", () => {
+  test("the report links to it; the page, the JSON and the agent text, escaped, with the error shapes", async () => {
+    const report = await (await get("/?board=blk&since=7d&history=8w&workingDays=mon-fri", cookie)).text();
+    expect(report).toContain(
+      '<p class="muted">Blocked time: most in the last 12w, from the history: Status On &lt;Hold&gt;: 3.0 card-days while 1 card was in it. <a href="/blocked?board=blk&amp;workingDays=mon-fri&amp;history=8w">Blocked time by cause</a></p>',
+    );
+    const page = await get("/blocked?board=42&history=8w&since=7d&workingHours=09:00-17:00", cookie);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    // Working time is passed on; the window's start does not matter.
+    expect(blockedCalls.at(-1)).toMatchObject({ board: ["42"], history: "8w", "working-hours": "09:00-17:00" });
+    expect(blockedCalls.at(-1)).not.toHaveProperty("since");
+    expect(html).toContain("<h1>Blocked time by cause</h1>");
+    expect(html).toContain('<span class="pn">PLAT-88 open</span><span class="pd">71 card-days</span>');
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt; &quot;SDK&quot; · now In Progress");
+    expect(html).not.toContain("<img");
+    expect(html).toContain(
+      '<a href="/explain?key=APP-311&amp;board=42&amp;workingHours=09%3A00-17%3A00&amp;history=8w"><code>APP-311</code></a>',
+    );
+    expect(html).toContain(
+      'href="/api/blocked?board=42&amp;workingHours=09%3A00-17%3A00&amp;history=8w&amp;format=text"',
+    );
+    expect(html).toContain("cut &lt;b&gt;");
+    const j = await get("/api/blocked?board=42", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    const body = await j.json();
+    expect(body).toMatchObject({ schemaVersion: 1, timezone: "UTC", warnings: ["cut <b>"] });
+    // JSON keeps Jira text raw.
+    expect(body.scopes[0].lines[0].blocker.summary).toBe('<img src=x onerror=alert(1)> "SDK"');
+    const text = await get("/api/blocked?board=42&format=text", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await text.text()).toBe(`${blockedText([evilBlocked()])}warning cut <b>\n`);
+    const bad = await get("/api/blocked?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/blocked?board=42&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/blocked?board=42")).status).toBe(401);
+    const badPage = await get("/blocked?board=bad", cookie);
+    expect(badPage.status).toBe(400);
+    expect(await badPage.text()).toContain("No board matches");
+    expect(blockedHref({})).toBe("/blocked");
+    expect(blockedHref({ board: ["42"], since: "7d", "working-days": "mon-fri" })).toBe(
+      "/blocked?board=42&workingDays=mon-fri",
+    );
   });
 });
