@@ -209,6 +209,11 @@ describe("cli usage errors", () => {
       // Like MCP, the command line refuses a limit below 1 (before asking Jira).
       expect(await main(["--board", "42", "--max-issues", "0"])).toBe(2);
       expect(String(err.mock.calls.at(-2)![0])).toContain('--max-issues needs a whole number of at least 1, got "0".');
+      // flow and explain take -o visual (not a diff format) and refuse the diff's formats themselves.
+      expect(await main(["flow", "-b", "42", "-o", "md"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain("flow prints text, visual or json");
+      expect(await main(["flow", "-b", "42", "--history", "0", "-o", "visual"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain("flow draws the history, and --history is 0");
     } finally {
       err.mockRestore();
     }

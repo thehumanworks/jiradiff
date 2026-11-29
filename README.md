@@ -92,6 +92,7 @@ jiradiff mcp                                               # MCP server on stdio
 jiradiff doctor -b 42                                      # check jiradiff's assumptions against your Jira
 jiradiff -b 42 --format json                               # for agents and scripts
 jiradiff explain APP-311 -b 42                             # where one card's time went
+jiradiff flow -b 42                                        # cards per column per day: where work piles up
 ```
 
 Run `jiradiff --help` for all options.
@@ -473,6 +474,43 @@ It is drawn for 60 to 160 columns.
 
 Limits: Flagged, blocked links and the assignee are known only from their changes. A flag or link set when the card was created, without a changelog entry, is not seen. The link text "is blocked by" is Jira's default; a site with other link names finds no `blocked_link`. Without a board, columns are statuses and a move back is a move to an earlier status category.
 
+## Cards per column: `jiradiff flow`
+
+`jiradiff flow [scope] [--until <time>] [--history <d>] [-o visual|text|json]` shows where work piles up, with no WIP limit needed in Jira. From the [flow history](#flow-history) it already reads (no other Jira request), it rebuilds per scope and per day the cards in each board column at the end of the day, and the cards that arrived in and left each column. Days end at midnight in `--tz` (default: the API user's Jira profile zone). It says what Jira recorded, never why.
+
+```
+$ jiradiff flow -b 42 -o text
+flow board:42 Team Board | asof 2026-11-26T21:00Z | days 2026-09-04..2026-11-26 (84, each to midnight Europe/London; the last to asof) | cards 150
+note cards in the scope now: cards that left it are missing from the past
+note To Do, Done: arrivals and departures only (cards that sat in a To Do or Done status since before the history are not read)
+weeks 12 ending 2026-09-10 2026-09-17 2026-09-24 2026-10-01 2026-10-08 2026-10-15 2026-10-22 2026-10-29 2026-11-05 2026-11-12 2026-11-19 2026-11-26
+columns: column | now | end of each week | arrived per week | left per week
+  To Do | - | - | 13 9 11 10 13 ? 13 9 9 10 9 9 | 10 13 8 13 9 ? 10 10 9 10 11 8
+  In Progress | 2 | 1 2 3 3 3 5 6 4 3 2 4 2 | 10 13 8 13 9 ? 10 10 9 10 11 8 | 16 12 7 13 9 ? 9 12 10 11 9 10
+  Review | 10 | 4 3 1 2 1 1 1 0 1 8 9 10 | 16 12 7 13 9 ? 9 12 10 11 9 10 | 12 13 9 12 10 ? 9 13 9 4 8 9
+  Done | - | - | 12 13 9 12 10 ? 9 13 9 4 8 9 | 0 0 0 0 0 ? 0 0 0 0 0 0
+unknown counts unknown 2026-10-09 to 2026-10-12 (changelog gap: ABC-3999)
+unknown arrivals and departures unknown 2026-10-09 to 2026-10-13 (changelog gap: ABC-3999)
+finding grew attention | Review | grew most: a mean of 2.4 cards at the end of each day in the first week (2026-09-04 to 2026-09-10), 7.3 in the last week (2026-11-20 to 2026-11-26), +4.9
+finding inflow attention | Review | more cards arrived than left on each of the last 4 days with moves (2026-11-23 to 2026-11-26; days without moves skipped): 6 in, 1 out, +5
+finding above_usual attention | Review | now 10 cards; usual 0 to 7 (10th to 90th percentile of 73 days before the last 7): above usual by 3
+finding usual | In Progress | now 2 cards; usual 2 to 5 (10th to 90th percentile of 73 days before the last 7): within or near the usual range
+```
+
+- **Which columns get counts.** Only columns whose statuses are all in progress (category "In Progress"). The history read holds every card in progress and every card whose status changed in the period, so those counts are complete. A card that sat in a To Do or Done status since before the history began is not read, so To Do and Done columns (and a column that mixes such statuses with in-progress ones) get their arrivals and departures only: for Done, the cards finished per day; a cumulative Done would dwarf the rest anyway. Without a board, each status is a column, To Do statuses first.
+- **A day** runs from midnight to midnight; a move at exactly midnight belongs to the day it ends. The first day is the first whole day after the history's start; the last ends at `--until` (today so far). A card created into a column arrives there; a move between two statuses of one column is no move. Each known day's count is the day before plus arrivals minus departures.
+- **Unknown, never guessed.** A gap in a card's changelog (a change that leaves a status the previous one did not enter) makes the counts unknown while it hides the card's status, and the arrivals and departures unknown on the days it spans. A history cut at `--history-max` makes every count unknown (a card left out may sit in progress) and the moves unknown before the oldest kept update. Unknown days are `?` in the text and the terminal, grey on the page, `null` in the JSON, and listed with the cards.
+- **What is missing.** The history is read with the scope's JQL as it matches now: cards that left the scope are missing from the past. A card in two scopes is counted in the first (its primary scope); the second says how many.
+- **Findings**, attention first, each with its evidence:
+  - **Grew most:** the in-progress column whose mean count over the last 7 days rose most against the first 7 days of the period (each week needs 4 known days). Flagged only at +3 cards or more **and** +50% or more.
+  - **More in than out:** an in-progress column where more cards arrived than left on each of the last 3 or more days with moves, up to the last day; days without moves are skipped, and a day where departures kept up, or an unknown day, ends the run. Always flagged.
+  - **Now against usual:** each counted column's count now against its usual range, the 10th to 90th percentile of its end-of-day counts on the days before the last 7 (at least 14 known days). Above or below only by 3 cards or more beyond the range, so small columns do not alarm; only above is flagged.
+- **Text for agents** (`-o text`; the default in a pipe): the lines always come in this order: `flow` (scope, `asof` in UTC, the days with their zone, cards), `note` lines (what the chart cannot show), `weeks` (7-day weeks counted back from the last day, by end date; the first may be shorter), one line per column with the count now, the count at the end of each week, and the arrivals and departures per week (`?` unknown, `-` not kept), `unknown` runs, and `finding` lines (`kind [attention] | column | evidence`). Jira text is cleaned as in `explain`.
+- **`-o json`** (`schemaVersion: 1`) has the daily series: per scope `days` (`date`, `start`, `end` with the zone's offset, `partial`), per column `counted`, `startCount` and the arrays `counts`, `arrived`, `left` (one entry per day, `null` unknown), `unknown` runs, `findings` with dates, `notes`, and the thresholds as `rules`.
+- **The picture** (`-o visual`, the default on a terminal; `--width`, `--color`, `--theme light` and `NO_COLOR` apply): one row of bars per in-progress column on one shared scale, two lines high, a cell per day (or per few days, to fit 60 to 160 columns), with the count now and the usual range at the right and `▲ above` when flagged; then a row of arrivals per day for To Do and Done; then the findings. `·` is none, `?` unknown, so it reads without colour.
+
+On `jiradiff serve` the page is `/flow` (linked from the report's flow section), the JSON `/api/flow` (`format=text` for the text), and MCP has `jira_flow`. The daily report's text and Markdown point to it in one line.
+
 ## Web view and API: `jiradiff serve`
 
 `jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
@@ -502,11 +540,13 @@ Limits: Flagged, blocked links and the assignee are known only from their change
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
 | `GET /explain?key=KEY&…` | Where one card's time went: the timeline as a heat map, the conditions as bands, the path, each column against the usual. HTML and CSS with inline SVG, no script. A form asks for another key |
 | `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`), followed by one `warning …` line per warning |
+| `GET /flow?…` | Cards per column per day over the history: the findings, a bar chart per in-progress column with its usual range, arrivals per day for To Do and Done. HTML and CSS with inline SVG, no script |
+| `GET /api/flow?…` | The same as JSON (the `flow -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
 
-In a served report, each issue's key links to its `/explain` page with the report's scope, `until`, `tz` and `history` (the window's start does not matter to it), and a "Jira ↗" link opens the issue in Jira. Query parameters for `/explain` and `/api/explain`: `key`, `board`, `filter`, `project`, `jql`, `where`, `view`, `until`, `tz`, `history`, `historyMax`. Errors are JSON `{ "error": "…" }` (HTML on the page) with status 400 for bad input (no key, a card outside the scope), 404 for a key that does not exist or that the API user cannot see, 502 for a Jira failure.
+In a served report, each issue's key links to its `/explain` page with the report's scope, `until`, `tz` and `history` (the window's start does not matter to it), and a "Jira ↗" link opens the issue in Jira. Query parameters for `/flow` and `/api/flow`: as for `/explain`, without `key`; errors have the same shapes. Query parameters for `/explain` and `/api/explain`: `key`, `board`, `filter`, `project`, `jql`, `where`, `view`, `until`, `tz`, `history`, `historyMax`. Errors are JSON `{ "error": "…" }` (HTML on the page) with status 400 for bad input (no key, a card outside the scope), 404 for a key that does not exist or that the API user cannot see, 502 for a Jira failure.
 
 Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, `history`, `historyMax`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
@@ -518,6 +558,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 |---|---|
 | `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
 | `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
+| `jira_flow` | Cards per column per day over the history: the scope, `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#cards-per-column-jiradiff-flow), with any warnings in a second text block) or `json` (the daily series) |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -698,7 +739,7 @@ Some assumptions cannot be tested without changing Jira, so the doctor only obse
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
    With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
-   The flow history (the usual time per column, slow cards, quick passes) is one more search per scope, and one bulk changelog read for the cards the window read did not fetch; see [Flow history](#flow-history). The diff and `jiradiff explain` read it.
+   The flow history (the usual time per column, slow cards, quick passes) is one more search per scope, and one bulk changelog read for the cards the window read did not fetch; see [Flow history](#flow-history). The diff, `jiradiff explain` and `jiradiff flow` read it.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -766,7 +807,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
-| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card (`bun run shot board\|diff\|explain`) |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, or of `flow` on the flow sample (`bun run shot board\|diff\|explain\|flow`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
@@ -783,6 +824,9 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
+| `src/columnflow.ts` | Cards per column per day (`jiradiff flow`): the daily counts, arrivals and departures rebuilt from the history, the unknown days, the findings; their text and JSON |
+| `src/render/flowchart.ts` | The flow chart for a terminal (`jiradiff flow -o visual`) |
+| `src/render/flowhtml.ts`, `flowcss.ts` | The flow chart page of `jiradiff serve` (`/flow`): inline SVG, and its stylesheet (hashed in the CSP) |
 | `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
 | `src/render/timeline.ts` | The explanation drawn: the timeline model (visits and gaps in time order, heat steps) and the terminal picture (`-o visual`, the viewer's `e`) |
 | `src/render/explainhtml.ts` | The explain page of `jiradiff serve` (`/explain`): heat map in HTML and inline SVG |

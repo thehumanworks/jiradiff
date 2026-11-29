@@ -15,7 +15,7 @@
 
 import { doneMoves, hasGap, percentile } from "./flow.ts";
 import { formatDuration, formatElapsed } from "./time.ts";
-import { statusSteps } from "./timeinstatus.ts";
+import { statusSteps, type StatusStep } from "./timeinstatus.ts";
 import type { BoardColumn, IssueRecord, StatusCategory, StatusInfo } from "./types.ts";
 
 export const DAY_MS = 86_400_000;
@@ -183,14 +183,8 @@ export function cardEvents(
     .map((s) => s.at);
 
   const inProgressAt = (t: number): boolean | null => {
-    if (created !== null && created > t) return false;
-    let i = -1;
-    while (i + 1 < all.length && all[i + 1]!.at <= t) i++;
-    if (i < 0 && created === null) return null;
-    const status = i >= 0 ? all[i]!.toId : initial;
-    const next = all[i + 1];
-    if (next && next.fromId !== status) return null; // a gap in the changelog hides the status at t
-    return isProgress(status);
+    const s = statusAt(issue, all, t);
+    return s === undefined ? false : s === null ? null : isProgress(s.id);
   };
 
   return {
@@ -200,6 +194,23 @@ export function cardEvents(
     started,
     inProgressAt,
   };
+}
+
+/**
+ * A card's status at `t`, replayed from `all` (its statusSteps): undefined before the card was
+ * created; null when unknown (a gap in the changelog hides it, or the creation time is unknown and
+ * `t` is before the first change); else the status id (null when Jira recorded none).
+ */
+export function statusAt(issue: IssueRecord, all: StatusStep[], t: number): { id: string | null } | null | undefined {
+  const created = Number.isFinite(issue.created) && issue.created > 0 ? issue.created : null;
+  if (created !== null && created > t) return undefined;
+  let i = -1;
+  while (i + 1 < all.length && all[i + 1]!.at <= t) i++;
+  if (i < 0 && created === null) return null;
+  const status = i >= 0 ? all[i]!.toId : (all[0]?.fromId ?? issue.status?.id ?? null);
+  const next = all[i + 1];
+  if (next && next.fromId !== status) return null; // a gap in the changelog hides the status at t
+  return { id: status };
 }
 
 /** The counts of one window (since, until]. */

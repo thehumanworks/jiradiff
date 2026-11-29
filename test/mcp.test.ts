@@ -52,6 +52,7 @@ describe("MCP protocol", () => {
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
       "jira_explain",
+      "jira_flow",
       "list_boards",
       "list_filters",
       "list_projects",
@@ -280,6 +281,24 @@ describe("MCP jira_diff with a history", () => {
     expect(lines[0]).toStartWith("warning a ");
     expect(lines[1]).toBe("warning c");
     for (const l of lines) expect(l).not.toMatch(/[\x00-\x1f\x7f]/);
+
+    // jira_flow: the text for agents by default, JSON on request; a card in two scopes is counted in the first.
+    const flow = async (args: Record<string, unknown>) => (await call(s, "jira_flow", args)) as any;
+    const flowText = (await flow({ jql: ["project = ABC"] })).result.content[0].text as string;
+    expect(flowText).toMatch(
+      /^flow jql:1 project = ABC \| asof .* \| days .*\(84, each to midnight UTC; the last to asof\) \| cards 11$/m,
+    );
+    expect(flowText).toMatch(/^ {2}In Progress \| 1 \| /m);
+    const two = JSON.parse(
+      (await flow({ jql: ["project = ABC", "project = ABC AND type = Bug"], format: "json" })).result.content[0].text,
+    );
+    expect(two.scopes.map((x: any) => [x.cards, x.elsewhere])).toEqual([
+      [11, 0],
+      [0, 11],
+    ]);
+    expect(two.scopes[1].notes).toContain("11 cards also in an earlier scope are counted there");
+    expect((await flow({ jql: ["project = ABC"], history: "0" })).result).toMatchObject({ isError: true });
+    expect((await flow({ jql: ["project = ABC"], format: "board" })).result.isError).toBe(true);
 
     // --history 0: no history read, no flow.
     calls.length = 0;

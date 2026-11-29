@@ -7,12 +7,15 @@
 //   nix develop -c bun run shot diff out.png --width 120 --height 40 --select ABC-103 --theme light
 //   nix develop -c bun run shot explain out.png --width 100     # jiradiff explain on a terminal (APP-311)
 //   nix develop -c bun run shot explain out.png --select APP-312 # a card with a forecast and a due date
+//   nix develop -c bun run shot flow out.png --width 120        # jiradiff flow on a terminal (the flow sample)
 
 import { parseArgs } from "node:util";
 import { Painter, strWidth } from "../src/render/ansi.ts";
+import { flowView } from "../src/render/flowchart.ts";
 import { explainView } from "../src/render/timeline.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
+import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
@@ -26,9 +29,9 @@ const { values: o, positionals } = parseArgs({
   },
 });
 const [view, out] = positionals;
-if ((view !== "board" && view !== "diff" && view !== "explain") || !out) {
+if (!["board", "diff", "explain", "flow"].includes(view ?? "") || !out) {
   console.error(
-    "usage: bun test/terminal-shot.ts board|diff|explain <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
+    "usage: bun test/terminal-shot.ts board|diff|explain|flow <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
   );
   process.exit(2);
 }
@@ -64,13 +67,13 @@ const viewer = new Viewer(report, new Painter("truecolor", theme), {
   split: null,
   context: 3,
   maxRows: 400,
-  mode: (view === "explain" ? "diff" : view) as ViewMode,
+  mode: (view === "explain" || view === "flow" ? "diff" : view) as ViewMode,
   extras,
 });
 
 // Step to the selected issue: the status bar's right end names the current one.
 let frame = viewer.frame(width, height);
-for (let i = 0; i < 50 && view !== "explain" && !frame.at(-1)!.includes(`${o.select} `); i++) {
+for (let i = 0; i < 50 && view !== "explain" && view !== "flow" && !frame.at(-1)!.includes(`${o.select} `); i++) {
   viewer.handle({ name: "tab" });
   frame = viewer.frame(width, height);
 }
@@ -80,6 +83,11 @@ if (view === "explain") {
     width,
     tz: "UTC",
   }).map((l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`);
+} else if (view === "flow") {
+  // What `jiradiff flow -b 1` prints on a terminal, every line padded to the width.
+  frame = flowView([flowSample()], new Painter("truecolor", theme), { width }).map(
+    (l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`,
+  );
 } else if (!frame.at(-1)!.includes(`${o.select} `))
   console.error(`warning: ${o.select} is not in the sample report; nothing is selected`);
 

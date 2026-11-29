@@ -7,6 +7,8 @@
 //   GET  /api/diff            the same report as JSON (the --format json shape)
 //   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
+//   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
+//   GET  /api/flow            the same as JSON; format=text gives the text for agents
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -20,10 +22,12 @@ import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
+import { columnFlowJson, columnFlowText, type ColumnFlow } from "./columnflow.ts";
 import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
 import { sanitize } from "./render/ansi.ts";
 import { renderExplainPage } from "./render/explainhtml.ts";
+import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import type { Report } from "./report.ts";
@@ -32,6 +36,7 @@ import {
   UsageError,
   envClient,
   isLastVisit,
+  loadColumnFlow,
   loadExplanation,
   loadReport,
   runLookup,
@@ -54,6 +59,14 @@ export interface Backend {
   pickers(): Promise<Pickers>;
   /** One card's explanation (`jiradiff explain`). Without it, the server reads Jira for it. */
   explain?(key: string, args: DiffArgs): Promise<Explained>;
+  /** Cards per column per day (`jiradiff flow`). Without it, the server reads Jira for it. */
+  flow?(args: DiffArgs): Promise<Charted>;
+}
+
+export interface Charted {
+  flows: ColumnFlow[];
+  tz: string;
+  warnings: string[];
 }
 
 export interface Explained {
@@ -271,6 +284,9 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache:
     explain(key, args) {
       return loadExplanation(key, args, o.config, log, makeClient, { historyCache });
     },
+    flow(args) {
+      return loadColumnFlow(args, o.config, log, makeClient, { historyCache });
+    },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
       if (command === "fields")
@@ -479,6 +495,13 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       backend.explain ? backend.explain(k, a) : loadExplanation(k, a, o.config, log, o.makeClient, { historyCache }),
     );
   };
+  /** The flow chart uses the same options as an explanation: the scope, until, the zone and the history. */
+  const flow = (args: DiffArgs): Promise<Charted> => {
+    const a = explainArgs(args);
+    return memo(JSON.stringify(["flow", a]), () =>
+      backend.flow ? backend.flow(a) : loadColumnFlow(a, o.config, log, o.makeClient, { historyCache }),
+    );
+  };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
@@ -577,6 +600,26 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/flow") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "json").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use json or text.`);
+          const x = await flow(argsFromQuery(q));
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              columnFlowText(x.flows) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
+          return json(res, 200, columnFlowJson(x.flows, x.tz, x.warnings));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (api) {
         const name = url.pathname.slice(5);
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
@@ -624,6 +667,34 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
               title: "Jira diff: where the time went",
               controls: form,
               body: `<p class="error" role="alert">${esc(f.message, true)}</p>`,
+            }),
+          );
+        }
+      }
+
+      if (url.pathname === "/flow") {
+        const args = argsFromQuery(url.searchParams);
+        const scope = queryFromArgs(explainArgs(args)).toString();
+        try {
+          const x = await flow(args);
+          return html(
+            res,
+            200,
+            renderFlowPage(x.flows, {
+              asNow: !(args.until ?? "").trim() || args.until!.trim().toLowerCase() === "now",
+              warnings: x.warnings,
+              reportHref: scope ? `/?${scope}` : "/",
+              apiHref: `/api/flow${scope ? `?${scope}` : ""}`,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: cards per column",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
             }),
           );
         }
@@ -733,6 +804,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           extras,
           controls: note + controlsHtml(args, p, views, false),
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
+          flowHref: `/flow?${queryFromArgs(explainArgs(args))}`,
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
