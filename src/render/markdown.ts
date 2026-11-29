@@ -14,7 +14,7 @@ import {
   timeSuffix,
   truncate,
 } from "./common.ts";
-import { flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
+import { dueFolded, flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
   brief: boolean;
@@ -44,6 +44,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   if (stalled) out.push(`- **Stalled:** ${esc(stalled.message)}`);
   const slow = d.attention.find((a) => a.code === "slow_for_column");
   if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
+  const due = d.attention.find((a) => a.code === "due_date_at_risk");
+  if (due) out.push(`- **Due risk:** ${esc(due.message)}`);
   if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow, dayOf(r)))}`);
   for (const c of d.changes) {
     const col = describeColumn(c, dayOf(r));
@@ -80,14 +82,17 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
   out.push(`**${summaryLine(r)}**`, "");
   for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
 
+  // Brief: due dates at risk folded to a line per risk (see dueFolded).
+  const folded = opts.brief ? dueFolded(report) : [];
   if (r.attention.length) {
     out.push("## Needs attention", "");
-    for (const a of r.attention) {
+    for (const f of folded) out.push(`- **${esc(f.label)}:** ${esc(f.text)}`);
+    for (const a of folded.length ? r.attention.filter((x) => x.code !== "due_date_at_risk") : r.attention) {
       out.push(
         `- **[${a.issueKey}](${a.url})** ${esc(a.message)} — ${esc(truncate(a.summary, 80))} (${esc(a.assignee ?? "Unassigned")})`,
       );
     }
-    for (const l of stalledMoreLines(r)) out.push(`- _${esc(l)}_`);
+    for (const l of stalledMoreLines(r, !folded.length)) out.push(`- _${esc(l)}_`);
     out.push("");
   }
   const flow = flowLines(r);

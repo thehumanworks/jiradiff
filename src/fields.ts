@@ -42,6 +42,8 @@ export const PSEUDO_FIELDS = {
   stalled: { key: "stalled", name: "Stalled", group: "workflow" as FieldGroup },
   /** The flow verdicts: the "slow_for_column" rule and the cards that passed a column quickly (needs --history). */
   slow: { key: "slow", name: "Slow", group: "workflow" as FieldGroup },
+  /** The due-date risk: the "due_date_at_risk" rule and the flow section's due dates (needs --history and `slow`). */
+  forecast: { key: "forecast", name: "Forecast", group: "workflow" as FieldGroup },
 };
 
 export function norm(s: string | undefined | null): string {

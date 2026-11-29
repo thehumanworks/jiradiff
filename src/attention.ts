@@ -2,6 +2,7 @@
 // explainable; the code is in the JSON output so agents can filter on it.
 
 import type { FieldChange, IssueDiff } from "./diff.ts";
+import type { DueRiskKind } from "./forecast.ts";
 import { norm } from "./fields.ts";
 import { daysBetween, formatElapsed } from "./time.ts";
 import { CALENDAR, type Clock } from "./workingtime.ts";
@@ -22,6 +23,8 @@ export const ATTENTION_RULES = {
     "In progress (status category In Progress) with no change or comment for --stalled-days days (default 5); checked only when the window ends now",
   slow_for_column:
     "In an in-progress column for longer than usual: its time there (all visits since it was last reopened) is above the 85th percentile and at least twice the median of the cards done in the --history period (default 12 weeks), and at least 4 hours; judged only where 10 or more done cards give a usual time. A stalled card that is also slow gets one stalled item, with the usual time added",
+  due_date_at_risk:
+    "Open with a due date that is over (overdue), before the time half of the comparable cards took (likely late), or before the time about 85% of them took (at risk); the comparable cards are those done in the --history period. Checked only when the window ends now",
 } as const;
 
 export type AttentionCode = keyof typeof ATTENTION_RULES;
@@ -30,6 +33,8 @@ export interface Attention {
   code: AttentionCode;
   message: string;
   field?: string;
+  /** due_date_at_risk only: overdue, likely_late or at_risk. */
+  risk?: DueRiskKind;
 }
 
 export interface AttentionContext {

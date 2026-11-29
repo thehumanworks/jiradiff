@@ -11,8 +11,10 @@ import {
   inProgressColumns,
   judgeColumnTime,
   usualPhrase,
+  type Baseline,
   type ColumnStats,
 } from "./flow.ts";
+import type { DueRiskKind, ForecastMethod } from "./forecast.ts";
 import { formatElapsed } from "./time.ts";
 import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
@@ -87,6 +89,64 @@ export interface ScopeFlow {
   fast: FlowCard[];
   /** Compared with before: this window against earlier windows of the same length (see trend.ts). Set by the report. */
   compare?: ScopeTrend;
+  /**
+   * Due dates: the open cards with a due date this scope judges (its primary cards), with their
+   * forecast and the risk to the due date, most at risk first (see `compareDue`). Set by the
+   * report when the window ends now and the pseudo-field `forecast` is selected.
+   */
+  due?: DueCard[];
+  /**
+   * False when due dates were not judged because the window ends in the past, though an open card
+   * of the scope has a due date (with `forecast` selected). Absent otherwise.
+   */
+  dueJudged?: false;
+}
+
+/** An open card with a due date: its forecast at the end of the window and the risk to the due date (see forecast.ts). */
+export interface DueCard {
+  issueKey: string;
+  summary: string;
+  url: string;
+  assignee: string | null;
+  /** The due date as Jira gives it (YYYY-MM-DD). */
+  dueDate: string;
+  /** The end of the due day in the Jira profile's zone; null for a due date that is not a calendar day. */
+  dueAt: number | null;
+  risk: DueRiskKind;
+  /** Why, in a few words: "due before p85". */
+  reason: string;
+  /** The due phrase: "due 6 Dec; half the comparable cards took until 8 Dec or later: likely late". */
+  message: string;
+  method: ForecastMethod;
+  /** The column the card is in at the end of the window. */
+  column: string;
+  lookAlikes: number;
+  stillOpen: number;
+  p50At: number | null;
+  p85At: number | null;
+  p50LowAt: number | null;
+  p85LowAt: number | null;
+}
+
+/** Most at risk first: overdue, likely late, at risk, unknown, on track. */
+export const DUE_RANK: Record<DueRiskKind, number> = {
+  overdue: 0,
+  likely_late: 1,
+  at_risk: 2,
+  unknown: 3,
+  on_track: 4,
+};
+
+/** The risks that get a due_date_at_risk attention item. */
+export const dueAtRisk = (risk: DueRiskKind): boolean => DUE_RANK[risk] <= DUE_RANK.at_risk;
+
+/** By risk (`DUE_RANK`), then the earliest due, then the key. */
+export function compareDue(
+  a: { risk: DueRiskKind; dueAt: number | null; issueKey: string },
+  b: { risk: DueRiskKind; dueAt: number | null; issueKey: string },
+): number {
+  const at = (x: { dueAt: number | null }): number => x.dueAt ?? Number.POSITIVE_INFINITY;
+  return DUE_RANK[a.risk] - DUE_RANK[b.risk] || at(a) - at(b) || a.issueKey.localeCompare(b.issueKey);
 }
 
 /** A judged card, with the issue it is about (the history's copy). */
@@ -149,7 +209,7 @@ export function scopeFlow(
   h: ScopeHistory,
   scope: Scope,
   o: ScopeFlowOptions,
-): { flow: ScopeFlow; slow: Judged[]; fast: Judged[]; usual: Judged[] } {
+): { flow: ScopeFlow; slow: Judged[]; fast: Judged[]; usual: Judged[]; baseline: Baseline } {
   const b = baseline(h.issues, scope, h.until, {
     statuses: o.statuses,
     since: h.since,
@@ -253,5 +313,6 @@ export function scopeFlow(
     slow,
     fast,
     usual,
+    baseline: b,
   };
 }

@@ -34,9 +34,10 @@ export interface Hunk {
 
 /**
  * N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity,
- * nothing changed), T slow (listed for its time in its column, nothing changed).
+ * nothing changed), T slow (listed for its time in its column, nothing changed), D due date at
+ * risk (listed for its forecast, nothing changed).
  */
-export type Letter = "N" | "M" | "J" | "L" | "S" | "T";
+export type Letter = "N" | "M" | "J" | "L" | "S" | "T" | "D";
 
 export interface IssueView {
   diff: IssueDiff;
@@ -254,7 +255,9 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
   const letter: Letter = d.unchanged
     ? d.stalled
       ? "S"
-      : "T"
+      : d.flow?.verdict === "slow"
+        ? "T"
+        : "D"
     : d.isNew
       ? "N"
       : d.leftScopeIds.length
@@ -444,6 +447,7 @@ export const LETTER_ROLE: Record<Letter, Role> = {
   L: "letterL",
   S: "attn",
   T: "attn",
+  D: "attn",
 };
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */
@@ -540,8 +544,9 @@ export interface VisualOptions extends ViewOptions, LayoutOptions {
 /** The whole report as a visual diff, for printing (the interactive viewer is in ../tui.ts). */
 export function renderVisual(report: Report, p: Painter, o: VisualOptions): string {
   const r = trimStalled(report);
-  if (r.mode === "log") return renderText(r, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
-  const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
+  // The untrimmed report, as in renderBoards: renderText trims it the same way, and folds and counts from all items.
+  if (r.mode === "log") return renderText(report, { color: p.on, brief: o.brief, textLines: 0, width: o.width });
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.summary.byScope) {

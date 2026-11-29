@@ -312,7 +312,7 @@ export interface DueRisk {
   dueDate: string;
   /**
    * The end of the due day in the zone (epoch ms): the first instant of the next day there. Done
-   * before it is on time. Null for a due date that is not a calendar day.
+   * by it, that instant included, is on time (see `dueRisk`). Null for a due date that is not a calendar day.
    */
   dueAt: number | null;
   /** Why, in a few words: "due before p85". */
@@ -458,6 +458,7 @@ function ofPhrase(f: Forecast, n: number, daySeconds?: number): string {
  * bounds that decided: "half the comparable cards took until 27 Nov or later, the slowest of them
  * until 3 Dec or later: at risk". "The slowest of them", not "the slowest 15%": at 14 cards the
  * cards at or above the interpolated 85th percentile are 2, under 15%. Never "will miss".
+ * A time exactly at `dueAt` (midnight after the due day) is on time, so it shows as the due day.
  * Sanitised here.
  */
 export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string {
@@ -472,7 +473,8 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
     unknown: "risk unknown",
   };
   if (risk.risk === "overdue") return `${due}; overdue`;
-  const day = (t: number | null): string => (t === null ? "-" : shortDay(t, timeZone));
+  const day = (t: number | null): string =>
+    t === null ? "-" : t === risk.dueAt && mo && d && MONTHS[mo - 1] ? `${d} ${MONTHS[mo - 1]}` : shortDay(t, timeZone);
   if (f.method === "none" || risk.dueAt === null) {
     const why =
       f.method !== "none"

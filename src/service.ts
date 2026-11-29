@@ -449,6 +449,7 @@ export async function load(
     untilIsNow,
     me: me.accountId,
     stalledDays,
+    jiraTimeZone: me.timeZone || "UTC",
     ...(working ? { working } : {}),
   };
   return {
