@@ -16,7 +16,12 @@ import {
 } from "../src/flow.ts";
 import { explainCard, explainText } from "../src/explain.ts";
 import { renderJson } from "../src/render/json.ts";
+import { Painter } from "../src/render/ansi.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { renderMarkdown } from "../src/render/markdown.ts";
 import { renderText } from "../src/render/text.ts";
+import { cardTimeline, explainView } from "../src/render/timeline.ts";
+import { Viewer } from "../src/tui.ts";
 import { buildReport } from "../src/report.ts";
 import type { IssueRecord, Scope } from "../src/types.ts";
 import { clockOf, parseWorkingDays, type WorkingTime } from "../src/workingtime.ts";
@@ -487,7 +492,7 @@ describe("working time, end to end", () => {
       hist(Date.parse("2026-11-27T15:00:00Z"), [statusItem("2", "3")]),
     ],
   });
-  const report = (working?: WorkingTime) =>
+  const report = (working?: WorkingTime, extra: IssueRecord[] = []) =>
     buildReport({
       site: "https://example.atlassian.net",
       mode: "net",
@@ -501,9 +506,9 @@ describe("working time, end to end", () => {
           scopeId: BOARD.id,
           since: until - 12 * 7 * 24 * H,
           until,
-          issues: [...doneCards, friday],
+          issues: [...doneCards, friday, ...extra],
           truncated: false,
-          issuesRead: 13,
+          issuesRead: 13 + extra.length,
           requests: 1,
         },
       ],
@@ -536,21 +541,66 @@ describe("working time, end to end", () => {
 
   test("working hours: a day is a working day of 8 hours, in the verdicts and in explain", () => {
     const nine = { ...monFri, hours: { start: "09:00", end: "17:00" } };
-    // Review stays now count 8 to 16 working hours, the Friday card 3 (2 on Friday, 1 on Monday): still not slow.
-    const r = report(nine);
-    expect(r.attention).toEqual([]);
+    // The done cards' Review stays cross a night: 8 to 15 working hours. Three more cross a weekend,
+    // Friday 15:00 to Monday 11:00: 4 working hours (68 on the calendar). Median 8h, one working day.
+    const weekend = [6, 13, 20].map((day, i) => {
+      const fri = Date.parse(`2026-11-${String(day).padStart(2, "0")}T15:00:00Z`);
+      return issue({
+        id: `w${i}`,
+        key: `ABC-${380 + i}`,
+        status: statuses.get("4")!,
+        created: fri - 2 * H,
+        histories: [
+          hist(fri - H, [statusItem("1", "2")]),
+          hist(fri, [statusItem("2", "3")]),
+          hist(fri + 68 * H, [statusItem("3", "4")]),
+        ],
+      });
+    });
+    // In Review from Monday 16 Nov 09:00: 81 working hours, slow; the Friday card's 3 is not.
+    const slow = issue({
+      id: "s",
+      key: "ABC-390",
+      status: statuses.get("3")!,
+      created: Date.parse("2026-11-12T09:00:00Z"),
+      histories: [
+        hist(Date.parse("2026-11-13T09:00:00Z"), [statusItem("1", "2")]),
+        hist(Date.parse("2026-11-16T09:00:00Z"), [statusItem("2", "3")]),
+      ],
+    });
+    const r = report(nine, [...weekend, slow]);
+    expect(r.flow![0]!.columns.find((c) => c.column === "Review")).toMatchObject({ n: 15, medianSeconds: 8 * 3600 });
+    // Durations and the usual range in days of 8 working hours.
+    expect(r.attention.map((a) => [a.issueKey, a.message])).toEqual([
+      ["ABC-390", "10d 1h in Review; usual 1d to 1d 3h"],
+    ]);
     expect(r.clock?.daySeconds).toBe(8 * 3600);
     const b = baseline([...doneCards, friday], BOARD, until, {
       statuses,
       since: until - 12 * 7 * 24 * H,
       clock: clockOf(nine),
     });
-    const text = explainText(explainCard(friday, b, BOARD.columns, until, statuses));
+    const e = explainCard(friday, b, BOARD.columns, until, statuses);
+    const text = explainText(e);
     expect(text).toContain(
       "\nclock working mon,tue,wed,thu,fri 09:00-17:00 UTC | 1d = 8h (durations and shares in working time",
     );
     // Started Friday 09:00: 8 working hours on Friday and 1 on Monday, so 1d 1h of 8-hour days.
     expect(text).toContain("| elapsed 1d 1h");
     expect(text).toContain("now Review since 2026-11-27T15:00Z (0d 3h)");
+    // The pictures: the visit's time is working time, and every output names the clock.
+    expect(cardTimeline(e)!.visits.find((v) => v.column === "Review")!.seconds).toBe(3 * 3600);
+    const label = "working time: Mon to Fri, 09:00 to 17:00 UTC; 1d = 8h of working time; holidays not known";
+    const none = new Painter("none", "dark");
+    expect(explainView(e, none, { width: 160, tz: "UTC" }).join("\n")).toContain(
+      `Durations in ${label}; the axis shows calendar time.`,
+    );
+    expect(renderMarkdown(r, { brief: false, textLines: 4 })).toContain(`\n_Durations in ${label}_\n`);
+    expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<p class="win muted">Durations in ${label}</p>`,
+    );
+    const extras = { counts: new Map(), cards: new Map(), warnings: [] };
+    const bar = new Viewer(r, none, { split: null, context: 3, maxRows: 400, mode: "diff", extras }).frame(160, 30)[0]!;
+    expect(bar).toContain("(24h calendar; durations in working time, 1d = 8h)");
   });
 });

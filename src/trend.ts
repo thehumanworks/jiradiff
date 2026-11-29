@@ -514,7 +514,10 @@ export function trendHeading(t: ScopeTrend): string {
     t.strideMs === t.windowMs
       ? `the ${n} ${len} windows before it`
       : `${n} earlier ${len} windows at the same time of the week`;
-  return `the last ${len} against ${what}; usual = lowest to highest${t.truncated ? "; history cut at --history-max" : ""}`;
+  // With a working clock the windows are still calendar time; only the cycle times are working time.
+  const clock = t.daySeconds === undefined ? "" : " of calendar time";
+  const cycle = t.daySeconds === undefined ? "" : "; cycle times in working time";
+  return `the last ${len}${clock} against ${what}${cycle}; usual = lowest to highest${t.truncated ? "; history cut at --history-max" : ""}`;
 }
 
 /** The measures with no notable change (within the usual range, or beyond it by less than the minimum change), folded into one line: "started 5 (usual 3 to 9) · ...". */

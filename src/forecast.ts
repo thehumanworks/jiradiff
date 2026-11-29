@@ -71,6 +71,11 @@ export interface Forecast {
   asof: number;
   /** What the numbers rest on, in plain words. */
   note: string;
+  /**
+   * Only in working time: the times were found by adding working time, so one exactly at
+   * midnight is the end of the working day before, and shows as that day (see `shortDay`).
+   */
+  working?: true;
 }
 
 export interface ForecastOptions {
@@ -156,6 +161,18 @@ export function forecastCard(
   now: number,
   statuses: Map<string, StatusInfo>,
   o: ForecastOptions = {},
+): Forecast | null {
+  const f = forecastOn(issue, b, columns, now, statuses, o);
+  return f && b.clock?.working ? { ...f, working: true } : f;
+}
+
+function forecastOn(
+  issue: IssueRecord,
+  b: Baseline,
+  columns: BoardColumn[] | undefined,
+  now: number,
+  statuses: Map<string, StatusInfo>,
+  o: ForecastOptions,
 ): Forecast | null {
   const minCards = o.minCards ?? b.minCards;
   const clock = b.clock ?? CALENDAR;
@@ -404,9 +421,13 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "30 Nov" in the zone. */
-function shortDay(t: number, timeZone: string): string {
-  const p = zonedParts(t, timeZone);
+/**
+ * "30 Nov" in the zone. In working time (`working`), a time exactly at midnight closes the day
+ * before: done by the end of Monday is "by 30 Nov" (the Monday), not the Tuesday.
+ */
+function shortDay(t: number, timeZone: string, working?: true): string {
+  let p = zonedParts(t, timeZone);
+  if (working && p.hour === 0 && p.minute === 0 && p.second === 0 && t % 1000 === 0) p = zonedParts(t - 1, timeZone);
   return `${p.day} ${MONTHS[p.month - 1]}`;
 }
 
@@ -425,20 +446,20 @@ export function forecastPhrase(f: Forecast, timeZone: string, daySeconds?: numbe
   if (f.method === "none")
     return f.note === NO_HISTORY_NOTE ? "Not enough history to forecast" : `No forecast: ${clean(f.note)}`;
   if (f.method === "rough") {
-    const [a, b] = [shortDay(f.p50At!, timeZone), shortDay(f.p85At!, timeZone)];
+    const [a, b] = [shortDay(f.p50At!, timeZone, f.working), shortDay(f.p85At!, timeZone, f.working)];
     return `Rough estimate from usual times, too few look-alike cards (${f.lookAlikes + f.stillOpen}): about ${a}${a === b ? "" : `, allow until ${b}`}`;
   }
   const n = f.lookAlikes + f.stillOpen;
   const open = f.stillOpen ? ` (${f.stillOpen} still open)` : "";
   // An unknown percentile: every done look-alike was done by laterThanAt, the open ones not.
   const counts = f.lookAlikes
-    ? `only ${f.lookAlikes} of ${n} were done by ${shortDay(f.laterThanAt ?? f.asof, timeZone)}`
+    ? `only ${f.lookAlikes} of ${n} were done by ${f.laterThanAt === null ? shortDay(f.asof, timeZone) : shortDay(f.laterThanAt, timeZone, f.working)}`
     : `none of ${n} is done yet`;
   if (!f.lookAlikes) return `${ofPhrase(f, n, daySeconds)}, ${counts} (all still open)`;
   const said =
     f.p50At === null
       ? counts
-      : `half were done by ${shortDay(f.p50At, timeZone)}${f.p85At === null ? `, and ${counts}` : ` and about 85% by ${shortDay(f.p85At, timeZone)}`}`;
+      : `half were done by ${shortDay(f.p50At, timeZone, f.working)}${f.p85At === null ? `, and ${counts}` : ` and about 85% by ${shortDay(f.p85At, timeZone, f.working)}`}`;
   return `${ofPhrase(f, n, daySeconds)}, ${said}${open}`;
 }
 
@@ -474,7 +495,11 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
   };
   if (risk.risk === "overdue") return `${due}; overdue`;
   const day = (t: number | null): string =>
-    t === null ? "-" : t === risk.dueAt && mo && d && MONTHS[mo - 1] ? `${d} ${MONTHS[mo - 1]}` : shortDay(t, timeZone);
+    t === null
+      ? "-"
+      : t === risk.dueAt && mo && d && MONTHS[mo - 1]
+        ? `${d} ${MONTHS[mo - 1]}`
+        : shortDay(t, timeZone, f.working);
   if (f.method === "none" || risk.dueAt === null) {
     const why =
       f.method !== "none"

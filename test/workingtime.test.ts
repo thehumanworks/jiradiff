@@ -91,6 +91,13 @@ describe("working time", () => {
     // Pacific/Apia skipped Friday 30 December 2011: Thursday 29 runs straight into Saturday 31.
     const apia = week("Pacific/Apia", null, parseWorkingDays("mon-sun"));
     expect(apia.between(at("2011-12-29 00:00", "Pacific/Apia"), at("2011-12-31 12:00", "Pacific/Apia"))).toBe(36 * H);
+    // The skipped Friday has no working time; Thursday keeps its 24 hours.
+    const apiaOn = (d: string) => week("Pacific/Apia", null, parseWorkingDays(d));
+    const [a29, a31] = [at("2011-12-29 00:00", "Pacific/Apia"), at("2011-12-31 12:00", "Pacific/Apia")];
+    expect([apiaOn("thu").between(a29, a31), apiaOn("fri").between(a29, a31)]).toEqual([24 * H, 0]);
+    // Santiago skips midnight: Sunday 6 Sep 2026 begins at 01:00 (04:00 UTC), not at Saturday 23:00.
+    const santiagoSunday = week("America/Santiago", null, parseWorkingDays("sun"));
+    expect(santiagoSunday.between(Date.parse("2026-09-05T16:00:00Z"), Date.parse("2026-09-06T15:00:00Z"))).toBe(11 * H);
     // Sunday to Thursday, as in Israel.
     const il = week("Asia/Jerusalem", null, parseWorkingDays("sun-thu"));
     expect(il.between(at("2026-11-27 00:00", "Asia/Jerusalem"), at("2026-11-30 00:00", "Asia/Jerusalem"))).toBe(D);
@@ -126,6 +133,19 @@ describe("working time", () => {
     });
     expect(s({}, { workingDays: "sun-thu" })?.days).toEqual(["mon", "tue", "wed", "thu", "sun"]);
     expect(s({ "working-days": "off" }, { workingDays: "sun-thu", workingHours: "9-17" })).toBeUndefined();
+    // The zone: the option, then the config; without either the Jira profile's (set in load).
+    const zoned = { workingTimezone: "Europe/Paris" };
+    expect(s({ "working-days": "mon-fri", "working-tz": "Asia/Tokyo" }, zoned)?.timezone).toBe("Asia/Tokyo");
+    expect(s({ "working-days": "mon-fri", tz: "Asia/Tokyo" }, zoned)?.timezone).toBe("Europe/Paris");
+    // Hours or days on the command line win over "off" in the config or the view.
+    expect(s({ "working-hours": "9-17" }, { workingDays: "off" })).toEqual({
+      days: parseWorkingDays("mon-fri"),
+      hours: nineToFive,
+    });
+    expect(s({ "working-days": "mon-fri" }, { workingHours: "off" })?.hours).toBeNull();
+    const offView = { views: { v: { boards: [1], workingDays: "off" } } };
+    expect(s({ view: "v", "working-hours": "9-17" }, offView)?.hours).toEqual(nineToFive);
+    expect(s({ view: "v" }, { ...offView, workingHours: "9-17" })).toBeUndefined();
     expect(() => s({ "working-days": "mon-fri", "working-tz": "Mars/Base" })).toThrow(/Unknown time zone/);
   });
 });

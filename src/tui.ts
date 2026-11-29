@@ -706,7 +706,7 @@ export class Viewer {
     const r = this.report;
     const tz = r.window.timezone;
     const scopes = r.scopes.map((s) => s.title).join(", ");
-    const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)}${r.clock ? `; ${workingShort(r.clock)}` : ""})`;
+    const window = `${formatDateTime(r.window.since, tz)} → ${formatDateTime(r.window.until, tz)} (${formatDuration(r.window.until - r.window.since)}${r.clock ? ` calendar; ${workingShort(r.clock)}` : ""})`;
     const right = ` ${plural(r.summary.issues, "issue")} · ${r.summary.attention} need attention `;
     const tab = (name: string, mode: ViewMode): Part =>
       this.mode === mode ? [`[${name}]`, "selKey"] : [` ${name} `, "bar"];

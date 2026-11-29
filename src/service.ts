@@ -194,11 +194,12 @@ export function stalledDaysToCheck(
   selector: FieldSelector,
   untilIsNow: boolean,
   warnings: string[],
+  working = false,
 ): number {
   if (!days || !selector(PSEUDO_FIELDS.stalled)) return 0;
   if (!untilIsNow) {
     warnings.push(
-      `Stalled work (no activity for ${days} days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`,
+      `Stalled work (no activity for ${days} ${working ? "working " : ""}days) is checked only when the window ends now: Jira tells when an issue was last updated, not whether it was updated before --until.`,
     );
     return 0;
   }
@@ -208,13 +209,16 @@ export function stalledDaysToCheck(
 /**
  * The working week from the options: --working-days (default mon-fri when only hours are given;
  * "off" for calendar time), --working-hours, --working-tz; each falls back to the view, then the
- * top level of the config file. Undefined: calendar time.
+ * top level of the config file. Undefined: calendar time. Working hours given on the command line
+ * win over working days "off" from the config (the days are then mon-fri).
  */
 export function workingFrom(args: DiffArgs, view: ViewConfig, config: FileConfig): Settings["working"] {
-  const days = args["working-days"] ?? optString(view.workingDays ?? config.workingDays);
-  const hours = args["working-hours"] ?? optString(view.workingHours ?? config.workingHours);
-  const zone = args["working-tz"] ?? view.workingTimezone ?? config.workingTimezone;
   const off = (v: string | undefined): boolean => v !== undefined && /^(off|none|calendar)$/i.test(v.trim());
+  const cliHours = args["working-hours"];
+  let days = args["working-days"] ?? optString(view.workingDays ?? config.workingDays);
+  if (args["working-days"] === undefined && off(days) && cliHours !== undefined && !off(cliHours)) days = undefined;
+  const hours = cliHours ?? optString(view.workingHours ?? config.workingHours);
+  const zone = args["working-tz"] ?? view.workingTimezone ?? config.workingTimezone;
   if (off(days) || (days === undefined && (hours === undefined || off(hours)))) return undefined;
   return {
     days: parseWorkingDays(days ?? "mon-fri"),
@@ -351,6 +355,8 @@ export async function load(
   opts: LoadOptions = {},
 ): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
+  if (!settings.working && args["working-tz"] !== undefined)
+    log("--working-tz has no effect without --working-days or --working-hours: durations are calendar time.");
   positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
   if (isLastVisit(settings.sinceSpec)) {
     throw new UsageError(
@@ -380,7 +386,7 @@ export async function load(
     defaultExclude: settings.defaultExclude,
   });
   const untilIsNow = until >= now;
-  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings);
+  const stalledDays = stalledDaysToCheck(settings.stalledDays, selector, untilIsNow, warnings, !!settings.working);
   // Working time is the team's: in the zone given for it, else the Jira profile's (not --tz, which is only for display).
   const working: WorkingTime | undefined = settings.working
     ? { ...settings.working, timezone: settings.working.timezone ?? assertTimeZone(me.timeZone || "UTC") }

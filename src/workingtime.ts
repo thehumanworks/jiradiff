@@ -184,7 +184,7 @@ export function workingFromJson(j: WorkingJson | null | undefined): WorkingTime 
 
 /** Short, for a status bar, where the full label (workingLabel) would be cut: "working time, 1d = 8h". */
 export function workingShort(j: WorkingJson): string {
-  return `working time, 1d = ${hoursLabel(j.daySeconds * 1000)}`;
+  return `durations in working time, 1d = ${hoursLabel(j.daySeconds * 1000)}`;
 }
 
 export function workingJson(w: WorkingTime): WorkingJson {
