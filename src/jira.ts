@@ -28,6 +28,14 @@ export class JiraError extends Error {
   }
 }
 
+/** A request the fetch function refused to send (the doctor's read-only guard). Never retried. */
+export class RequestRefused extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RequestRefused";
+  }
+}
+
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export interface ClientOptions {
@@ -187,6 +195,8 @@ export class JiraClient {
   private readonly maxRetries: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private bulkChangelogUnsupported = false;
+  /** Requests sent so far, retries included: to tell what a read cost. */
+  requests = 0;
 
   constructor(creds: JiraCredentials, opts: ClientOptions = {}) {
     this.baseUrl = creds.baseUrl.replace(/\/+$/, "");
@@ -205,6 +215,7 @@ export class JiraClient {
     const url = `${this.baseUrl}${path}`;
     for (let attempt = 0; ; attempt++) {
       this.log(`${method} ${path.split("?")[0]}${attempt ? ` (retry ${attempt})` : ""}`);
+      this.requests++;
       let res: Response;
       try {
         res = await this.fetchFn(url, {
@@ -217,6 +228,7 @@ export class JiraClient {
           body: body === undefined ? undefined : JSON.stringify(body),
         });
       } catch (err) {
+        if (err instanceof RequestRefused) throw err;
         if (attempt >= this.maxRetries) throw new JiraError(`Cannot reach Jira at ${this.baseUrl}: ${String(err)}`, 0);
         await this.sleep(1000 * 2 ** attempt);
         continue;
@@ -433,6 +445,11 @@ export class JiraClient {
         return { issues: issues.slice(0, max), truncated: Boolean(nextPageToken) || issues.length > max };
     } while (nextPageToken);
     return { issues, truncated: false };
+  }
+
+  /** True once the bulk changelog endpoint was refused: changelogs then cost one request (or more) per issue. */
+  get changelogFallback(): boolean {
+    return this.bulkChangelogUnsupported;
   }
 
   /** Full changelog per issue id. Uses the bulk endpoint, and falls back to one request per issue. */

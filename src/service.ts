@@ -1,7 +1,17 @@
 // What the command line, the web server and the MCP server share: turning options into a
 // report (scope, window, fields), and the lookups that list boards, filters, projects and more.
 
-import { collect, collectBoardExtras, type BoardExtras } from "./collect.ts";
+import {
+  DEFAULT_HISTORY_MAX,
+  DEFAULT_HISTORY_MS,
+  collect,
+  collectBoardExtras,
+  collectCard,
+  collectHistory,
+  type BoardExtras,
+  type HistoryCache,
+  type ScopeHistory,
+} from "./collect.ts";
 import { UsageError } from "./errors.ts";
 import { credentialsFromEnv, type FileConfig, type ViewConfig } from "./config.ts";
 import type { DiffContext } from "./diff.ts";
@@ -18,8 +28,10 @@ import {
   type FieldGroup,
   type FieldSelector,
 } from "./fields.ts";
+import { explainCard, type CardExplanation } from "./explain.ts";
+import { baseline } from "./flow.ts";
 import { didYouMean, suggest } from "./suggest.ts";
-import { JiraClient } from "./jira.ts";
+import { JiraClient, JiraError } from "./jira.ts";
 import {
   boardsListing,
   filtersListing,
@@ -32,7 +44,7 @@ import {
 } from "./discover.ts";
 import { buildReport, type Mode, type Report } from "./report.ts";
 import { resolveScopes, scopeTitle } from "./scope.ts";
-import { assertTimeZone, formatDateTime, parseTime } from "./time.ts";
+import { assertTimeZone, formatDateTime, parseDuration, parseTime } from "./time.ts";
 import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
 
 /** The options a diff or a lookup takes, named as on the command line. */
@@ -57,6 +69,8 @@ export interface DiffArgs {
   display?: string;
   "max-issues"?: string;
   "stalled-days"?: string;
+  history?: string;
+  "history-max"?: string;
   "all-cards"?: boolean;
   details?: boolean;
   all?: boolean;
@@ -127,9 +141,36 @@ export interface Settings {
   display: Display;
   /** The stalled rule's days without activity; 0 turns it off. */
   stalledDays: number;
+  /** How far back the history read goes, in milliseconds; 0 turns it off. */
+  history: number;
+  /** Cards per scope the history read takes at most. */
+  historyMax: number;
 }
 
 export const DEFAULT_STALLED_DAYS = 5;
+
+/**
+ * Whether the diff reads the history (see `collectHistory`). Off until a part of the report uses
+ * it, so that the read costs nothing yet; `load` callers can also ask for it with `needsHistory`.
+ */
+export const HISTORY_IN_DIFF = false;
+
+const HISTORY_MIN_MS = 3_600_000;
+const HISTORY_MAX_MS = 10 * 365 * 86_400_000;
+
+/** `--history`: a duration such as 12w or 84d, from 1 hour to 10 years, or 0 for off. */
+export function historyMs(v: string | undefined): number {
+  if (v === undefined) return DEFAULT_HISTORY_MS;
+  let ms: number;
+  try {
+    ms = parseDuration(v);
+  } catch (err) {
+    throw new UsageError(`--history: ${(err as Error).message}`);
+  }
+  if (ms !== 0 && !(Number.isFinite(ms) && ms >= HISTORY_MIN_MS && ms <= HISTORY_MAX_MS))
+    throw new UsageError(`--history needs a duration from 1h to 10 years (520w), or 0 for off; got "${v}".`);
+  return ms;
+}
 
 /**
  * The days the stalled rule checks, or 0 when it is not checked: turned off (0), not selected by
@@ -213,6 +254,8 @@ export function settingsFrom(args: DiffArgs, config: FileConfig, needScope: bool
       "--stalled-days",
       DEFAULT_STALLED_DAYS,
     ),
+    history: historyMs(args.history ?? optString(view.history ?? config.history)),
+    historyMax: positiveInt(args["history-max"], "--history-max", DEFAULT_HISTORY_MAX, 1),
   };
 }
 
@@ -253,6 +296,15 @@ export interface Loaded {
   ctx: DiffContext;
   now: number;
   settings: Settings;
+  /** The history read per scope; absent when it did not run (off, or nothing needs it). */
+  history?: ScopeHistory[];
+}
+
+export interface LoadOptions {
+  /** Read the history (when --history is not 0). Default: `HISTORY_IN_DIFF`. */
+  needsHistory?: boolean;
+  /** serve keeps the history in memory between reports. */
+  historyCache?: HistoryCache;
 }
 
 export async function load(
@@ -260,6 +312,7 @@ export async function load(
   config: FileConfig,
   log: (s: string) => void,
   makeClient: ClientFactory = envClient(args, log),
+  opts: LoadOptions = {},
 ): Promise<Loaded> {
   const settings = settingsFrom(args, config, true);
   positiveInt(args["max-issues"], "--max-issues", 2000, 1); // Refuse 0 before asking Jira anything.
@@ -301,6 +354,31 @@ export async function load(
   });
   warnings.push(...collected.warnings);
 
+  let history: ScopeHistory[] | undefined;
+  if ((opts.needsHistory ?? HISTORY_IN_DIFF) && settings.history > 0) {
+    const h = await collectHistory(
+      client,
+      scopes,
+      {
+        until,
+        historyMs: settings.history,
+        jiraTimeZone: me.timeZone || "UTC",
+        historyMax: settings.historyMax,
+        cache: opts.historyCache,
+        untilIsNow,
+        accountId: me.accountId,
+      },
+      collected.issues,
+    );
+    history = h.histories;
+    warnings.push(...h.warnings);
+    if (args.verbose)
+      for (const s of history)
+        log(
+          `History ${s.scopeId}: ${s.issues.length} cards, ${s.requests} requests${s.cached ? ` (${s.cached} from cache)` : ""}`,
+        );
+  }
+
   const fieldsKnown = selectableFields(fieldList);
   for (const [flag, tokens] of [
     ["--fields", settings.include ?? []],
@@ -331,7 +409,17 @@ export async function load(
     me: me.accountId,
     stalledDays,
   };
-  return { client, tz, scopes, issues: collected.issues, warnings, ctx, now, settings };
+  return {
+    client,
+    tz,
+    scopes,
+    issues: collected.issues,
+    warnings,
+    ctx,
+    now,
+    settings,
+    ...(history ? { history } : {}),
+  };
 }
 
 export interface LoadedReport {
@@ -339,6 +427,8 @@ export interface LoadedReport {
   settings: Settings;
   /** Fetches what the board view needs: counts per column, or every card with --all-cards. */
   boardExtras: () => Promise<BoardExtras>;
+  /** The history read per scope, when it ran (see `Loaded.history`). Not in the report yet. */
+  history?: ScopeHistory[];
 }
 
 export async function loadReport(
@@ -346,8 +436,9 @@ export async function loadReport(
   config: FileConfig,
   log: (s: string) => void,
   makeClient?: ClientFactory,
+  opts: LoadOptions = {},
 ): Promise<LoadedReport> {
-  const l = await load(args, config, log, makeClient);
+  const l = await load(args, config, log, makeClient, opts);
   const report = buildReport({
     site: l.client.baseUrl,
     mode: l.settings.mode,
@@ -366,7 +457,54 @@ export async function loadReport(
     report.warnings.push(...extras.warnings);
     return extras;
   };
-  return { report, settings: l.settings, boardExtras };
+  return { report, settings: l.settings, boardExtras, ...(l.history ? { history: l.history } : {}) };
+}
+
+/**
+ * `jiradiff explain KEY`: the scope with its history, the scope's baseline, and the card's
+ * explanation at --until. The card comes from the window read (with comments), else from the
+ * history read (one search for its comments, which also checks the scope), else from one search
+ * and its changelog. The first scope that holds the card is used.
+ */
+export async function loadExplanation(
+  key: string,
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ explanation: CardExplanation; tz: string; warnings: string[] }> {
+  const k = key.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k))
+    throw new UsageError(`explain needs an issue key such as APP-311, got "${key}".`);
+  // The stalled read adds nothing the explanation uses.
+  const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
+  for (const scope of l.scopes) {
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    const fromHistory = h?.issues.find((i) => i.key === k);
+    const fromWindow = l.issues.find((i) => i.key === k && i.inScopeIds.includes(scope.id));
+    const card = fromWindow
+      ? { ...fromWindow, dueDate: fromHistory?.dueDate ?? fromWindow.dueDate ?? null }
+      : await collectCard(l.client, scope, k, fromHistory?.histories);
+    if (!card) continue;
+    const b = baseline(h?.issues ?? [], scope, l.ctx.until, {
+      statuses: l.ctx.statuses,
+      since: h?.since ?? l.ctx.until,
+      truncated: h?.truncated,
+    });
+    const explanation = explainCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses, { scopeLabel: scope.label });
+    return { explanation, tz: l.tz, warnings: l.warnings };
+  }
+  try {
+    await l.client.request("GET", `/rest/api/3/issue/${encodeURIComponent(k)}?fields=summary`);
+  } catch (err) {
+    if (err instanceof JiraError && err.status === 404)
+      throw new Error(`${k} does not exist, or the API user cannot see it.`);
+    throw err;
+  }
+  throw new UsageError(
+    `${k} is not in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}. Give the board, filter or project that holds it, e.g. -p ${k.split("-")[0]}.`,
+  );
 }
 
 export async function runChangedFields(
