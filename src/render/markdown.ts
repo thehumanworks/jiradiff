@@ -3,6 +3,7 @@
 import type { IssueDiff } from "../diff.ts";
 import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
+import { riskSegments } from "../risksummary.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
   clockLine,
@@ -89,7 +90,16 @@ export function renderMarkdown(raw: Report, opts: MarkdownOptions): string {
   ];
   const clock = clockLine(r);
   if (clock) out.push(`_Durations in ${esc(clock)}_`, "");
-  out.push(`**${summaryLine(r)}**`, "");
+  // The risk summary, its cards linked as elsewhere.
+  const url = (key: string): string =>
+    report.issues.find((d) => d.key === key)?.url ?? `${r.site}/browse/${encodeURIComponent(key)}`;
+  for (const l of r.summary.risk) {
+    const text = riskSegments(l)
+      .map((s) => (s.key ? `[${esc(s.key)}](${url(s.key)})` : esc(s.text)))
+      .join("");
+    out.push(`**${esc(l.label)}:** ${text}  `);
+  }
+  out.push("", `**${summaryLine(r)}**`, "");
   for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
 
   // Brief: due dates at risk folded to a line per risk (see dueFolded).

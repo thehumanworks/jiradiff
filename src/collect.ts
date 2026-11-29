@@ -25,6 +25,57 @@ export interface CollectOptions {
 export interface Collected {
   issues: IssueRecord[];
   warnings: string[];
+  /** The scopes whose reads did not all come back whole (see ScopeReads); empty when every read did. */
+  reads: ScopeReads[];
+}
+
+/** A read that did not come back whole: it failed (and was skipped), or it was cut at a limit. */
+export type ReadState = "failed" | "truncated";
+
+/**
+ * Per scope, the reads that did not come back whole, each of them with a warning too. A read that
+ * fails outright (the window read, the board configuration, a changelog) stops the run instead.
+ * The report keeps these (`Report.reads`) so that the risk summary never reads as clear over them.
+ */
+export interface ScopeReads {
+  scopeId: string;
+  /** The window read (issues changed in the window), cut at --max-issues. */
+  search?: "truncated";
+  /** The read for issues that may have left the scope. */
+  left?: ReadState;
+  /** The stalled read (in-progress issues with no update), cut at --max-issues keeps the oldest. */
+  stalled?: ReadState;
+  /** The history read: cut at --history-max, or failed (the scope then has no history). */
+  history?: ReadState;
+}
+
+type ReadKind = Exclude<keyof ScopeReads, "scopeId">;
+
+/** Records reads that did not come back whole, in scope order. */
+export class ReadLog {
+  private readonly byScope = new Map<string, ScopeReads>();
+  mark(scopeId: string, kind: ReadKind, state: ReadState): void {
+    const r = this.byScope.get(scopeId) ?? { scopeId };
+    // A failure outranks a cut.
+    if (r[kind] !== "failed") (r as Record<ReadKind, ReadState>)[kind] = state;
+    this.byScope.set(scopeId, r);
+  }
+  list(order: string[]): ScopeReads[] {
+    return order.flatMap((id) => {
+      const r = this.byScope.get(id);
+      return r ? [r] : [];
+    });
+  }
+}
+
+/** Two lists of ScopeReads as one, in scope order. */
+export function mergeReads(order: string[], ...lists: ScopeReads[][]): ScopeReads[] {
+  const log = new ReadLog();
+  for (const list of lists)
+    for (const r of list)
+      for (const [k, v] of Object.entries(r))
+        if (k !== "scopeId" && v) log.mark(r.scopeId, k as ReadKind, v as ReadState);
+  return log.list(order);
 }
 
 interface Candidate {
@@ -78,6 +129,7 @@ export function leftScopeJql(scope: Scope, updatedClause: string): string | null
 
 export async function collect(client: JiraClient, scopes: Scope[], opts: CollectOptions): Promise<Collected> {
   const warnings: string[] = [];
+  const reads = new ReadLog();
   const updatedClause = updatedSinceJql(opts.since, opts.jiraTimeZone);
   const byId = new Map<string, Candidate>();
   const add = (raw: RawIssue, scopeId: string, left: boolean): Candidate => {
@@ -93,6 +145,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
   for (const scope of scopes) {
     const res = await client.search(andJql(scope.jql, updatedClause), SEARCH_FIELDS, opts.maxIssues);
     if (res.truncated) {
+      reads.mark(scope.id, "search", "truncated");
       warnings.push(
         `${scope.label}: more than ${opts.maxIssues} issues changed; only the first ${opts.maxIssues} are included. Use --max-issues to raise the limit.`,
       );
@@ -105,12 +158,14 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
       try {
         const out = await client.search(outJql, SEARCH_FIELDS, opts.maxIssues);
         if (out.truncated) {
+          reads.mark(scope.id, "left", "truncated");
           warnings.push(
             `${scope.label}: more than ${opts.maxIssues} issues outside the scope changed since the start of the window; only the first ${opts.maxIssues} were checked for having left it. Use a more recent window or raise --max-issues.`,
           );
         }
         for (const raw of out.issues) add(raw, scope.id, true);
       } catch (err) {
+        reads.mark(scope.id, "left", "failed");
         warnings.push(`${scope.label}: could not look for issues that left the board (${(err as Error).message}).`);
       }
     }
@@ -124,12 +179,14 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
           opts.maxIssues,
         );
         if (st.truncated) {
+          reads.mark(scope.id, "stalled", "truncated");
           warnings.push(
             `${scope.label}: more than ${opts.maxIssues} in-progress issues had no update for ${opts.stalledDays} days; only the ${opts.maxIssues} with the oldest update were checked for stalled work. Use --max-issues to raise the limit.`,
           );
         }
         for (const raw of st.issues) add(raw, scope.id, false).stalled.add(scope.id);
       } catch (err) {
+        reads.mark(scope.id, "stalled", "failed");
         warnings.push(`${scope.label}: could not look for stalled work (${(err as Error).message}).`);
       }
     }
@@ -155,7 +212,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
     });
   });
 
-  return { issues, warnings };
+  return { issues, warnings, reads: reads.list(scopes.map((s) => s.id)) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -313,8 +370,9 @@ export async function collectHistory(
   scopes: Scope[],
   opts: HistoryOptions,
   known: IssueRecord[] = [],
-): Promise<{ histories: ScopeHistory[]; warnings: string[] }> {
+): Promise<{ histories: ScopeHistory[]; warnings: string[]; reads: ScopeReads[] }> {
   const warnings: string[] = [];
+  const reads = new ReadLog();
   const histories: ScopeHistory[] = [];
   const window = new Map(known.map((i) => [i.id, i]));
   // Changelogs already read in this run: the window's, then each scope's. A card is read once.
@@ -392,6 +450,7 @@ export async function collectHistory(
         entry = await read(null, Date.now());
       }
       if (entry.truncated) {
+        reads.mark(scope.id, "history", "truncated");
         warnings.push(
           `${scope.label}: more than ${opts.historyMax} cards changed status in the last ${formatDuration(opts.historyMs)} or are open; the history uses the ${opts.historyMax} updated most recently. Use --history-max to raise the limit, or a shorter --history.`,
         );
@@ -415,10 +474,11 @@ export async function collectHistory(
         ...(cached ? { cached } : {}),
       });
     } catch (err) {
+      reads.mark(scope.id, "history", "failed");
       warnings.push(`${scope.label}: could not read the history (${(err as Error).message}).`);
     }
   }
-  return { histories, warnings };
+  return { histories, warnings, reads: reads.list(scopes.map((s) => s.id)) };
 }
 
 /**

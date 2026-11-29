@@ -3,10 +3,10 @@
 import { buildLog, diffIssue, stateAtEnd, type DiffContext, type IssueDiff, type LogEvent } from "./diff.ts";
 import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "./attention.ts";
 import { blockedTime, blockedTop, recordsByKey } from "./blocked.ts";
-import type { ScopeHistory } from "./collect.ts";
+import type { ScopeHistory, ScopeReads } from "./collect.ts";
 import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
-import { duePhrase, dueRisk, forecastCard } from "./forecast.ts";
+import { duePhrase, dueRisk, dueWithoutForecast, forecastCard, statusAt } from "./forecast.ts";
 import {
   compareDue,
   compareSlow,
@@ -19,7 +19,9 @@ import {
   type ScopeFlow,
 } from "./flowreport.ts";
 import type { Baseline } from "./flow.ts";
+import { riskSummary, type RiskLine } from "./risksummary.ts";
 import { scopeTitle } from "./scope.ts";
+import { scopeRework } from "./rework.ts";
 import { scopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope } from "./types.ts";
 import { clockOf, type WorkingJson, workingJson } from "./workingtime.ts";
@@ -89,6 +91,8 @@ export interface Report {
     /** Issues with a due_date_at_risk item. Only when due dates were judged (see `flow[].due`). */
     dueAtRisk?: number;
     byScope: ScopeSummary[];
+    /** The risk summary that opens every output (see risksummary.ts): at risk, slow, changed. */
+    risk: RiskLine[];
   };
   /** Days without activity for the stalled rule; null when the rule was not checked (off, not selected, or a window that ends in the past). */
   stalledDays: number | null;
@@ -97,6 +101,11 @@ export interface Report {
   events?: LogEvent[];
   /** Per scope with a history read: the usual time per in-progress column, slow cards and fast passes. Absent with --history 0 or when `slow` is not selected. */
   flow?: ScopeFlow[];
+  /**
+   * Per scope, the Jira reads that failed or were cut at a limit (each has a warning too); absent
+   * when every read came back whole. The risk summary is never clear over them.
+   */
+  reads?: ScopeReads[];
   warnings: string[];
   /** Set only on a copy trimmed for display (see trimStalled): stalled issues left out, per scope id. Never in JSON. */
   stalledHidden?: Record<string, number>;
@@ -116,6 +125,8 @@ export interface ReportInput {
   now: number;
   /** The history read per scope, for the flow verdicts. */
   history?: ScopeHistory[];
+  /** The reads that failed or were cut (see Report.reads). */
+  reads?: ScopeReads[];
 }
 
 /** The last change or comment by `until`, or the creation. */
@@ -249,20 +260,19 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   const firstHistory = new Map<string, string>();
   for (const r of results) for (const i of r.h.issues) if (!firstHistory.has(i.id)) firstHistory.set(i.id, r.scope.id);
   const primary = (i: IssueRecord): string | undefined => byIssueId.get(i.id)?.primaryScopeId ?? firstHistory.get(i.id);
-  return results.map(({ flow, scope, h }) => {
-    const compare = scopeTrend(
-      h.issues.filter((i) => primary(i) === scope.id),
-      scope.columns?.length ? scope.columns : undefined,
-      {
-        since: ctx.since,
-        until: ctx.until,
-        historySince: h.since,
-        truncated: h.truncated,
-        ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
-        statuses: ctx.statuses,
-        ...clock,
-      },
-    );
+  return results.map(({ flow, scope, h, unjudged: notJudged }) => {
+    const mineH = h.issues.filter((i) => primary(i) === scope.id);
+    const columns = scope.columns?.length ? scope.columns : undefined;
+    const compare = scopeTrend(mineH, columns, {
+      since: ctx.since,
+      until: ctx.until,
+      historySince: h.since,
+      truncated: h.truncated,
+      ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
+      statuses: ctx.statuses,
+      ...clock,
+    });
+    const rework = scopeRework(mineH, columns, compare, ctx.statuses);
     const named = (c: FlowCard): FlowCard => {
       const d = byKey.get(c.issueKey);
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
@@ -277,8 +287,10 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
     return {
       ...flow,
       slow: flow.slow.filter(mine).map(named),
+      unjudged: notJudged.filter((u) => primary(u.issue) === scope.id).map((u) => u.card),
       fast: flow.fast.filter(mine).map(named),
       compare,
+      rework,
       ...(dueCards ? { due: dueCards } : {}),
       ...(unjudged ? { dueJudged: false as const } : {}),
     };
@@ -340,9 +352,14 @@ function addDue(
       if ((d?.primaryScopeId ?? scopeIds[0]) !== r.scope.id) continue;
       if (d?.statusCategory === "done") continue;
       const f = forecastCard(issue, r.baseline, r.scope.columns, ctx.until, ctx.statuses);
-      const risk = dueRisk(f, issue.dueDate, timeZone);
-      if (!f || !risk) continue;
-      const message = duePhrase(risk, f, timeZone);
+      // No forecast for an open card (its status is on no board column): overdue once the due day
+      // is over, else unknown. A done card has none and is left out.
+      const status = statusAt(issue, ctx.until);
+      if (!f && status && ctx.statuses.get(status)?.category === "done") continue;
+      const bare = f ? null : dueWithoutForecast(issue.dueDate, ctx.until, timeZone);
+      const risk = bare?.risk ?? dueRisk(f, issue.dueDate, timeZone);
+      if (!risk) continue;
+      const message = bare?.message ?? duePhrase(risk, f!, timeZone);
       if (dueAtRisk(risk.risk)) {
         d ??= unchangedDiff(issue, ctx, r.scope.id, scopeIds, lastActivity(issue, ctx.until));
         byIssueId.set(issue.id, d);
@@ -359,14 +376,14 @@ function addDue(
         risk: risk.risk,
         reason: risk.reason,
         message,
-        method: f.method,
-        column: f.column,
-        lookAlikes: f.lookAlikes,
-        stillOpen: f.stillOpen,
-        p50At: f.p50At,
-        p85At: f.p85At,
-        p50LowAt: f.p50LowAt,
-        p85LowAt: f.p85LowAt,
+        method: f?.method ?? "none",
+        column: f?.column ?? (status ? (ctx.statuses.get(status)?.name ?? status) : ""),
+        lookAlikes: f?.lookAlikes ?? 0,
+        stillOpen: f?.stillOpen ?? 0,
+        p50At: f?.p50At ?? null,
+        p85At: f?.p85At ?? null,
+        p50LowAt: f?.p50LowAt ?? null,
+        p85LowAt: f?.p85LowAt ?? null,
       });
     }
     out.set(r.scope.id, cards.sort(compareDue));
@@ -518,7 +535,7 @@ export function buildReport(input: ReportInput): Report {
       .flatMap((d) => d.attention.filter((a) => a.code === "stalled").map((a) => item(d, a))),
   ];
 
-  return {
+  const report: Report = {
     schemaVersion: 1,
     mode: input.mode,
     site: input.site,
@@ -548,12 +565,17 @@ export function buildReport(input: ReportInput): Report {
       slow: diffs.filter((d) => d.flow?.verdict === "slow").length,
       ...(dueJudged ? { dueAtRisk: diffs.filter(dueItem).length } : {}),
       byScope,
+      risk: [],
     },
     stalledDays: ctx.stalledDays ? ctx.stalledDays : null,
     attention,
     issues: diffs,
     events: input.mode === "log" ? buildLog(input.issues, byIssueId, ctx) : undefined,
     ...(flow ? { flow } : {}),
+    ...(input.reads?.length ? { reads: input.reads } : {}),
     warnings: input.warnings,
   };
+  // From the finished report, so that it says what the rest of the report says.
+  report.summary.risk = riskSummary(report);
+  return report;
 }

@@ -376,8 +376,10 @@ describe("MCP jira_diff with a history", () => {
     expect(brief.flow[0].slow).toHaveLength(1);
     expect(Object.keys(brief.flow[0].due[0])).toEqual(["issueKey", "risk", "dueDate", "message"]);
     expect(await run({ format: "text", brief: true })).toMatch(/\n {2}Overdue \(1\) {2}ABC-50\n/);
+    expect(brief.summary.risk[0]).toMatchObject({ question: "at_risk", issueKeys: ["ABC-50"] });
     const text = await run({ format: "text" });
     expect(text).toContain("ABC-50  10d in In Progress; usual 1d 4h to 1d 13h");
+    expect(text).toContain("\nAt risk  1 overdue (of 1 open card with a due date): ABC-50\n");
     expect(text).toContain(
       "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d 4h to 1d 13h (10 cards)",
     );

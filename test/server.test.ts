@@ -250,6 +250,7 @@ describe("pages and API", () => {
   test("a report page has the report and the form, filled in", async () => {
     const html = await (await get("/?board=42&since=7d&ignoreBots=1", cookie)).text();
     expect(html).toContain('<article class="issue attn" id="issue-ABC-101">');
+    expect(html).toContain('<ul class="risk" aria-label="Risk summary">');
     expect(html).toContain('<input name="board" value="42"');
     expect(html).toContain('<input type="checkbox" name="ignoreBots" value="1" checked>');
   });
@@ -265,7 +266,9 @@ describe("pages and API", () => {
   test("JSON API: the report and the lists", async () => {
     const r = await get("/api/diff?board=42", bearer);
     expect(r.headers.get("content-type")).toContain("application/json");
-    expect((await r.json()).schemaVersion).toBe(1);
+    const body = await r.json();
+    expect(body.schemaVersion).toBe(1);
+    expect(body.summary.risk.map((l: { question: string }) => l.question)).toEqual(["at_risk", "slow", "changed"]);
     expect(await (await get("/api/boards", bearer)).json()).toEqual({ command: "boards" });
     expect((await get("/api/nope", bearer)).status).toBe(404);
     expect((await (await get("/api/diff?board=bad", bearer)).json()).error).toContain("No board matches");
