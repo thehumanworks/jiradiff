@@ -10,6 +10,8 @@
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
 //   GET  /api/flow            the same as JSON; format=text gives the text for agents
+//   GET  /weekly              the weekly summary: the 7 days to `until` (scope: board, filter, ...)
+//   GET  /api/weekly          the same as text for agents; format=json|markdown
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -32,6 +34,7 @@ import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
+import { renderWeeklyPage } from "./render/weeklyhtml.ts";
 import type { Report } from "./report.ts";
 import {
   NotFoundError,
@@ -43,10 +46,12 @@ import {
   loadReport,
   runLookup,
   settingsFrom,
+  weeklyArgs,
   type ClientFactory,
   type DiffArgs,
 } from "./service.ts";
 import { formatDateTime, formatIsoDay } from "./time.ts";
+import { weeklyJson, weeklyMarkdown, weeklyText } from "./weekly.ts";
 
 export interface Pickers {
   boards: Array<{ id: number; name: string; projectKey?: string }>;
@@ -63,6 +68,8 @@ export interface Backend {
   explain?(key: string, args: DiffArgs): Promise<Explained>;
   /** Cards per column per day (`jiradiff flow`). Without it, the server reads Jira for it. */
   flow?(args: DiffArgs): Promise<Charted>;
+  /** The report of a weekly summary (`jiradiff weekly`; args already for 7 days). Without it, the server reads Jira for it. */
+  weekly?(args: DiffArgs): Promise<Report>;
 }
 
 export interface Charted {
@@ -580,6 +587,15 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       backend.flow ? backend.flow(a) : loadColumnFlow(a, o.config, log, o.makeClient, { historyCache }),
     );
   };
+  /** The weekly summary's report: the normal report of its 7 days, without the board's extra reads. */
+  const weekly = (args: DiffArgs): Promise<Report> => {
+    const a = weeklyArgs(args);
+    return memo(JSON.stringify(["weekly", a]), () =>
+      backend.weekly
+        ? backend.weekly(a)
+        : loadReport(a, o.config, log, o.makeClient, { historyCache }).then((x) => x.report),
+    );
+  };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
@@ -709,6 +725,22 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/weekly") {
+        const q = url.searchParams;
+        const given = (q.get("format") ?? "text").toLowerCase();
+        const format = given === "md" ? "markdown" : given;
+        try {
+          if (!["text", "json", "markdown"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text, json or markdown.`);
+          const r = await weekly(argsFromQuery(q));
+          if (format === "json") return json(res, 200, weeklyJson(r));
+          if (format === "markdown") return send(res, 200, "text/markdown; charset=utf-8", weeklyMarkdown(r));
+          return send(res, 200, "text/plain; charset=utf-8", weeklyText(r));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (api) {
         const name = url.pathname.slice(5);
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
@@ -784,6 +816,32 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             renderPage({
               title: "Jira diff: cards per column",
               body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
+            }),
+          );
+        }
+      }
+
+      if (url.pathname === "/weekly") {
+        const args = argsFromQuery(url.searchParams);
+        const scope = queryFromArgs({ ...args, since: undefined }).toString();
+        try {
+          const r = await weekly(args);
+          return html(
+            res,
+            200,
+            renderWeeklyPage(r, {
+              reportHref: `/?${queryFromArgs(weeklyArgs(args))}`,
+              apiHref: `/api/weekly${scope ? `?${scope}` : ""}`,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: weekly summary",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="/">Start page</a></p>`,
             }),
           );
         }

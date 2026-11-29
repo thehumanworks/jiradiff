@@ -23,12 +23,14 @@ import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
 import { flowSample } from "./flow-sample.ts";
 import { formatDateTime } from "../src/time.ts";
+import { weeklyJson, weeklyMarkdown, weeklyText } from "../src/weekly.ts";
 import { dueCards, sampleReport, trendCards } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
 const explainCalls: Array<[string, DiffArgs]> = [];
 const flowCalls: DiffArgs[] = [];
+const weeklyCalls: DiffArgs[] = [];
 const backend: Backend = {
   async report(args) {
     calls.push(args);
@@ -61,6 +63,11 @@ const backend: Backend = {
     flowCalls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
     return { flows: [flowSample()], tz: "Europe/London", warnings: ["cut <b>"] };
+  },
+  async weekly(args) {
+    weeklyCalls.push(args);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return sampleReport([], { since: Date.parse("2026-11-19T12:00:00Z") });
   },
   async pickers() {
     return {
@@ -738,5 +745,40 @@ describe("flow", () => {
     const badPage = await get("/flow?board=bad", cookie);
     expect(badPage.status).toBe(400);
     expect(await badPage.text()).toContain("No board matches");
+  });
+});
+
+describe("weekly", () => {
+  test("the page, the agent text by default, JSON and Markdown on request; the 7 days to until; the error shapes", async () => {
+    const report = sampleReport([], { since: Date.parse("2026-11-19T12:00:00Z") });
+    const page = await get("/weekly?board=42&until=2026-11-26T12:00Z", cookie);
+    expect(page.status).toBe(200);
+    expect(weeklyCalls.at(-1)).toMatchObject({ board: ["42"], since: "7d", until: "2026-11-26T12:00Z" });
+    const html = await page.text();
+    expect(html).toContain("<h1>Weekly summary</h1>");
+    expect(html).toContain(
+      '<a href="/?board=42&amp;since=7d&amp;until=2026-11-26T12%3A00Z">The report of these 7 days</a>',
+    );
+    expect(html).toContain('<a href="/api/weekly?board=42&amp;until=2026-11-26T12%3A00Z">Text for agents</a>');
+    const text = await get("/api/weekly?board=42", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await text.text()).toBe(weeklyText(report));
+    const j = await get("/api/weekly?board=42&format=json", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    expect(await j.text()).toBe(weeklyJson(report));
+    const md = await get("/api/weekly?board=42&format=md", bearer);
+    expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(await md.text()).toBe(weeklyMarkdown(report));
+    // The start is fixed: since is refused, on the API and the page.
+    const since = await get("/api/weekly?board=42&since=monday", bearer);
+    expect([since.status, (await since.json()).error]).toEqual([
+      400,
+      expect.stringContaining("weekly covers the 7 days"),
+    ]);
+    expect((await get("/weekly?board=42&since=monday", cookie)).status).toBe(400);
+    const bad = await get("/api/weekly?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/weekly?board=42&format=html", bearer)).status).toBe(400);
+    expect((await get("/api/weekly?board=42")).status).toBe(401);
   });
 });

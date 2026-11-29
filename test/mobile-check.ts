@@ -12,7 +12,7 @@
 //
 // Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
 // and the report as served (issue keys link to the explain page) at every width, and the flow
-// chart page (/flow) of the flow sample.
+// chart page (/flow) of the flow sample, and the weekly summary page (/weekly) of the sample week.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +20,7 @@ import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
+import { renderWeeklyPage } from "../src/render/weeklyhtml.ts";
 import { argsFromQuery, controlsHtml, downloadControl, explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { flowSample } from "./flow-sample.ts";
@@ -125,6 +126,23 @@ function flowHtml(): string {
     reportHref: "/?board=1",
     apiHref: "/api/flow?board=1",
   });
+}
+
+/** The weekly summary page (/weekly) of the sample week, with a long column name and summary, and a cut read. */
+function weeklyHtml(): string {
+  const until = T0 + 24 * H;
+  const r = sampleReport(
+    [stalledIssue()],
+    { since: until - 7 * 24 * H, stalledDays: 5, untilIsNow: true, jiraTimeZone: "UTC", timezone: "Europe/London" },
+    true,
+    [...trendCards(), ...reworkCards(), ...dueCards()],
+  );
+  const long = "In Progress (waiting for the security and compliance review)";
+  for (const a of r.attention) a.message = a.message.replace("in In Progress", `in ${long}`);
+  r.issues.find((d) => d.key === "ABC-108")!.summary =
+    "Bump the logging library to 2.4 across every service, including the ones that still pin the old one";
+  r.reads = [{ scopeId: "board:1", search: "truncated" }];
+  return renderWeeklyPage(r, { reportHref: "/?board=1&since=7d", apiHref: "/api/weekly?board=1" });
 }
 
 /** Problems on the current screen: horizontal scroll, elements outside the screen, overlaps, small tap targets. */
@@ -403,6 +421,8 @@ async function main(): Promise<void> {
         { name: "served", file: join(dir, "served.html"), html: sampleHtml(true) },
         // The flow chart (/flow), with a long column name.
         { name: "flow", file: join(dir, "flow.html"), html: flowHtml() },
+        // The weekly summary (/weekly).
+        { name: "weekly", file: join(dir, "weekly.html"), html: weeklyHtml() },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
       for (const v of WIDTHS) {
@@ -446,7 +466,11 @@ async function main(): Promise<void> {
               const bars = await page.evaluate(() => document.querySelectorAll("svg.fl-b rect").length);
               if (bars < 200) fail(`${v.name} ${scheme} flow`, `only ${bars} bars drawn`);
             }
-            if (shots && (pg.name.startsWith("explain") || pg.name === "flow"))
+            if (pg.name === "weekly") {
+              const strips = await page.evaluate(() => document.querySelectorAll("ul.cmp svg.spark").length);
+              if (strips < 6) fail(`${v.name} ${scheme} weekly`, `only ${strips} trend strips drawn`);
+            }
+            if (shots && (pg.name.startsWith("explain") || pg.name === "flow" || pg.name === "weekly"))
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
@@ -511,7 +535,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain and flow pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow and weekly pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }
