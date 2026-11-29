@@ -450,6 +450,7 @@ Several features rest on how Jira Cloud answers: the JQL it accepts, the date fo
 ```sh
 jiradiff doctor -b 42             # or -F, -p, -q, --view, as for a diff
 jiradiff doctor -b 42 -o json     # for agents: id, title, status, detail, feature, hint, requests, ms
+jiradiff doctor -b 42 --raw-errors   # Jira's error texts in full, to diagnose locally
 ```
 
 It is read-only, like every command: only GET requests and the read-only POST queries the diff sends (search, count, bulk changelog); anything else (another method or path, another host, dot segments in the path) is refused before it is sent and never retried, and redirects are not followed. It runs the same client, scope resolution and JQL builders as a diff, on a small sample (the 20 issues updated most recently), so a normal board costs about 20 to 30 requests; the last line says how many. The exit code is 1 when a check fails, else 0.
@@ -475,7 +476,7 @@ It is read-only, like every command: only GET requests and the read-only POST qu
 | `links` | How a Link change appears, against the "is blocked by" detection; the site's link type names |
 | `rate-limit` | 429 or 5xx answers during the run |
 
-The output names issue keys, status, field and link type names only: no credentials, summaries, comments or other issue contents (a link's target key shows as `<key>`), and not the site's name (only whether it is an atlassian.net site; `site` in JSON). In Jira's error messages every quoted value the doctor did not write itself shows as `"…"`, and a scope that cannot be resolved is described without names (for example "ambiguous: 2 matches"). Paste it when you report a problem. An example, on a site that refuses the bulk changelog:
+The output names issue keys, status, field and link type names only: no credentials, summaries, comments or other issue contents (a link's target key shows as `<key>`), and not the site's name (only whether it is an atlassian.net site; `site` in JSON). Of Jira's error messages it shows only the status, the request (`POST /rest/api/3/search/jql`) and the doctor's own words that occur in the message, such as `Jira names: statusCategory, In Progress`; all other text is dropped, since it may hold values from your data. A scope that cannot be resolved is described without names (for example "ambiguous: 2 matches"). `--raw-errors` shows Jira's error texts in full, for reading them yourself; the last line then says that the output may contain names from your Jira and should be read before it is shared. Paste it when you report a problem. An example, on a site that refuses the bulk changelog:
 
 ```text
 jiradiff 0.3.0 doctor: read-only checks against your Jira

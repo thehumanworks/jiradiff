@@ -1,12 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  readOnlyFetch,
-  redactQuoted,
-  renderDoctorJson,
-  renderDoctorText,
-  runDoctor,
-  type DoctorReport,
-} from "../src/doctor.ts";
+import { readOnlyFetch, renderDoctorJson, renderDoctorText, runDoctor, type DoctorReport } from "../src/doctor.ts";
 import { JiraClient, RequestRefused, type FetchLike } from "../src/jira.ts";
 import { Painter } from "../src/render/ansi.ts";
 
@@ -25,6 +18,9 @@ const SECRETS = [
   "SecretProject",
   "Secret flag text",
   "Alice Owner",
+  "O'Brien",
+  "SecretUnquoted",
+  "n'existe",
   "ABC-9",
 ];
 
@@ -165,8 +161,13 @@ function fakeJira(over: Handler = () => undefined): {
   return { fetch: fetchFn, calls };
 }
 
-const run = (over?: Handler, scope: { boards?: string[]; filters?: string[] } = {}): Promise<DoctorReport> =>
+const run = (
+  over?: Handler,
+  scope: { boards?: string[]; filters?: string[] } = {},
+  rawErrors = false,
+): Promise<DoctorReport> =>
   runDoctor(CREDS, {
+    rawErrors,
     scopeArgs: {
       boards: scope.boards ?? (scope.filters ? [] : ["42"]),
       filters: scope.filters,
@@ -220,22 +221,30 @@ describe("jiradiff doctor", () => {
   });
 
   test("error texts show no names from the site: Jira's quoted values, ambiguous scope names", async () => {
-    const hostile = await run((_m, p, body) => {
+    const errorsFrom: Handler = (_m, p, body) => {
       if (p === "/rest/api/3/search/approximate-count" && body.jql.includes("resolution IS EMPTY"))
         return {
           status: 400,
-          json: { errorMessages: ["The value 'SecretLabel' does not exist for the field 'labels'."] },
+          json: {
+            errorMessages: [
+              "The value 'SecretLabel' does not exist for the field 'labels'.",
+              `O'Brien's filter "SecretLabel" is invalid`,
+              "« SecretProject » n'existe pas",
+            ],
+            errors: { jql: "SecretUnquoted is not a user" },
+          },
         };
       if (p === "/rest/api/3/issueLinkType")
         return { status: 403, json: { errors: { project: 'No access to "SecretProject"' } } };
       return undefined;
-    });
+    };
+    const hostile = await run(errorsFrom);
     const c = byId(hostile);
     expect(c["board-jql"]!.status).toBe("FAIL");
     expect(c["board-jql"]!.detail).toBe(
-      `Jira answered 400 for POST /rest/api/3/search/approximate-count: The value "…" does not exist for the field 'labels'.`,
+      "Jira answered 400 for POST /rest/api/3/search/approximate-count; Jira names: labels, jql",
     );
-    expect(c.links!.detail).toBe('Jira answered 403 for GET /rest/api/3/issueLinkType: No access to "…"');
+    expect(c.links!.detail).toBe("Jira answered 403 for GET /rest/api/3/issueLinkType; Jira names: project");
     expectNoSecrets(hostile);
 
     const ambiguous = await run(
@@ -258,9 +267,15 @@ describe("jiradiff doctor", () => {
       "The saved filter name is ambiguous: 2 matches (names not shown); use the id",
     );
     expectNoSecrets(ambiguous);
-    expect(redactQuoted(`Field 'statusCategory' and "In Progress" at "2026/11/01 09:00", not 'Ann'`)).toBe(
-      `Field 'statusCategory' and "In Progress" at "2026/11/01 09:00", not "…"`,
+
+    // --raw-errors: Jira's text in full, and the last line says to read it before sharing.
+    const raw = await run(errorsFrom, {}, true);
+    expect(byId(raw)["board-jql"]!.detail).toContain(`O'Brien's filter "SecretLabel" is invalid; « SecretProject »`);
+    expect(byId(raw)["board-jql"]!.detail).toContain("jql: SecretUnquoted is not a user");
+    expect(renderDoctorText(raw, new Painter("none"))).toMatch(
+      /may contain names from your Jira\. Read this output before you share it\.$/,
     );
+    expect(JSON.parse(renderDoctorJson(raw)).rawErrors).toBe(true);
   });
 
   test("the guard refuses writes, other paths and dot segments before fetching, and no retry", async () => {

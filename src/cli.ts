@@ -46,7 +46,10 @@ Usage
   jiradiff mcp                            MCP server on stdio, for AI agents
   jiradiff doctor [scope] [-o json]       Check jiradiff's assumptions against
                                           your Jira, read-only; prints PASS,
-                                          WARN, FAIL per check (exit 1 on FAIL)
+                                          WARN, FAIL per check (exit 1 on FAIL).
+                                          --raw-errors shows Jira's error texts
+                                          in full (may name your data; read
+                                          before sharing)
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -205,6 +208,7 @@ const OPTIONS = {
   "tls-key": { type: "string" },
   details: { type: "boolean" },
   all: { type: "boolean" },
+  "raw-errors": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const;

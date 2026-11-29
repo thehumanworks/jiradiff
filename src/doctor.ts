@@ -64,6 +64,8 @@ export interface DoctorReport {
   version: string;
   /** "atlassian.net" for an Atlassian Cloud site, "other" otherwise; the name is never shown. Null without credentials. */
   site: "atlassian.net" | "other" | null;
+  /** --raw-errors was on: details may hold names from Jira. */
+  rawErrors: boolean;
   /** No check failed. */
   ok: boolean;
   checks: CheckResult[];
@@ -83,6 +85,8 @@ export interface DoctorOptions {
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
+  /** Show Jira's error texts in full (--raw-errors): for reading locally, not for sharing. */
+  rawErrors?: boolean;
 }
 
 /** The POST requests jiradiff sends; all of them only read. */
@@ -138,7 +142,10 @@ export function readOnlyFetch(fetchFn: FetchLike, sent: Sent[], baseUrl: string)
     if (!res.ok) {
       try {
         const j: any = await res.clone().json();
-        entry.errors = [...(j?.errorMessages ?? []), ...Object.values(j?.errors ?? {})].map(String);
+        entry.errors = [
+          ...(j?.errorMessages ?? []).map(String),
+          ...Object.entries(j?.errors ?? {}).map(([k, v]) => `${k}: ${String(v)}`),
+        ];
       } catch {
         // Not JSON.
       }
@@ -162,60 +169,57 @@ export function readOnlyFetch(fetchFn: FetchLike, sent: Sent[], baseUrl: string)
 }
 
 /**
- * Quoted text the doctor may show from Jira's error messages: what it wrote into its own
- * requests (field names, category names and keys, JQL words). Anything else in quotes is a value
- * from the user's data (a label, a project, a filter) and is masked.
+ * The words the doctor may repeat from Jira's error messages: what it writes into its own
+ * requests (field names, category names and keys, JQL keywords and functions). Nothing else from
+ * a message is shown: any other text may be a value from the user's data.
  */
-const OWN_WORDS = new Set(
-  [
+const OWN_WORDS = [
+  ...new Set([
     ...SEARCH_FIELDS,
     ...HISTORY_FIELDS,
     "statusCategory",
-    "updated",
     "key",
-    "cf",
     "In Progress",
     "Done",
-    "To Do",
-    "new",
     "indeterminate",
-    "done",
     "issueLinkType",
     "Flagged",
-    "ORDER",
-    "BY",
-    "AND",
-    "OR",
-    "NOT",
     "CHANGED",
     "AFTER",
-    "IS",
-    "EMPTY",
-  ].map((w) => w.toLowerCase()),
-);
-const OWN_DATE = /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/;
+    "ORDER BY",
+    "openSprints",
+    "sprint",
+    "jql",
+  ]),
+];
 
-/** Jira's message with every quoted span the doctor did not write masked. */
-export function redactQuoted(msg: string): string {
-  return msg.replace(/'([^']*)'|"([^"]*)"|“([^”]*)”|‘([^’]*)’/g, (m, a, b, c, d) => {
-    const inner = String(a ?? b ?? c ?? d ?? "").trim();
-    return OWN_WORDS.has(inner.toLowerCase()) || OWN_DATE.test(inner) ? m : '"…"';
-  });
+/** The doctor's own words that occur in Jira's messages, in the doctor's spelling. */
+export function ownWords(messages: string[]): string[] {
+  const text = messages.join("\n");
+  return OWN_WORDS.filter((w) =>
+    new RegExp(`(^|[^\\p{L}\\p{N}_])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\p{L}\\p{N}_])`, "iu").test(text),
+  );
 }
 
-/** The line shown for an error: never names from the user's site, only what kind of failure it was. */
-function safeError(err: unknown, sent: Sent[]): string {
+/**
+ * The line shown for an error: what kind of failure it was, never names from the user's site.
+ * With `raw` (--raw-errors), Jira's full messages are added, for the owner to read locally.
+ */
+function safeError(err: unknown, sent: Sent[], raw: boolean): string {
   if (err instanceof RequestRefused) return oneLine(err.message);
   if (err instanceof CheckFailure) return oneLine(err.message);
   if (err instanceof JiraError) {
-    if (err.status === 0) return "Cannot reach the Jira site (no answer)";
+    if (err.status === 0) return raw ? oneLine(err.message) : "Cannot reach the Jira site (no answer)";
     if (err.status === 401) return "Jira rejected the credentials (401)";
     const last = [...sent].reverse().find((r) => r.status === err.status);
     const where = last ? ` for ${last.method} ${last.path}` : "";
-    const msgs = (last?.errors ?? []).map((m) => redactQuoted(m)).join("; ");
-    return oneLine(`Jira answered ${err.status}${where}${msgs ? `: ${msgs}` : ""}`);
+    const msgs = last?.errors ?? [];
+    if (raw) return oneLine(`Jira answered ${err.status}${where}${msgs.length ? `: ${msgs.join("; ")}` : ""}`, 600);
+    const own = ownWords(msgs);
+    return oneLine(`Jira answered ${err.status}${where}${own.length ? `; Jira names: ${own.join(", ")}` : ""}`);
   }
   if (err instanceof UsageError) {
+    if (raw) return oneLine(err.message, 600);
     const m = err.message;
     const kind = m.match(/^(?:No|More than one) (board|saved filter|project) matches/)?.[1];
     if (m.startsWith("More than one") && kind) {
@@ -228,7 +232,12 @@ function safeError(err: unknown, sent: Sent[]): string {
     return "The scope options were refused (details not shown); run the same scope as a diff to see the message";
   }
   const e = err instanceof Error ? err : new Error(String(err));
-  return oneLine(`${e.name}: ${redactQuoted(e.message)}`, 120);
+  return raw ? oneLine(`${e.name}: ${e.message}`, 600) : `${e.name} (details not shown; --raw-errors shows them)`;
+}
+
+/** Inner try/catch blocks tolerate Jira's refusals, never the read-only guard's. */
+function guardThrough(err: unknown): void {
+  if (err instanceof RequestRefused) throw err;
 }
 
 interface Outcome {
@@ -256,6 +265,8 @@ interface State {
   now: number;
   scopeArgs: ScopeRequest;
   sent: Sent[];
+  /** --raw-errors: Jira's error texts in full. */
+  raw: boolean;
   me?: Myself;
   /** The profile time zone, as the diff uses it for JQL dates. */
   tz: string;
@@ -666,18 +677,21 @@ const CHECKS: Check[] = [
       const cutoff = s.now - STALLED_DAYS * DAY + 60_000;
       const fresh = res.issues.filter((i) => parseJiraDate(i.fields.updated) > cutoff + 60_000);
       const sampleIp = s.sample.filter((i) => categoryKey(i) === "indeterminate").length;
-      // The category key, which Atlassian documents, against the English name the search writes.
-      let byKey: number | null = null;
-      try {
-        byKey = await s.client.approximateCount(andJql(sc.jql, "statusCategory = indeterminate"));
-      } catch {
-        // The key form is not accepted: only the name form can be used anyway.
+      // The category key (which Atlassian documents) and id, against the English name the search writes.
+      let alt: { form: string; n: number } | null = null;
+      for (const form of ["statusCategory = indeterminate", "statusCategory = 4"]) {
+        try {
+          alt = { form, n: await s.client.approximateCount(andJql(sc.jql, form)) };
+          break;
+        } catch (err) {
+          guardThrough(err);
+        }
       }
-      const detail = `Accepted: ${plural(n, "issue")} in category In Progress${byKey === null ? " (the key form statusCategory = indeterminate is not accepted)" : ` (${byKey} by the key indeterminate)`}, ${res.issues.length}${res.truncated ? "+" : ""} of them with no update for ${STALLED_DAYS} days`;
-      if (!n && byKey)
-        return warn(
+      const detail = `Accepted: ${plural(n, "issue")} in category In Progress${alt ? ` (${alt.n} by ${alt.form})` : " (neither statusCategory = indeterminate nor = 4 is accepted)"}, ${res.issues.length}${res.truncated ? "+" : ""} of them with no update for ${STALLED_DAYS} days`;
+      if (!n && alt?.n)
+        return fail(
           detail,
-          'statusCategory = "In Progress" matches nothing here, but the key indeterminate does (a renamed or translated category): the stalled rule never fires. Report this.',
+          `statusCategory = "In Progress" matches nothing here, but ${alt.form} does (a renamed or translated category): the stalled rule and the history read find nothing. Report this.`,
         );
       if (sampleIp && !n)
         return fail(
@@ -713,12 +727,13 @@ const CHECKS: Check[] = [
         for (const c of clauses) {
           try {
             await s.client.approximateCount(andJql(sc.jql, c));
-          } catch {
+          } catch (e) {
+            guardThrough(e);
             refused.push(c);
           }
         }
         throw new CheckFailure(
-          `Jira rejected the history JQL${refused.length ? `: ${refused.join("; ")}` : ""} (${safeError(err, s.sent)})`,
+          `Jira rejected the history JQL${refused.length ? `: ${refused.join("; ")}` : ""} (${safeError(err, s.sent, s.raw)})`,
           "The history read fails with a warning and the flow baselines stay empty. Use --history 0 to skip it, and report this.",
         );
       }
@@ -801,7 +816,8 @@ const CHECKS: Check[] = [
         try {
           const res = await s.client.search(andJql(s.scope!.jql, "duedate IS NOT EMPTY"), ["duedate"], 5);
           due = res.issues.map((i) => i.fields.duedate).filter((v) => v !== null && v !== undefined);
-        } catch {
+        } catch (err) {
+          guardThrough(err);
           // No due dates to look at; reported below.
         }
       }
@@ -843,7 +859,8 @@ const CHECKS: Check[] = [
         const clause = cf ? `cf[${cf}] IS NOT EMPTY` : `${quoteJql(named[0].name)} IS NOT EMPTY`;
         try {
           items = find(await moreLogs(s, andJql(s.scope!.jql, clause)));
-        } catch {
+        } catch (err) {
+          guardThrough(err);
           // Treated as none found.
         }
       }
@@ -915,7 +932,8 @@ const CHECKS: Check[] = [
               ),
             ),
           );
-        } catch {
+        } catch (err) {
+          guardThrough(err);
           // Treated as none found.
         }
       }
@@ -963,7 +981,16 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
           sleep: opts.sleep,
         });
   const state: State | null = client
-    ? { client, now: opts.now ?? Date.now(), scopeArgs: opts.scopeArgs, sent, tz: "UTC", sample: [], logs: new Map() }
+    ? {
+        client,
+        now: opts.now ?? Date.now(),
+        scopeArgs: opts.scopeArgs,
+        sent,
+        raw: Boolean(opts.rawErrors),
+        tz: "UTC",
+        sample: [],
+        logs: new Map(),
+      }
     : null;
 
   for (const c of CHECKS) {
@@ -984,7 +1011,7 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
     try {
       o = await c.run(state);
     } catch (err) {
-      o = fail(safeError(err, state.sent), err instanceof CheckFailure ? err.hint : c.failHint);
+      o = fail(safeError(err, state.sent, state.raw), err instanceof CheckFailure ? err.hint : c.failHint);
     }
     if (o.status === "PASS" || o.status === "WARN") done.add(c.id);
     results.push({
@@ -1029,6 +1056,7 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
   return {
     version: VERSION,
     site,
+    rawErrors: Boolean(opts.rawErrors),
     ok: count("FAIL") === 0,
     checks: results,
     summary: { pass: count("PASS"), warn: count("WARN"), fail: count("FAIL"), skip: count("SKIP") },
@@ -1058,7 +1086,9 @@ export function renderDoctorText(r: DoctorReport, p: Painter): string {
   lines.push(
     "",
     `${plural(r.checks.length, "check")}: ${s.pass} pass, ${s.warn} warn, ${s.fail} fail, ${s.skip} skip · ${plural(r.requests, "request")} (${r.gets} GET, ${r.searches} read-only POST) · ${(r.ms / 1000).toFixed(1)} s · nothing was changed in Jira`,
-    "Paste this output when you report a problem: it holds no credentials, summaries or comments.",
+    r.rawErrors
+      ? "--raw-errors: Jira's error texts are shown in full and may contain names from your Jira. Read this output before you share it."
+      : "Paste this output when you report a problem: it holds no credentials, summaries or comments.",
   );
   return lines.join("\n");
 }
@@ -1069,7 +1099,7 @@ export function renderDoctorJson(r: DoctorReport): string {
 
 /** `jiradiff doctor [scope]`: exit code 0 without a failed check, 1 with one. */
 export async function doctorMain(
-  args: DiffArgs & { format?: string; color?: string; "no-color"?: boolean },
+  args: DiffArgs & { format?: string; color?: string; "no-color"?: boolean; "raw-errors"?: boolean },
   config: FileConfig,
   out: (s: string) => void,
   log: (s: string) => void,
@@ -1090,6 +1120,7 @@ export async function doctorMain(
   }
   const report = await runDoctor(creds, {
     scopeArgs: settings.scopeArgs,
+    rawErrors: Boolean(args["raw-errors"]),
     log: args.verbose ? log : undefined,
     ...opts,
   });
