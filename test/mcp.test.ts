@@ -290,13 +290,20 @@ describe("MCP jira_diff with a history", () => {
     );
     expect(flowText).toMatch(/^ {2}In Progress \| 1 \| /m);
     const two = JSON.parse(
-      (await flow({ jql: ["project = ABC", "project = ABC AND type = Bug"], format: "json" })).result.content[0].text,
+      (await flow({ jql: ["project = ABC", "project = ABC AND status != Closed"], format: "json" })).result.content[0]
+        .text,
     );
+    // A scope that picks cards by status loses those that moved on: a warning says past counts may be low.
+    expect(two.warnings).toEqual([
+      "project = ABC AND status != Closed: the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.",
+    ]);
     expect(two.scopes.map((x: any) => [x.cards, x.elsewhere])).toEqual([
       [11, 0],
       [0, 11],
     ]);
-    expect(two.scopes[1].notes).toContain("11 cards also in an earlier scope are counted there");
+    expect(two.scopes[1].notes[1]).toBe(
+      "11 cards also in an earlier scope are counted there, so To Do, In Progress, Done here lack them on some days",
+    );
     expect((await flow({ jql: ["project = ABC"], history: "0" })).result).toMatchObject({ isError: true });
     expect((await flow({ jql: ["project = ABC"], format: "board" })).result.isError).toBe(true);
 

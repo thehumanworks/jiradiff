@@ -105,6 +105,8 @@ describe("counts, arrivals and departures", () => {
     );
     const ip = col(f, "In Progress");
     expect(ip.startCount).toBe(1);
+    // Card 2's move from In Progress to Blocked (one column) at midnight ending day 2: neither in nor out.
+    expect([ip.arrived[2], ip.left[2]]).toEqual([0, 0]);
     expect([ip.arrived[3], ip.left[3], ip.counts[3]]).toEqual([1, 1, 1]);
     expect(col(f, "To Do").arrived[3]).toBe(1); // created into To Do
     expect(col(f, "Review").counts.slice(2, 4)).toEqual([0, 1]);
@@ -112,6 +114,34 @@ describe("counts, arrivals and departures", () => {
     // To Do and Done keep no counts; they say why.
     expect(col(f, "To Do")).toMatchObject({ counted: false, inProgress: false, counts: Array(20).fill(null) });
     expect(col(f, "Done").reason).toContain("not read");
+  });
+
+  test("a column with a To Do status next to an in-progress one keeps no counts; a card created at the first midnight is in the start count, not an arrival", () => {
+    const o = opts({
+      columns: [
+        { name: "Ready or doing", statusIds: ["1", "2"] },
+        { name: "Review", statusIds: ["3"] },
+        { name: "Done", statusIds: ["4"] },
+      ],
+    });
+    const f = columnFlow([card("1", o.historySince, [[o.historySince + D + H, "1", "3"]], "3")], o);
+    expect(col(f, "Ready or doing")).toMatchObject({ counted: false, inProgress: true, startCount: null });
+    expect(col(f, "Ready or doing").counts.every((x) => x === null)).toBe(true);
+    expect(col(f, "Ready or doing").arrived[0]).toBe(0);
+    expect(col(f, "Ready or doing").left[1]).toBe(1);
+    const review = columnFlow([card("1", o.historySince, [], "3")], o);
+    expect(col(review, "Review")).toMatchObject({ startCount: 1 });
+    expect(col(review, "Review").arrived[0]).toBe(0);
+  });
+
+  test("cards counted in an earlier scope: the note names the columns that lack them", () => {
+    const o = opts();
+    const other = card("9", o.historySince - D, [[o.historySince + 2 * D, "2", "3"]], "3");
+    const f = columnFlow([], { ...o, elsewhere: [other] });
+    expect(f.elsewhereColumns).toEqual(["In Progress", "Review"]);
+    expect(columnFlowText([f])).toContain(
+      "note 1 card also in an earlier scope are counted there, so In Progress, Review here lack it on some days",
+    );
   });
 
   test("each day's count is the day before plus arrivals minus departures (the flow sample, with a gap)", () => {
@@ -148,6 +178,23 @@ describe("counts, arrivals and departures", () => {
       { what: "counts", reason: "changelog_gap", from: 2, to: 4, cards: ["ABC-1"] },
       { what: "moves", reason: "changelog_gap", from: 2, to: 5, cards: ["ABC-1"] },
     ]);
+    // A gap at the instant of the change before, at a midnight (a property's shrunk case): that day's moves.
+    const at = o.historySince + 3 * D;
+    const zero = columnFlow(
+      [
+        card(
+          "2",
+          o.historySince - D,
+          [
+            [at, "1", "1"],
+            [at, "2", "1"],
+          ],
+          "1",
+        ),
+      ],
+      o,
+    );
+    expect(col(zero, "In Progress").left.slice(1, 4)).toEqual([0, null, 0]);
     // A gap the next change shows only after `until` still hides the days before it.
     const late = columnFlow([gap], { ...o, until: o.historySince + 4 * D });
     expect(col(late, "In Progress").counts).toEqual([0, 0, null, null]);
@@ -194,10 +241,42 @@ describe("findings", () => {
     expect(f[0]).toMatchObject({ firstMean: 2, lastMean: 5.1, change: 3.1, attention: true });
     // Days without moves are skipped; the run stops at the last day where departures kept up.
     expect(f[1]).toMatchObject({ days: [23, 29], moveDays: 5, arrived: 9, left: 4 });
-    expect(f[2]).toMatchObject({ now: 7, low: 2, high: 2, usualDays: 23 });
+    expect(f[0]!.text).toContain("+3.1, above the 90th percentile of the days before (2)");
+    expect(f[2]).toMatchObject({ now: 7, low: 2, high: 2, usualDays: 23, usualPeriod: [0, 22] });
     expect(f[2]!.text).toBe(
-      "now 7 cards; usual 2 (10th to 90th percentile of 23 days before the last 7): above usual by 5",
+      "now 7 cards; usual 2 (10th to 90th percentile of 23 days, 2026-09-01 to 2026-09-23, before the last 7): above usual by 5",
     );
+  });
+
+  test("growth is flagged only at +3, +50% and above the earlier days' 90th percentile, with 4 known days a week", () => {
+    // 8 to 11.6: +3.6 but under +50%.
+    const big = findings([series("Review", [...flat(23, 8), 11, 12, 12, 11, 12, 11, 12])], days).find(
+      (x) => x.kind === "grew",
+    );
+    expect(big).toMatchObject({ change: 3.6, attention: false });
+    expect(big!.text).toContain("not notable (needs +3 and +50%)");
+    // 2 to 6, but days of 9 before: the last week is not above their 90th percentile.
+    const spiky = [...flat(7, 2), ...Array.from({ length: 16 }, (_, i) => (i % 2 ? 9 : 2)), ...flat(7, 6)];
+    const s2 = findings([series("Review", spiky)], days).find((x) => x.kind === "grew");
+    expect(s2).toMatchObject({ change: 4, attention: false, high: 9 });
+    expect(s2!.text).toContain("the last week is not above the 90th percentile of the days before it (9)");
+    // A first week with 3 known days: no growth is named.
+    const sparse: Array<number | null> = [1, null, null, 1, null, 1, null, ...flat(16, 1), ...flat(7, 9)];
+    expect(findings([{ ...series("Review", flat(30, 0)), counts: sparse }], days).map((x) => x.kind)).not.toContain(
+      "grew",
+    );
+  });
+
+  test("two days with moves of more in than out are not yet a run; the usual range leaves out a pile-up older than a week", () => {
+    const arrived = [...flat(27, 0), 1, 2, 2];
+    const left = [...flat(27, 0), 1, 0, 0];
+    expect(findings([series("Review", flat(30, 1), arrived, left)], days).map((x) => x.kind)).not.toContain("inflow");
+    const long = chartDays(Date.parse("2026-08-01T00:00:00Z"), Date.parse("2026-09-30T00:00:00Z"), "UTC");
+    const counts = [...Array.from({ length: 39 }, (_, i) => 1 + (i % 2)), ...flat(14, 12), ...flat(7, 14)];
+    const f = findings([series("Review", counts)], long);
+    const usual = f.find((x) => x.column === "Review" && x.kind.endsWith("usual"))!;
+    expect(usual).toMatchObject({ kind: "above_usual", low: 1, high: 2, usualDays: 39, usualPeriod: [0, 38] });
+    expect(usual.text).toContain("39 days, 2026-08-01 to 2026-09-08, before the last 21): above usual by 12");
   });
 
   test("an unknown day ends an inflow run; too few known days give no usual range", () => {
@@ -254,6 +333,16 @@ describe("outputs", () => {
     const term = flowView([bad, bad], new Painter("none"), { width: 80 }).join("\n");
     expect(term).not.toContain("\x1b");
     for (const l of columnFlowText([bad]).split("\n")) expect(l.split("|").length).toBeLessThanOrEqual(5);
+    // A short hostile name (not clipped away): in colour, the only escapes left are colour codes.
+    const short = "Q\x1b[2J\x1b]8;;http://x\x07A\r\u009b1m\x07";
+    const sneaky = {
+      ...f,
+      scopeLabel: short,
+      columns: f.columns.map((c) => ({ ...c, column: short + c.column.slice(0, 2) })),
+      findings: f.findings.map((x) => ({ ...x, column: short })),
+    };
+    const colour = flowView([sneaky, sneaky], new Painter("truecolor"), { width: 120 }).join("\n");
+    expect(colour.replace(/\x1b\[[0-9;]*m/g, "")).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
     // Without colour, every line fits the width.
     for (const w of [60, 100, 160])
       for (const l of flowView([f], new Painter("none"), { width: w })) expect(l.length).toBeLessThanOrEqual(w);

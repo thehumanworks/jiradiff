@@ -539,11 +539,18 @@ export async function loadColumnFlow(
   const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
   const seen = new Set<string>();
   const flows: ColumnFlow[] = [];
+  const warnings = [...l.warnings];
   for (const scope of l.scopes) {
+    // The history matches the scope's JQL as it is now: a scope that picks cards by their status drops those that moved on.
+    if (/\b(status|statusCategory|resolution)\b/i.test(scope.jql))
+      warnings.push(
+        `${scope.label}: the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.`,
+      );
     const h = l.history?.find((x) => x.scopeId === scope.id);
     if (!h) continue;
     const own = h.issues.filter((i) => !seen.has(i.id));
     for (const i of own) seen.add(i.id);
+    const mine = new Set(own);
     flows.push(
       columnFlow(own, {
         scopeId: scope.id,
@@ -555,11 +562,11 @@ export async function loadColumnFlow(
         timezone: l.tz,
         truncated: h.truncated,
         ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
-        elsewhere: h.issues.length - own.length,
+        elsewhere: h.issues.filter((i) => !mine.has(i)),
       }),
     );
   }
-  return { flows, tz: l.tz, warnings: l.warnings };
+  return { flows, tz: l.tz, warnings };
 }
 
 export async function runChangedFields(

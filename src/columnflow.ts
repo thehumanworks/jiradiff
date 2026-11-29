@@ -30,6 +30,11 @@ import type { BoardColumn, IssueRecord, StatusCategory, StatusInfo } from "./typ
 
 /** Days at the end of the period that "now" is compared against the days before: one week. */
 export const RECENT_DAYS = 7;
+/**
+ * The usual range leaves out the last 21 days when the days before them hold MIN_USUAL_DAYS known
+ * counts, so that a pile-up older than a week does not widen its own usual range; else the last 7.
+ */
+export const USUAL_SKIP_DAYS = 21;
 /** Earlier days with a known count a column needs before its count now is judged against them. */
 export const MIN_USUAL_DAYS = 14;
 /** The usual range of a column's count: the 10th to the 90th percentile of the earlier days' counts. */
@@ -42,7 +47,10 @@ export const MIN_GROWTH = MIN_COUNT_CHANGE;
 export const MIN_GROWTH_RATIO = 0.5;
 /** Days with a known count a week needs for its mean. */
 export const MIN_WEEK_DAYS = 4;
-/** More arrivals than departures: noted from this many days with moves in a row, up to the last day. */
+/**
+ * More arrivals than departures: flagged from this many days with moves in a row, up to the last
+ * day. Each such day adds at least one card, so the run adds at least this many cards.
+ */
 export const MIN_INFLOW_DAYS = 3;
 
 /** One day of the chart: (start, end], the moves at exactly `end` belong to it. */
@@ -110,11 +118,13 @@ export interface FlowFinding {
   moveDays?: number;
   arrived?: number;
   left?: number;
-  /** usual: the count now and the usual range of the earlier days. */
+  /** usual: the count now and the usual range of the earlier days (grew: the 90th percentile of the days before the last week as `high`). */
   now?: number;
   low?: number;
   high?: number;
+  /** Known days the usual range comes from, and the period they lie in (day indexes). */
   usualDays?: number;
+  usualPeriod?: [from: number, to: number];
 }
 
 export interface ColumnFlow {
@@ -130,6 +140,8 @@ export interface ColumnFlow {
   cards: number;
   /** History cards counted in an earlier scope instead (a card belongs to its primary scope). */
   elsewhere: number;
+  /** The columns those cards were in during the period (board order): their counts here lack them. */
+  elsewhereColumns: string[];
   truncated: boolean;
   completeSince?: number;
   unknown: UnknownRun[];
@@ -148,7 +160,8 @@ export interface ColumnFlowOptions {
   timezone: string;
   truncated: boolean;
   completeSince?: number;
-  elsewhere?: number;
+  /** The scope's history cards counted in an earlier scope (a card belongs to its primary scope). */
+  elsewhere?: IssueRecord[];
 }
 
 const RANK: Record<StatusCategory, number> = { new: 0, indeterminate: 1, done: 2, unknown: 3 };
@@ -208,7 +221,8 @@ export function chartDays(since: number, until: number, tz: string): ChartDay[] 
  * in two scopes belongs to its primary one). See the module's comment for what is unknown.
  */
 export function columnFlow(issues: IssueRecord[], o: ColumnFlowOptions): ColumnFlow {
-  const cols = chartColumns(issues, o.columns, o.statuses);
+  // Without board columns, the columns come from all the scope's cards, also those counted in an earlier scope.
+  const cols = chartColumns([...issues, ...(o.elsewhere ?? [])], o.columns, o.statuses);
   const days = chartDays(o.historySince, o.until, o.timezone);
   const n = days.length;
   const category = (id: string): StatusCategory => o.statuses.get(id)?.category ?? "unknown";
@@ -282,7 +296,8 @@ export function columnFlow(issues: IssueRecord[], o: ColumnFlowOptions): ColumnF
       if (gap) {
         const a = prevAt ?? Number.NEGATIVE_INFINITY;
         for (let d = Math.max(0, dayOf(a) - 1); d < n && days[d]!.start < s.at; d++)
-          if (a < days[d]!.end) mark(moveUnknown, d, issue.key);
+          // At the same instant as the change before (also at a midnight): the day that holds both.
+          if (a < days[d]!.end || (a === s.at && a <= days[d]!.end)) mark(moveUnknown, d, issue.key);
       }
       if (s.at <= first) continue;
       const d = dayOf(s.at);
@@ -318,6 +333,12 @@ export function columnFlow(issues: IssueRecord[], o: ColumnFlowOptions): ColumnF
   });
 
   const unknown = [...runs("counts", countUnknown), ...runs("moves", moveUnknown)];
+  /** A card was in column k at some day's end, or moved into or out of it, in the period. */
+  const visited = (issue: IssueRecord, k: number): boolean => {
+    const all = statusSteps(issue.histories, issue.created);
+    if (ends.some((t) => col(statusAt(issue, all, t)?.id ?? null) === k)) return true;
+    return all.some((s) => s.at > first && s.at <= o.until && (col(s.fromId) === k || col(s.toId) === k));
+  };
   return {
     scopeId: o.scopeId,
     ...(o.scopeLabel ? { scopeLabel: o.scopeLabel } : {}),
@@ -327,7 +348,8 @@ export function columnFlow(issues: IssueRecord[], o: ColumnFlowOptions): ColumnF
     days,
     columns: series,
     cards: issues.length,
-    elsewhere: o.elsewhere ?? 0,
+    elsewhere: o.elsewhere?.length ?? 0,
+    elsewhereColumns: cols.filter((_, k) => (o.elsewhere ?? []).some((i) => visited(i, k))).map((c) => c.name),
     truncated: o.truncated,
     ...(o.completeSince !== undefined ? { completeSince: o.completeSince } : {}),
     unknown,
@@ -384,17 +406,27 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
     const best = growth.sort((x, y) => y.lastMean - y.firstMean - (x.lastMean - x.firstMean))[0];
     if (best) {
       const change = round1(best.lastMean - best.firstMean);
-      const notable = change >= MIN_GROWTH && change >= MIN_GROWTH_RATIO * best.firstMean;
+      // Also above the 90th percentile of the days before the last week, so that a steady column's ups and downs do not count.
+      const before = known(best.c.counts.slice(0, n - RECENT_DAYS)).sort((a, b) => a - b);
+      const p90 = before.length >= MIN_USUAL_DAYS ? percentile(before, USUAL_HIGH_P) : null;
+      const big = change >= MIN_GROWTH && change >= MIN_GROWTH_RATIO * best.firstMean;
+      const notable = big && p90 !== null && best.lastMean > p90;
       const weeks = `a mean of ${best.firstMean} cards at the end of each day in the first week (${span(...firstDays)}), ${best.lastMean} in the last week (${span(...lastDays)})`;
+      const why = !big
+        ? `needs +${MIN_GROWTH} and +${MIN_GROWTH_RATIO * 100}%`
+        : p90 === null
+          ? `${before.length} earlier days with a known count, ${MIN_USUAL_DAYS} needed to compare with`
+          : `the last week is not above the 90th percentile of the days before it (${p90})`;
       const text =
         change <= 0
           ? `no column grew; the largest change: ${weeks}, ${change}`
-          : `grew most: ${weeks}, +${change}${notable ? "" : `: not notable (needs +${MIN_GROWTH} and +${MIN_GROWTH_RATIO * 100}%)`}`;
+          : `grew most: ${weeks}, +${change}${notable ? `, above the 90th percentile of the days before (${p90})` : `: not notable (${why})`}`;
       out.push({
         kind: "grew",
         column: best.c.column,
         attention: notable,
         text,
+        ...(p90 !== null ? { high: p90 } : {}),
         firstMean: best.firstMean,
         lastMean: best.lastMean,
         firstDays,
@@ -437,7 +469,12 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
   // The count now against the usual range of the days before the last week.
   for (const c of counted) {
     const now = c.counts[n - 1];
-    const earlier = known(c.counts.slice(0, Math.max(0, n - RECENT_DAYS))).sort((a, b) => a - b);
+    const older = known(c.counts.slice(0, Math.max(0, n - USUAL_SKIP_DAYS)));
+    const skip = older.length >= MIN_USUAL_DAYS ? USUAL_SKIP_DAYS : RECENT_DAYS;
+    const earlier = (skip === USUAL_SKIP_DAYS ? older : known(c.counts.slice(0, Math.max(0, n - skip)))).sort(
+      (a, b) => a - b,
+    );
+    const usualPeriod: [number, number] = [0, n - skip - 1];
     if (now === null || now === undefined || earlier.length < MIN_USUAL_DAYS) {
       out.push({
         kind: "not_enough_history",
@@ -467,11 +504,12 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
       kind,
       column: c.column,
       attention: kind === "above_usual",
-      text: `now ${cards(now)}; usual ${range} (10th to 90th percentile of ${earlier.length} days before the last ${RECENT_DAYS}): ${verdict}`,
+      text: `now ${cards(now)}; usual ${range} (10th to 90th percentile of ${earlier.length} days, ${span(...usualPeriod)}, before the last ${skip}): ${verdict}`,
       now,
       low,
       high,
       usualDays: earlier.length,
+      usualPeriod,
     });
   }
   const rank = (f: FlowFinding): number => (f.attention ? 0 : 1);
@@ -518,7 +556,11 @@ export function unknownWords(u: UnknownRun, days: ChartDay[]): string {
 export function chartNotes(f: ColumnFlow): string[] {
   const notes = [
     "cards in the scope now: cards that left it are missing from the past",
-    ...(f.elsewhere ? [`${cards(f.elsewhere)} also in an earlier scope are counted there`] : []),
+    ...(f.elsewhere
+      ? [
+          `${cards(f.elsewhere)} also in an earlier scope are counted there${f.elsewhereColumns.length ? `, so ${f.elsewhereColumns.join(", ")} here lack ${f.elsewhere === 1 ? "it" : "them"} on some days` : ""}`,
+        ]
+      : []),
   ];
   const flowOnly = f.columns.filter((c) => !c.counted && c.reason?.startsWith("the column holds"));
   if (flowOnly.length)
@@ -577,6 +619,7 @@ export function columnFlowText(flows: ColumnFlow[]): string {
 /** The rules behind the findings, for the JSON. */
 export const FLOW_RULES = {
   recentDays: RECENT_DAYS,
+  usualSkipDays: USUAL_SKIP_DAYS,
   minUsualDays: MIN_USUAL_DAYS,
   usualPercentiles: [USUAL_LOW_P, USUAL_HIGH_P],
   minAbove: MIN_ABOVE,
@@ -613,6 +656,7 @@ export function columnFlowJson(flows: ColumnFlow[], timezone: string, warnings: 
           ...(x.firstDays ? { firstDays: x.firstDays.map((d) => date(f, d)) } : {}),
           ...(x.lastDays ? { lastDays: x.lastDays.map((d) => date(f, d)) } : {}),
           ...(x.days ? { days: x.days.map((d) => date(f, d)) } : {}),
+          ...(x.usualPeriod ? { usualPeriod: x.usualPeriod.map((d) => date(f, d)) } : {}),
         })),
       })),
       warnings,

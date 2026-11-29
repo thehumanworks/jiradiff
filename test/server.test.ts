@@ -4,6 +4,7 @@ import {
   argsFromQuery,
   controlsHtml,
   explainForm,
+  flowHref,
   MAX_CACHED,
   queryFromArgs,
   scopeKey,
@@ -579,6 +580,15 @@ describe("flow", () => {
     expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
     expect((await get("/api/flow?board=42&format=pdf", bearer)).status).toBe(400);
     expect((await get("/api/flow?board=42")).status).toBe(401);
+    // The same question is answered from memory; another zone is another question.
+    const asked = (): number => flowCalls.filter((a) => a.board?.includes("77")).length;
+    await get("/api/flow?board=77&tz=UTC", bearer);
+    await get("/api/flow?board=77&tz=UTC&since=2d", bearer);
+    expect(asked()).toBe(1);
+    await get("/api/flow?board=77&tz=Europe/Berlin", bearer);
+    expect(asked()).toBe(2);
+    expect(flowHref({})).toBe("/flow");
+    expect(flowHref({ board: ["42"], since: "7d", tz: "UTC" })).toBe("/flow?board=42&tz=UTC");
     const badPage = await get("/flow?board=bad", cookie);
     expect(badPage.status).toBe(400);
     expect(await badPage.text()).toContain("No board matches");

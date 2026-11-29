@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { columnFlow } from "../../src/columnflow.ts";
+import { chartDays, columnFlow } from "../../src/columnflow.ts";
 import type { ChangeHistory, IssueRecord } from "../../src/types.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "../helpers.ts";
 import { settings } from "./settings.ts";
@@ -12,12 +12,17 @@ const STATUS_IDS = ["1", "2", "3", "4", "5", "6"];
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
 const D = 24 * H;
 
-/** Up to 8 cards with up to 8 status changes each (some with gaps) around a 20-day history. */
-function drawCards(tc: hegel.TestCase): IssueRecord[] {
+/**
+ * Up to 8 cards with up to 8 status changes each (some with gaps) around a 20-day history; some are
+ * created exactly at `midnight` (the chart's first), where a card is in the start count and is no arrival.
+ */
+function drawCards(tc: hegel.TestCase, midnight: number | undefined): IssueRecord[] {
   const n = tc.draw(gs.integers({ minValue: 0, maxValue: 8 }));
   return Array.from({ length: n }, (_, k) => {
     let at = T0 - 30 * D + tc.draw(gs.integers({ minValue: 0, maxValue: 25 * D }));
-    const created = at - tc.draw(gs.integers({ minValue: 0, maxValue: 3 * D }));
+    const atMidnight = midnight !== undefined && tc.draw(gs.weightedBooleans(0.2));
+    if (atMidnight) at = midnight + tc.draw(gs.integers({ minValue: 0, maxValue: 2 * D }));
+    const created = atMidnight ? midnight : at - tc.draw(gs.integers({ minValue: 0, maxValue: 3 * D }));
     let cur = tc.draw(gs.sampledFrom(STATUS_IDS));
     const first = cur;
     const histories: ChangeHistory[] = [];
@@ -40,15 +45,16 @@ function drawCards(tc: hegel.TestCase): IssueRecord[] {
 
 test("each known day's count is the day before plus arrivals minus departures; counts are never negative", () =>
   hegel.test((tc) => {
-    const cards = drawCards(tc);
     const tz = tc.draw(gs.sampledFrom(["UTC", "Pacific/Auckland", "America/New_York", "Asia/Kolkata"]));
     const truncated = tc.draw(gs.weightedBooleans(0.2));
     const until = T0 + tc.draw(gs.integers({ minValue: -5 * D, maxValue: 2 * D }));
+    const historySince = T0 - 20 * D + tc.draw(gs.integers({ minValue: 0, maxValue: 2 * D }));
+    const cards = drawCards(tc, chartDays(historySince, until, tz)[0]?.start);
     const f = columnFlow(cards, {
       scopeId: "board:1",
       columns: tc.draw(gs.booleans()) ? BOARD.columns : undefined,
       statuses,
-      historySince: T0 - 20 * D + tc.draw(gs.integers({ minValue: 0, maxValue: 2 * D })),
+      historySince,
       until,
       timezone: tz,
       truncated,

@@ -804,7 +804,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           extras,
           controls: note + controlsHtml(args, p, views, false),
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
-          flowHref: `/flow?${queryFromArgs(explainArgs(args))}`,
+          flowHref: flowHref(args),
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
@@ -824,6 +824,12 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       if (!res.headersSent) send(res, f.status, "text/plain; charset=utf-8", `${f.message}\n`);
     }
   };
+}
+
+/** The flow chart's address for a report's options: the scope, until, the zone and the history; no bare "?" without them. */
+export function flowHref(a: DiffArgs): string {
+  const q = queryFromArgs(explainArgs(a)).toString();
+  return q ? `/flow?${q}` : "/flow";
 }
 
 /** The small form on the explain page: another key, with the same scope and options. */
