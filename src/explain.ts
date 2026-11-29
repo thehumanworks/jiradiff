@@ -789,6 +789,7 @@ const TIME_KEYS = new Set([
   "p50At",
   "p85At",
   "laterThanAt",
+  "knownUntilAt",
   "dueAt",
 ]);
 

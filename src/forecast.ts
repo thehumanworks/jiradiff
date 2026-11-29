@@ -55,6 +55,13 @@ export interface Forecast {
    * nothing about later dates.
    */
   laterThanAt: number | null;
+  /**
+   * When a percentile is unknown: the due-date risk is judged up to this moment, and is unknown
+   * after it. max(laterThanAt, now + the shortest time any still-open look-alike has been open
+   * past the elapsed time): until then, every done look-alike was done and every open one still
+   * open, in this card's timeline. Null when both percentiles are known.
+   */
+  knownUntilAt: number | null;
   /** The parts summed for a rough forecast, in board order. */
   rough?: RoughPart[];
   asof: number;
@@ -104,14 +111,18 @@ function percentileOrLater(sorted: number[], p: number): number | null {
  * with the open ones at +infinity. So "85% by 3 Dec" is literally what happened to the cards
  * seen: 85% of all look-alikes, open ones included, were done that soon. When the percentile
  * falls on an open card it is unknown (null), and only "later than" the last done look-alike
- * is known (`laterThanAt`). This errs late, never early: an open card may yet finish soon, but
- * leaving it out would make the forecast too early, since the cards that take longest are the
- * ones still open. (A survival estimate such as Kaplan-Meier would use the open cards' time so
- * far, but is harder to explain; the count of open cards is always reported.)
+ * is known (`laterThanAt`). Among the look-alikes it uses this errs late, never early: an open
+ * card may yet finish soon, but leaving it out would make the forecast too early, since the cards
+ * that take longest are the ones still open. (A survival estimate such as Kaplan-Meier would use
+ * the open cards' time so far, but is harder to explain; the count of open cards is always
+ * reported.)
  * An open card counts only when it reached E within the history, after `since`
  * (firstEnteredAt + E > since), the period the done cards come from: a card abandoned in the
- * column long ago would otherwise count against every forecast. Cards not done whose time so far
- * is under E tell nothing yet and are left out (`censored`).
+ * column long ago would otherwise count against every forecast. Done cards are kept whenever
+ * they were done in the history, even if they reached E before `since`, so this filter can make
+ * the forecast a little early: an old open card is dropped while an old card that finished late
+ * stays. So the forecast errs late only for the look-alikes it keeps, not overall. Cards not done
+ * whose time so far is under E tell nothing yet and are left out (`censored`).
  *
  * Fallbacks:
  * - none: fewer than `minCards` cards done in the history with a known start (`startToDone`);
@@ -163,7 +174,15 @@ export function forecastCard(
         e.issueId !== issue.id &&
         (e.toDoneSeconds !== null || b.until - (e.openSeconds ?? 0) * 1000 + elapsed * 1000 > b.since),
     );
-  const empty = { lookAlikes: 0, stillOpen: 0, censored: 0, p50At: null, p85At: null, laterThanAt: null };
+  const empty = {
+    lookAlikes: 0,
+    stillOpen: 0,
+    censored: 0,
+    p50At: null,
+    p85At: null,
+    laterThanAt: null,
+    knownUntilAt: null,
+  };
   const none = (note: string): Forecast => ({
     method: "none",
     column: colName,
@@ -184,6 +203,12 @@ export function forecastCard(
     const p50At = at(percentileOrLater(sorted, 50));
     const p85At = at(percentileOrLater(sorted, 85));
     const last = l.remaining.length ? l.remaining[l.remaining.length - 1]! : 0;
+    // The shortest time past `elapsed` that a still-open look-alike has been seen open.
+    const openFor = entries.flatMap((e) =>
+      e.toDoneSeconds === null && (e.openSeconds ?? 0) >= elapsed ? [(e.openSeconds ?? 0) - elapsed] : [],
+    );
+    const unknown = p50At === null || p85At === null;
+    const laterThanAt = unknown ? now + last * 1000 : null;
     const openNote = l.stillOpen
       ? `; ${l.stillOpen} still open, counted as later than every done one`
       : "; none still open";
@@ -202,7 +227,8 @@ export function forecastCard(
       censored: l.censored,
       p50At,
       p85At,
-      laterThanAt: p50At === null || p85At === null ? now + last * 1000 : null,
+      laterThanAt,
+      knownUntilAt: laterThanAt === null ? null : Math.max(laterThanAt, now + Math.min(...openFor) * 1000),
       asof: now,
       note: `${what}${openNote}${toDoNote}`,
     };
@@ -248,6 +274,7 @@ export function forecastCard(
     p50At: now + left * 1000,
     p85At: now + 2 * left * 1000,
     laterThanAt: null,
+    knownUntilAt: null,
     rough,
     asof: now,
     note: `rough: only ${l.remaining.length + l.stillOpen} look-alike cards; sum of medians: ${rough
@@ -310,13 +337,17 @@ export function endOfDueDay(dueDate: string, timeZone: string): number | null {
  * `timeZone` (the Jira profile's zone): a card done any time that day is on time, so the due
  * moment is the end of the day (`endOfDueDay`). Null without a forecast (the card is done) or due date.
  * - overdue: the due moment is already past at the forecast's `asof`;
- * - unknown: method none, a due date that is not a calendar day, or a percentile that is unknown
- *   (too many look-alikes still open) with the due moment after `laterThanAt`: the history does
- *   not reach that far;
- * - likely_late: the due moment is before the p50 finish (with the p50 unknown: at or before
- *   `laterThanAt`, since the p50 is later still);
- * - at_risk: before the p85 finish (with the p85 unknown: at or before `laterThanAt`);
+ * - unknown: method none, a due date that is not a calendar day, or the due moment after
+ *   `knownUntilAt` when the percentile that decides is unknown: the history tells nothing there;
+ * - likely_late: the due moment is before the p50 finish;
+ * - at_risk: before the p85 finish;
  * - on_track: otherwise.
+ * One rule: the percentiles count still-open look-alikes as later than any date, so an unknown
+ * percentile is after every due moment up to `knownUntilAt`. Put as shares, this is the share
+ * of look-alikes done by the due moment, read off the same interpolated (type 7) distribution as
+ * the percentiles: under 50% likely late, under 85% at risk. (The plain share of cards done
+ * would differ between two middle values: 2 of 4 cards done by the due moment is 50%, though
+ * the type-7 median, halfway between the 2nd and the 3rd, may be later.)
  * A later due date never gives a higher risk.
  */
 export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZone: string): DueRisk | null {
@@ -326,17 +357,12 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
   if (dueAt === null) return r("unknown", "due date is not a calendar day");
   if (forecast.asof >= dueAt) return r("overdue", "due day is over");
   if (forecast.method === "none") return r("unknown", "no forecast");
-  const { p50At, p85At, laterThanAt } = forecast;
-  const beyond = "history does not reach past the last done look-alike";
-  if (p50At === null) {
-    if (laterThanAt !== null && dueAt <= laterThanAt) return r("likely_late", "due before p50 (p50 unknown, later)");
-    return r("unknown", beyond);
-  }
+  const { p50At, p85At, knownUntilAt } = forecast;
+  const beyond = "comparable cards still open, nothing known after that";
+  const known = knownUntilAt !== null && dueAt <= knownUntilAt;
+  if (p50At === null) return known ? r("likely_late", "due before p50 (p50 unknown, later)") : r("unknown", beyond);
   if (dueAt < p50At) return r("likely_late", "due before p50");
-  if (p85At === null) {
-    if (laterThanAt !== null && dueAt <= laterThanAt) return r("at_risk", "due before p85 (p85 unknown, later)");
-    return r("unknown", beyond);
-  }
+  if (p85At === null) return known ? r("at_risk", "due before p85 (p85 unknown, later)") : r("unknown", beyond);
   if (dueAt < p85At) return r("at_risk", "due before p85");
   return r("on_track", "due after p85");
 }
@@ -367,18 +393,24 @@ export function forecastPhrase(f: Forecast, timeZone: string): string {
   const n = f.lookAlikes + f.stillOpen;
   const open = f.stillOpen ? ` (${f.stillOpen} still open)` : "";
   // An unknown percentile: every done look-alike was done by laterThanAt, the open ones not.
-  const counts = `only ${f.lookAlikes} of ${n} were done by ${shortDay(f.laterThanAt ?? f.asof, timeZone)}`;
+  const counts = f.lookAlikes
+    ? `only ${f.lookAlikes} of ${n} were done by ${shortDay(f.laterThanAt ?? f.asof, timeZone)}`
+    : `none of ${n} is done yet`;
+  if (!f.lookAlikes) return `${ofPhrase(f, n)}, ${counts} (all still open)`;
   const said =
     f.p50At === null
       ? counts
       : `half were done by ${shortDay(f.p50At, timeZone)}${f.p85At === null ? `, and ${counts}` : ` and 85% by ${shortDay(f.p85At, timeZone)}`}`;
+  return `${ofPhrase(f, n)}, ${said}${open}`;
+}
+
+function ofPhrase(f: Forecast, n: number): string {
   const column = clean(f.column);
-  const of = f.notStarted
+  return f.notStarted
     ? `Not started. If it starts now: of ${n} cards that started`
     : f.backInToDo
       ? `Back in ${column}. If it starts again now: of ${n} cards that started`
       : `Of ${n} cards still open ${formatElapsed(f.elapsedSeconds)} after entering ${column}`;
-  return `${of}, ${said}${open}`;
 }
 
 /**
@@ -406,7 +438,7 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
           : "no forecast"
         : risk.dueAt === null
           ? "not a calendar day"
-          : `the history reaches only ${last}`;
+          : `comparable cards were still open, nothing known after ${f.knownUntilAt === null ? last : shortDay(f.knownUntilAt, timeZone)}`;
     return `${due}; ${why}: ${words.unknown}`;
   }
   const verb = `${f.method === "rough" ? "roughly" : "likely"} done`;

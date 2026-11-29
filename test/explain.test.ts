@@ -484,7 +484,8 @@ describe("jiradiff explain", () => {
     try {
       const calls = fakeJira();
       const until = ["--until", "2026-11-28T09:00:00Z", "-b", "1"];
-      const text = await run(["explain", "app-311", ...until]);
+      // A display zone other than the profile's (UTC): the due day is still read in the profile's zone.
+      const text = await run(["explain", "app-311", ...until, "--tz", "America/New_York"]);
       expect(text.err).toBe("");
       expect(text.code).toBe(0);
       // The history holds the card too; its forecast: 10d in Review, past the usual time there.

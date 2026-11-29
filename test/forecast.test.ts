@@ -136,11 +136,16 @@ describe("forecastCard", () => {
     const beyond = dueRisk(three, "2026-12-31", "UTC")!;
     expect([beyond.risk, duePhrase(beyond, three, "UTC")]).toEqual([
       "unknown",
-      "due 31 Dec; the history reaches only 7 Dec: risk unknown",
+      "due 31 Dec; comparable cards were still open, nothing known after 7 Dec: risk unknown",
     ]);
     expect(duePhrase(dueRisk(three, "2026-12-06", "UTC")!, three, "UTC")).toBe(
       "due 6 Dec; likely done 3 Dec or later: at risk",
     );
+
+    // An open card that reached 10d in Review after the history's start counts, though it entered before it.
+    const count = (extra: ToDone) =>
+      forecastCard(card(), base([...twelve, extra]), BOARD.columns, NOW, statuses)!.stillOpen;
+    expect([count(open(90)), count(open(100))]).toEqual([1, 0]);
 
     // Exactly half done: the p50 falls on an open card, so the phrase gives counts.
     const half = forecastCard(
@@ -153,6 +158,33 @@ describe("forecastCard", () => {
     expect([half.method, half.p50At, half.laterThanAt]).toEqual(["look_alike", null, at(5)]);
     expect(forecastPhrase(half, "UTC")).toBe(
       "Of 10 cards still open 10d after entering Review, only 5 of 10 were done by 30 Nov (5 still open)",
+    );
+    // The open ones were seen open only 1d to 5d past 10d: risk judged up to the last done one, 30 Nov 12:00.
+    expect(half.knownUntilAt).toBe(at(5));
+    expect([dueRisk(half, "2026-11-29", "UTC")!.risk, dueRisk(half, "2026-11-30", "UTC")!.risk]).toEqual([
+      "likely_late",
+      "unknown",
+    ]);
+    // The open ones were seen open 21d to 25d past 10d: none of them is done before 16 Dec 12:00.
+    const stuck = forecastCard(
+      card(),
+      base([...range(5, (i) => done(10 + i)), ...range(5, (i) => open(30 + i))]),
+      BOARD.columns,
+      NOW,
+      statuses,
+    )!;
+    expect([stuck.laterThanAt, stuck.knownUntilAt]).toEqual([at(5), at(21)]);
+    const risks = ["2026-12-01", "2026-12-15", "2026-12-16"].map((d) => dueRisk(stuck, d, "UTC")!);
+    expect(risks.map((r) => r.risk)).toEqual(["likely_late", "likely_late", "unknown"]);
+    expect(risks.map((r) => duePhrase(r, stuck, "UTC"))).toEqual([
+      "due 1 Dec; likely done after 30 Nov: likely late",
+      "due 15 Dec; likely done after 30 Nov: likely late",
+      "due 16 Dec; comparable cards were still open, nothing known after 16 Dec: risk unknown",
+    ]);
+    // None done yet.
+    const allOpen = forecastCard(card(), base(range(10, (i) => open(10 + i))), BOARD.columns, NOW, statuses)!;
+    expect(forecastPhrase(allOpen, "UTC")).toBe(
+      "Of 10 cards still open 10d after entering Review, none of 10 is done yet (all still open)",
     );
     // The threshold counts open cards: 8 done and 2 open are enough look-alikes.
     const eight = base([...range(8, (i) => done(10 + i)), open(11), open(12)]);
@@ -175,6 +207,17 @@ describe("forecastCard", () => {
       note: "already past the usual time in Review; too few look-alike cards to forecast",
     });
     expect(dueRisk(past, "2026-12-31", "UTC")!.risk).toBe("unknown");
+    // The boundary: exactly the median (3d) is past it; an hour less is still rough.
+    const inReview = (days: number) =>
+      card([
+        [15, "1", "2"],
+        [days, "2", "3"],
+      ]);
+    expect(forecastCard(inReview(3), few, BOARD.columns, NOW, statuses)!.method).toBe("none");
+    expect(forecastCard(inReview(3 - 1 / 24), few, BOARD.columns, NOW, statuses)).toMatchObject({
+      method: "rough",
+      rough: [{ column: "Review", seconds: 3600 }],
+    });
     // In Progress with no done card in the history: none.
     const noDone = { ...few, columns: few.columns.filter((c) => c.column === "Review") };
     expect(forecastCard(card([[0.5, "1", "2"]]), noDone, BOARD.columns, NOW, statuses)).toMatchObject({
@@ -278,6 +321,7 @@ describe("dueRisk", () => {
     p50At,
     p85At,
     laterThanAt: p50At === null || p85At === null ? NOW : null,
+    knownUntilAt: p50At === null || p85At === null ? NOW : null,
     asof,
     note: "",
   });
@@ -304,8 +348,9 @@ describe("dueRisk", () => {
     const g = f(Date.parse("2026-11-30T10:00:00Z"), Date.parse("2026-12-03T10:00:00Z"));
     expect(duePhrase(dueRisk(g, "2026-12-01", TZ)!, g, TZ)).toBe("due 1 Dec; likely done 30 Nov to 3 Dec: at risk");
     const late = f(null, null);
-    const r = dueRisk({ ...late, laterThanAt: end + D }, "2026-12-01", TZ)!;
-    expect([r.risk, duePhrase(r, { ...late, laterThanAt: end + D }, TZ)]).toEqual([
+    const lateKnown = { ...late, laterThanAt: end + D, knownUntilAt: end + D };
+    const r = dueRisk(lateKnown, "2026-12-01", TZ)!;
+    expect([r.risk, duePhrase(r, lateKnown, TZ)]).toEqual([
       "likely_late",
       "due 1 Dec; likely done after 3 Dec: likely late",
     ]);
