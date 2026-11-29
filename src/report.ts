@@ -182,12 +182,15 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   });
   const inHistory = (id: string): string[] =>
     results.filter((r) => r.h.issues.some((i) => i.id === id)).map((r) => r.scope.id);
+  // Each scope's section lists only the cards it judges: those whose primary scope it is.
+  const own = new Map(results.map((r) => [r.scope.id, new Set<string>()]));
   for (const r of results) {
     const judged: Judged[] = [...r.slow, ...r.fast, ...r.usual];
     for (const j of judged) {
       let d = byIssueId.get(j.issue.id);
       const scopeIds = d ? d.scopeIds : inHistory(j.issue.id);
       if ((d?.primaryScopeId ?? scopeIds[0]) !== r.scope.id) continue;
+      own.get(r.scope.id)!.add(j.issue.key);
       if (!d) {
         if (j.flow.verdict !== "slow") continue;
         d = unchangedDiff(j.issue, ctx, r.scope.id, scopeIds, lastActivity(j.issue, ctx.until));
@@ -215,7 +218,8 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       const d = byKey.get(c.issueKey);
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
     };
-    return { ...flow, slow: flow.slow.map(named), fast: flow.fast.map(named) };
+    const mine = (c: FlowCard): boolean => own.get(flow.scopeId)!.has(c.issueKey);
+    return { ...flow, slow: flow.slow.filter(mine).map(named), fast: flow.fast.filter(mine).map(named) };
   });
 }
 

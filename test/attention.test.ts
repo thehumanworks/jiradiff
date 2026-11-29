@@ -295,7 +295,9 @@ describe("slow for its column", () => {
   });
 
   test("each card against its primary scope's baseline; a card that left its column is not slow; --history sets the period", () => {
-    const BOARD2 = { ...BOARD, id: "board:2", label: "Ops board", boardId: 2, jql: "project = ABC" };
+    // Board 2 is a JQL scope: no columns, one per status.
+    const { columns: _, boardId: __, ...rest } = BOARD;
+    const BOARD2 = { ...rest, id: "board:2", kind: "jql" as const, label: "Ops", jql: "project = ABC" };
     // Board 2's done cards spent four times as long in each column: Review usual 4d to 8d there.
     const slower = doneCards().map((c) => ({
       ...c,
@@ -318,6 +320,30 @@ describe("slow for its column", () => {
       });
     const both = inReview("401", 6, "board:1"); // 7d at the end: slow on board 1, usual on board 2
     const onlyTwo = inReview("402", 30, "board:2"); // 31d at the end: slow on board 2
+    // In the window on board 2 only (its primary scope), 6d in Review: usual there, though slow on board 1's baseline.
+    const second = issue({
+      id: "404",
+      key: "ABC-404",
+      status: STATUSES[2]!,
+      inScopeIds: ["board:2"],
+      histories: [
+        hist(T0 - 6 * 24 * H, [statusItem("1", "2")]),
+        hist(T0 - 5 * 24 * H, [statusItem("2", "3")]),
+        hist(T0 + 2 * H, [item("priority", "3", "4", { fromText: "Medium", toText: "Low" })]),
+      ],
+    });
+    // Done through Blocked after Review: board 2 lists Blocked after Review (first visits), not first (A to Z).
+    const blocked = issue({
+      id: "405",
+      key: "ABC-405",
+      status: STATUSES[3]!,
+      histories: [
+        hist(T0 - 9 * 24 * H, [statusItem("1", "2")]),
+        hist(T0 - 4 * 24 * H, [statusItem("2", "3")]),
+        hist(T0 - 2 * 24 * H, [statusItem("3", "5")]),
+        hist(T0 - 1 * 24 * H, [statusItem("5", "4")]),
+      ],
+    });
     // Left Review forward (to Done) in the window after 8d 5h there: done, not slow now.
     const left = issue({
       id: "403",
@@ -347,10 +373,10 @@ describe("slow for its column", () => {
         now: ctx.until,
         warnings: [],
         fields: { include: null, exclude: [] },
-        issues: [left],
+        issues: [left, second],
         history: [
-          scopeHistory("board:1", [both, left, ...doneCards()], days),
-          scopeHistory("board:2", [both, onlyTwo, ...slower], days),
+          scopeHistory("board:1", [both, left, second, ...doneCards()], days),
+          scopeHistory("board:2", [both, onlyTwo, second, blocked, ...slower], days),
         ],
       });
     const r = build(84);
@@ -360,6 +386,8 @@ describe("slow for its column", () => {
     ]);
     expect(r.flow!.map((f) => f.slow.map((c) => c.issueKey))).toEqual([["ABC-401"], ["ABC-402"]]);
     expect(r.issues.find((d) => d.key === "ABC-403")!.flow).toBeUndefined();
+    expect(r.issues.find((d) => d.key === "ABC-404")!.flow).toMatchObject({ verdict: "usual", column: "Review" });
+    expect(r.flow![1]!.columns.map((c) => c.column)).toEqual(["In Progress", "Review", "Blocked"]);
     // --history 14d: only ABC-403 was done in the period, so no column has enough history and nobody is judged.
     const short = build(14);
     expect(short.flow![0]).toMatchObject({ since: ctx.until - 14 * 24 * H, historyDays: 14 });

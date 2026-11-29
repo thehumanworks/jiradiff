@@ -118,7 +118,7 @@ const HELP: Array<[string, string]> = [
 interface Stream {
   key: string;
   lines: string[];
-  /** First stream line of each visible issue; for a scope's first issue, its scope heading and flow lines. */
+  /** First stream line of each visible issue; for a scope's first issue, its scope heading and flow lines when they fit. */
   starts: number[];
 }
 
@@ -358,7 +358,7 @@ export class Viewer {
 
   private stream(): Stream {
     const g = this.geometry();
-    const key = `${g.mainW}|${g.split}|${this.attentionOnly}`;
+    const key = `${g.mainW}|${g.streamH}|${g.split}|${this.attentionOnly}`;
     if (this.cache?.key === key) return this.cache;
     const lines: string[] = [];
     const starts: number[] = [];
@@ -370,7 +370,8 @@ export class Viewer {
       const head = lines.length;
       lines.push(scopeRule(this.p, this.report, s.scopeId, g.mainW), ...this.flowRows(s.scopeId, g.mainW), "");
       for (const v of own) {
-        starts.push(v === own[0] ? head : lines.length);
+        // Show the heading too when it and the issue's first 2 lines fit on the screen.
+        starts.push(v === own[0] && lines.length - head + 2 <= g.streamH ? head : lines.length);
         lines.push(...layoutIssue(this.p, v, o), "");
       }
     }
