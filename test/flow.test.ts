@@ -210,9 +210,17 @@ describe("baseline and verdicts", () => {
     ]);
     expect(baseline(done, BOARD, until, opts).columns).toEqual(b.columns);
     expect(b.toDone.get("Review")).toEqual([
-      ...Array(3).fill({ staySeconds: 10 * 3600, toDoneSeconds: 10 * 3600 }),
-      { staySeconds: 20 * 3600, toDoneSeconds: 21 * 3600 },
-      { staySeconds: 997 * 3600, toDoneSeconds: null, openSeconds: 998 * 3600 },
+      ...[0, 1, 2].map((i) => ({ issueId: `R-${i}`, staySeconds: 10 * 3600, toDoneSeconds: 10 * 3600 })),
+      { issueId: "B-1", staySeconds: 20 * 3600, toDoneSeconds: 21 * 3600 },
+      { issueId: "O-1", staySeconds: 997 * 3600, toDoneSeconds: null, openSeconds: 998 * 3600 },
+    ]);
+    // From the start of work (In Progress at 1h): 11h for the plain ones, 22h for the bounced one.
+    expect(b.startToDone.map((e) => [e.issueId, e.toDoneSeconds, e.openSeconds, e.staySeconds])).toEqual([
+      ["R-0", 11 * 3600, undefined, 11 * 3600],
+      ["R-1", 11 * 3600, undefined, 11 * 3600],
+      ["R-2", 11 * 3600, undefined, 11 * 3600],
+      ["B-1", 22 * 3600, undefined, 22 * 3600],
+      ["O-1", null, 999 * 3600, 999 * 3600],
     ]);
     expect(b.toDone.has("To Do")).toBe(false);
     // Cards of other scopes do not count; a card done exactly at `since` is out, one a millisecond later is in.
@@ -234,7 +242,7 @@ describe("baseline and verdicts", () => {
     ]);
     const b = baseline([reopened], BOARD, until, opts); // first done in the window: 2h
     expect(b.columns.map((c) => [c.column, c.maxSeconds / 3600])).toEqual([["In Progress", 1]]);
-    expect(b.toDone.get("In Progress")).toEqual([{ staySeconds: 3600, toDoneSeconds: 3600 }]);
+    expect(b.toDone.get("In Progress")).toEqual([{ issueId: "D-1", staySeconds: 3600, toDoneSeconds: 3600 }]);
     // Done before `since`, reopened, done again in the window: the second cycle.
     const late = baseline([reopened], BOARD, until, { statuses, since: created + 2.5 * H });
     expect(late.columns.map((c) => [c.column, c.maxSeconds / 3600])).toEqual([
@@ -242,8 +250,8 @@ describe("baseline and verdicts", () => {
       ["Review", 3],
     ]);
     expect([late.toDone.get("In Progress"), late.toDone.get("Review")]).toEqual([
-      [{ staySeconds: 2 * 3600, toDoneSeconds: 5 * 3600 }],
-      [{ staySeconds: 3 * 3600, toDoneSeconds: 3 * 3600 }],
+      [{ issueId: "D-1", staySeconds: 2 * 3600, toDoneSeconds: 5 * 3600 }],
+      [{ issueId: "D-1", staySeconds: 3 * 3600, toDoneSeconds: 3 * 3600 }],
     ]);
     // Reopened and open again: the done cycle, and the open one from the reopening.
     const open = card("D-2", [
@@ -253,8 +261,8 @@ describe("baseline and verdicts", () => {
       [32, "2", "3"],
     ]);
     expect(baseline([open], BOARD, until, opts).toDone.get("In Progress")).toEqual([
-      { staySeconds: 3600, toDoneSeconds: 3600 },
-      { staySeconds: 2 * 3600, toDoneSeconds: null, openSeconds: 970 * 3600 },
+      { issueId: "D-2", staySeconds: 3600, toDoneSeconds: 3600 },
+      { issueId: "D-2", staySeconds: 2 * 3600, toDoneSeconds: null, openSeconds: 970 * 3600 },
     ]);
     // Done, reopened, done, reopened: the cycle starts at the second done.
     const twice = card("D-4", [
@@ -321,7 +329,9 @@ describe("baseline and verdicts", () => {
     )!;
     expect([review.seconds, review.visits, judgeColumnTime(review, ref).kind]).toEqual([238 * 3600 - 60, 2, "slow"]);
     const doneLater = baseline([card("S-2", [...moves, [239, "3", "4"]])], BOARD, until, opts);
-    expect(doneLater.toDone.get("Review")).toEqual([{ staySeconds: 238 * 3600 - 60, toDoneSeconds: 238 * 3600 }]);
+    expect(doneLater.toDone.get("Review")).toEqual([
+      { issueId: "S-2", staySeconds: 238 * 3600 - 60, toDoneSeconds: 238 * 3600 },
+    ]);
   });
 
   test("gaps: no samples from a cycle with a gap, nor from a first visit of unknown start", () => {
@@ -431,8 +441,8 @@ describe("baseline and verdicts", () => {
   });
 
   test("look-alikes: of the cards not done after the elapsed time, how much longer they took", () => {
-    const entries = [30, 10, 15, 20].map((h) => ({ staySeconds: 0, toDoneSeconds: h * 3600 }));
-    const open = [25, 5, 15].map((h) => ({ staySeconds: 0, toDoneSeconds: null, openSeconds: h * 3600 }));
+    const entries = [30, 10, 15, 20].map((h) => ({ issueId: "", staySeconds: 0, toDoneSeconds: h * 3600 }));
+    const open = [25, 5, 15].map((h) => ({ issueId: "", staySeconds: 0, toDoneSeconds: null, openSeconds: h * 3600 }));
     // At exactly the elapsed time: done with 0 remaining, or still open.
     expect(lookAlikes([...entries, ...open], 15 * 3600)).toEqual({
       remaining: [0, 5 * 3600, 15 * 3600],

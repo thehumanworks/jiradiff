@@ -6,7 +6,8 @@ import { andJql, jqlValue, quoteJql } from "./scope.ts";
 import { formatDuration, formatJqlDate } from "./time.ts";
 import type { ChangeHistory, IssueComment, IssueRecord, Scope, StatusCategory } from "./types.ts";
 
-export const SEARCH_FIELDS = [...new Set(["summary", "created", "comment", ...STATE_SEARCH_FIELDS])];
+/** What the window read asks for. `duedate` is for the forecast's due-date risk; no report output shows it. */
+export const SEARCH_FIELDS = [...new Set(["summary", "created", "comment", "duedate", ...STATE_SEARCH_FIELDS])];
 
 export interface CollectOptions {
   since: number;
@@ -400,8 +401,7 @@ export async function collectCard(
 ): Promise<IssueRecord | null> {
   let raw: RawIssue | undefined;
   try {
-    raw = (await client.search(andJql(scope.jql, `key = ${quoteJql(key)}`), [...SEARCH_FIELDS, "duedate"], 1))
-      .issues[0];
+    raw = (await client.search(andJql(scope.jql, `key = ${quoteJql(key)}`), SEARCH_FIELDS, 1)).issues[0];
   } catch (err) {
     // Jira answers a search for a key that does not exist with this 400; any other error stands.
     if (
@@ -421,7 +421,6 @@ export async function collectCard(
     ...toRecord(client, raw, logs, comments),
     inScopeIds: [scope.id],
     leftScopeCandidateIds: [],
-    dueDate: typeof raw.fields.duedate === "string" ? raw.fields.duedate : null,
   };
 }
 
@@ -446,6 +445,7 @@ function toRecord(
     histories,
     comments,
     stateNow: stateFromFields(raw.id, raw.key, f),
+    dueDate: typeof f.duedate === "string" ? f.duedate : null,
   };
 }
 

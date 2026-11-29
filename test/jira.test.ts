@@ -113,7 +113,11 @@ describe("collect", () => {
         return {
           json: {
             issues: [
-              { id: "1", key: "ABC-1", fields: issueFields("ABC-1", "2026-01-01T00:00:00.000+0000") },
+              {
+                id: "1",
+                key: "ABC-1",
+                fields: { ...issueFields("ABC-1", "2026-01-01T00:00:00.000+0000"), duedate: "2026-12-01" },
+              },
               { id: "3", key: "ABC-3", fields: issueFields("ABC-3", "2030-01-01T00:00:00.000+0000") },
             ],
             isLast: true,
@@ -156,6 +160,8 @@ describe("collect", () => {
     expect(byKey["ABC-1"]!.inScopeIds).toEqual([BOARD.id]);
     expect(byKey["ABC-2"]!.leftScopeCandidateIds).toEqual([BOARD.id]);
     expect(byKey["ABC-1"]!.histories).toHaveLength(1);
+    expect([byKey["ABC-1"]!.dueDate, byKey["ABC-2"]!.dueDate]).toEqual(["2026-12-01", null]);
+    expect(calls.find((c) => c.body?.jql)!.body.fields).toContain("duedate");
     expect(byKey["ABC-1"]!.comments[0]!.author.isBot).toBe(true);
     const outQuery = calls.find((c) => c.body?.jql?.includes("NOT ("))!.body.jql;
     expect(outQuery).toBe(
