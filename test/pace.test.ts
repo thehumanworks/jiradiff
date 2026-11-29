@@ -3,7 +3,7 @@ import { main } from "../src/cli.ts";
 import { type FetchLike, JiraClient } from "../src/jira.ts";
 import { McpServer } from "../src/mcp.ts";
 import { byText, checkBy, checkCards, countText, dateText, paceJson, paceText, scopePace } from "../src/pace.ts";
-import { cardsByQuantiles, chi2Quantile99, weeksToFinish } from "../src/pacemath.ts";
+import { cardsByQuantiles, chi2Quantile99, dispersion, weeksToFinish } from "../src/pacemath.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { rangeSvg, renderPacePage } from "../src/render/pacehtml.ts";
 import { paceView } from "../src/render/paceview.ts";
@@ -220,24 +220,25 @@ describe("weekly counts that vary more than Poisson allows", () => {
     expect(burst.widenedBy).toBeCloseTo(480 / 11, 6);
     const phi = 480 / 11;
     const [a, b, c] = cardsByQuantiles(240 / phi, 12, 2, QS);
+    const [sa, , sc] = cardsByQuantiles(240, 12, 2, QS);
     expect(burst.counts[0]).toMatchObject({
-      p15: Math.floor(phi * a!),
+      p15: Math.min(sa!, Math.floor(phi * a!)),
       p50: Math.round(phi * b!),
-      p85: Math.ceil(phi * c!),
+      p85: Math.max(sc!, Math.ceil(phi * c!)),
     });
     // Wider than the steady range for the same 240 cards.
-    const [sa, , sc] = cardsByQuantiles(240, 12, 2, QS);
     expect(burst.counts[0]!.p85! - burst.counts[0]!.p15!).toBeGreaterThan(sc! - sa!);
-    expect(burst.dates[0]).toMatchObject({
-      p15Weeks: weeksToFinish(240 / phi, 12, Math.ceil(31 / phi), QS)[0],
-      p85Weeks: weeksToFinish(240 / phi, 12, Math.ceil(31 / phi), QS)[2],
-    });
-    const line = "weekly counts vary 43.6× more than this method assumes; range widened";
+    const [wa, , wc] = weeksToFinish(240 / phi, 12, Math.ceil(31 / phi), QS);
+    const [pa, , pc] = weeksToFinish(240, 12, 31, QS);
+    expect(burst.dates[0]).toMatchObject({ p15Weeks: Math.min(pa!, wa!), p85Weeks: Math.max(pc!, wc!) });
+    const line = "weekly counts vary 43.6 times as much as this method assumes; range widened";
     expect(paceText([burst], "UTC")).toContain(`\ndispersion 480.0 | limit 24.8 | ${line}\n`);
     expect(paceView([burst], new Painter("none"), { width: 100 }).join("\n")).toContain(
-      "Weekly counts vary 43.6× more than this method assumes; range widened.",
+      "Weekly counts vary 43.6 times as much as this method assumes; range widened.",
     );
-    expect(renderPacePage([burst])).toContain("Weekly counts vary 43.6× more than this method assumes; range widened.");
+    expect(renderPacePage([burst])).toContain(
+      "Weekly counts vary 43.6 times as much as this method assumes; range widened.",
+    );
     expect(JSON.parse(paceJson([burst], "UTC", "UTC")).scopes[0]).toMatchObject({ widened: true, widenedText: line });
     const steady = scopePace(paceInput({}, Array(12).fill(3)));
     expect([steady.dispersion, steady.widened, steady.widenedBy]).toEqual([0, false, null]);
@@ -246,6 +247,30 @@ describe("weekly counts that vary more than Poisson allows", () => {
     );
     expect(paceText([steady], "UTC")).toContain("| within what the method assumes; range not widened\n");
     expect(renderPacePage([steady])).not.toContain("range widened");
+  });
+
+  test("the threshold: 12 weeks widen just above the limit of 24.75, not just below", () => {
+    expect(dispersion([0, 12, ...Array(10).fill(3)])).toMatchObject({ widened: true }); // D 24.86
+    expect(dispersion([0, 7, ...Array(10).fill(1)])).toMatchObject({ widened: false }); // D 24.65
+  });
+
+  test("a widened range takes in the unwidened one: 3 cards in one week of 12, when 1 is done", () => {
+    // D = 33, φ = 3: widened alone, the dates are those for 1 card at 1 done (2w to 31w);
+    // unwidened, for 1 card at 3 done (1w to 9w). The range is the union: 1w to 31w. The count by a
+    // week ahead: widened alone 0 to 0, unwidened 0 to 1, so 0 to 1.
+    const s = scopePace(paceInput({ cards: [1], by: [U + W] }, [0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0]));
+    expect([s.widened, s.widenedBy]).toEqual([true, 3]);
+    expect(s.dates.find((d) => d.cards === 1)).toMatchObject({ p15Weeks: 1, p50Weeks: 8, p85Weeks: 31 });
+    expect(s.counts[0]).toMatchObject({ p15: 0, p50: 0, p85: 1 });
+  });
+
+  test("an unknown pace has no dispersion and no line for it", () => {
+    // 7 weeks of history: too short, so unknown (the counts vary enough to widen were it known).
+    const base = paceInput({}, [3, 0, 0, 9, 0, 0, 9]);
+    const s = scopePace({ ...base, history: { ...base.history!, since: U - 7 * W - D } });
+    expect(s.reason).toContain("7 whole weeks");
+    expect([s.dispersion, s.widened]).toEqual([null, false]);
+    expect(paceText([s], "UTC")).not.toContain("dispersion");
   });
 
   test("a count too large to work out is refused with a reason, never a hang", () => {
@@ -314,6 +339,8 @@ describe("words and drawings", () => {
     expect(Math.max(...bars.map((l) => l.length))).toBe(40);
     expect(lines.map((l) => l.trim())).toContain(`0${" ".repeat(31)}35 cards`);
     expect(lines.map((l) => l.trim())).toContain(`0${" ".repeat(31)}12 weeks`);
+    const wide = paceView([paceSample()], new Painter("none"), { width: 200 });
+    expect(Math.max(...wide.map((l) => l.length))).toBeLessThanOrEqual(160);
   });
 });
 

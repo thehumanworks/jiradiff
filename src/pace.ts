@@ -264,7 +264,7 @@ export function aheadText(weeks: number): string {
 /** The widening line, for every output; null when the counts were not widened. */
 export function widenedText(s: ScopePace): string | null {
   return s.widened
-    ? `weekly counts vary ${(Math.round(s.widenedBy! * 10) / 10).toFixed(1)}× more than this method assumes; range widened`
+    ? `weekly counts vary ${(Math.round(s.widenedBy! * 10) / 10).toFixed(1)} times as much as this method assumes; range widened`
     : null;
 }
 

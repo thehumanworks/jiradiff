@@ -90,8 +90,8 @@ export function cardsByQuantiles(done: number, weeks: number, t: number, qs: num
 export const MAX_MEAN = 1_000_000;
 
 /**
- * The 99% value of χ²(k), by the Wilson–Hilferty approximation (within 0.1% of the exact value
- * for k ≥ 3: 18.48 at 7, 24.72 at 11). NaN for k < 1.
+ * The 99% value of χ²(k), by the Wilson–Hilferty approximation (within 0.2% of the exact value
+ * for k ≥ 3: 18.51 at 7, exactly 18.48; 24.75 at 11, exactly 24.72). NaN for k < 1.
  */
 export function chi2Quantile99(k: number): number {
   if (!(k >= 1)) return Number.NaN;
@@ -120,17 +120,27 @@ function checkPhi(phi: number): void {
   if (!(phi >= 1 && Number.isFinite(phi))) throw new RangeError(`a range is widened by 1 or more, not ${phi}`);
 }
 
-/** cardsByQuantiles for over-dispersed weeks: φ × the counts at done / φ, low values floored, high ones ceiled. */
+/**
+ * cardsByQuantiles for over-dispersed weeks: φ × the counts at done / φ, low values floored, high
+ * ones ceiled; the range also takes in the unwidened one, so widening never narrows a side.
+ */
 export function widenedCards(done: number, weeks: number, t: number, phi: number): [number, number, number] {
   checkPhi(phi);
-  if (phi === 1) return cardsByQuantiles(done, weeks, t, [0.15, 0.5, 0.85]) as [number, number, number];
+  const plain = cardsByQuantiles(done, weeks, t, [0.15, 0.5, 0.85]) as [number, number, number];
+  if (phi === 1) return plain;
   const [a, b, c] = cardsByQuantiles(done / phi, weeks, t, [0.15, 0.5, 0.85]);
-  return [Math.floor(phi * a!), Math.round(phi * b!), Math.ceil(phi * c!)];
+  return [Math.min(plain[0], Math.floor(phi * a!)), Math.round(phi * b!), Math.max(plain[2], Math.ceil(phi * c!))];
 }
 
-/** weeksToFinish for over-dispersed weeks: the weeks to finish ⌈n / φ⌉ cards at done / φ. */
+/**
+ * weeksToFinish for over-dispersed weeks: the weeks to finish ⌈n / φ⌉ cards at done / φ; the range
+ * also takes in the unwidened one (null, later than MAX_WEEKS, is the latest).
+ */
 export function widenedWeeks(done: number, weeks: number, n: number, phi: number): Array<number | null> {
   checkPhi(phi);
-  if (phi === 1) return weeksToFinish(done, weeks, n, [0.15, 0.5, 0.85]);
-  return weeksToFinish(done / phi, weeks, Math.ceil(n / phi), [0.15, 0.5, 0.85]);
+  const plain = weeksToFinish(done, weeks, n, [0.15, 0.5, 0.85]);
+  if (phi === 1) return plain;
+  const [a = null, b = null, c = null] = weeksToFinish(done / phi, weeks, Math.ceil(n / phi), [0.15, 0.5, 0.85]);
+  const [lo = null, , hi = null] = plain;
+  return [lo === null ? a : a === null ? lo : Math.min(lo, a), b, hi === null || c === null ? null : Math.max(hi, c)];
 }
