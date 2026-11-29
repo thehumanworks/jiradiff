@@ -118,7 +118,7 @@ export interface FlowFinding {
   moveDays?: number;
   arrived?: number;
   left?: number;
-  /** usual: the count now and the usual range of the earlier days (grew: the 90th percentile of the days before the last week as `high`). */
+  /** usual: the count now and the usual range of the earlier days (grew: the highest count of the days before the last week as `high`). */
   now?: number;
   low?: number;
   high?: number;
@@ -406,27 +406,28 @@ export function findings(columns: ColumnSeries[], days: ChartDay[]): FlowFinding
     const best = growth.sort((x, y) => y.lastMean - y.firstMean - (x.lastMean - x.firstMean))[0];
     if (best) {
       const change = round1(best.lastMean - best.firstMean);
-      // Also above the 90th percentile of the days before the last week, so that a steady column's ups and downs do not count.
-      const before = known(best.c.counts.slice(0, n - RECENT_DAYS)).sort((a, b) => a - b);
-      const p90 = before.length >= MIN_USUAL_DAYS ? percentile(before, USUAL_HIGH_P) : null;
+      // Also above every day before the last week (as "Compared with before" flags only values beyond the
+      // range of earlier windows), so that a steady column's ups and downs do not count.
+      const before = known(best.c.counts.slice(0, n - RECENT_DAYS));
+      const max = before.length >= MIN_USUAL_DAYS ? Math.max(...before) : null;
       const big = change >= MIN_GROWTH && change >= MIN_GROWTH_RATIO * best.firstMean;
-      const notable = big && p90 !== null && best.lastMean > p90;
+      const notable = big && max !== null && best.lastMean > max;
       const weeks = `a mean of ${best.firstMean} cards at the end of each day in the first week (${span(...firstDays)}), ${best.lastMean} in the last week (${span(...lastDays)})`;
       const why = !big
         ? `needs +${MIN_GROWTH} and +${MIN_GROWTH_RATIO * 100}%`
-        : p90 === null
+        : max === null
           ? `${before.length} earlier days with a known count, ${MIN_USUAL_DAYS} needed to compare with`
-          : `the last week is not above the 90th percentile of the days before it (${p90})`;
+          : `the last week is not above the highest count of the days before it (${max})`;
       const text =
         change <= 0
           ? `no column grew; the largest change: ${weeks}, ${change}`
-          : `grew most: ${weeks}, +${change}${notable ? `, above the 90th percentile of the days before (${p90})` : `: not notable (${why})`}`;
+          : `grew most: ${weeks}, +${change}${notable ? `, above the highest count of the days before (${max})` : `: not notable (${why})`}`;
       out.push({
         kind: "grew",
         column: best.c.column,
         attention: notable,
         text,
-        ...(p90 !== null ? { high: p90 } : {}),
+        ...(max !== null ? { high: max } : {}),
         firstMean: best.firstMean,
         lastMean: best.lastMean,
         firstDays,
@@ -625,6 +626,8 @@ export const FLOW_RULES = {
   minAbove: MIN_ABOVE,
   minGrowth: MIN_GROWTH,
   minGrowthRatio: MIN_GROWTH_RATIO,
+  /** Grew is flagged only when the last week's mean is above the highest count of the days before it. */
+  growthAbove: "max_before",
   minWeekDays: MIN_WEEK_DAYS,
   minInflowDays: MIN_INFLOW_DAYS,
 };

@@ -241,25 +241,25 @@ describe("findings", () => {
     expect(f[0]).toMatchObject({ firstMean: 2, lastMean: 5.1, change: 3.1, attention: true });
     // Days without moves are skipped; the run stops at the last day where departures kept up.
     expect(f[1]).toMatchObject({ days: [23, 29], moveDays: 5, arrived: 9, left: 4 });
-    expect(f[0]!.text).toContain("+3.1, above the 90th percentile of the days before (2)");
+    expect(f[0]!.text).toContain("+3.1, above the highest count of the days before (2)");
     expect(f[2]).toMatchObject({ now: 7, low: 2, high: 2, usualDays: 23, usualPeriod: [0, 22] });
     expect(f[2]!.text).toBe(
       "now 7 cards; usual 2 (10th to 90th percentile of 23 days, 2026-09-01 to 2026-09-23, before the last 7): above usual by 5",
     );
   });
 
-  test("growth is flagged only at +3, +50% and above the earlier days' 90th percentile, with 4 known days a week", () => {
+  test("growth is flagged only at +3, +50% and above every earlier day, with 4 known days a week", () => {
     // 8 to 11.6: +3.6 but under +50%.
     const big = findings([series("Review", [...flat(23, 8), 11, 12, 12, 11, 12, 11, 12])], days).find(
       (x) => x.kind === "grew",
     );
     expect(big).toMatchObject({ change: 3.6, attention: false });
     expect(big!.text).toContain("not notable (needs +3 and +50%)");
-    // 2 to 6, but days of 9 before: the last week is not above their 90th percentile.
-    const spiky = [...flat(7, 2), ...Array.from({ length: 16 }, (_, i) => (i % 2 ? 9 : 2)), ...flat(7, 6)];
+    // 2 to 6, but one day of 7 before: the last week is not above every earlier day (though above their 90th percentile).
+    const spiky = [...flat(15, 2), 7, ...flat(7, 2), ...flat(7, 6)];
     const s2 = findings([series("Review", spiky)], days).find((x) => x.kind === "grew");
-    expect(s2).toMatchObject({ change: 4, attention: false, high: 9 });
-    expect(s2!.text).toContain("the last week is not above the 90th percentile of the days before it (9)");
+    expect(s2).toMatchObject({ change: 4, attention: false, high: 7 });
+    expect(s2!.text).toContain("the last week is not above the highest count of the days before it (7)");
     // A first week with 3 known days: no growth is named.
     const sparse: Array<number | null> = [1, null, null, 1, null, 1, null, ...flat(16, 1), ...flat(7, 9)];
     expect(findings([{ ...series("Review", flat(30, 0)), counts: sparse }], days).map((x) => x.kind)).not.toContain(
@@ -301,9 +301,9 @@ describe("outputs", () => {
       "  Review | 10 | 4 3 1 2 1 1 1 0 1 8 9 10 | 16 12 7 13 9 ? 9 12 10 11 9 10 | 12 13 9 12 10 ? 9 13 9 4 8 9",
     );
     expect(lines.filter((l) => l.startsWith("finding ")).map((l) => l.split(" |")[0])).toEqual([
-      "finding grew attention",
       "finding inflow attention",
       "finding above_usual attention",
+      "finding grew", // Review had 9 cards two weeks ago: the last week (7.3) is not above that
       "finding usual",
     ]);
     const json = JSON.parse(columnFlowJson([f], "Europe/London", ["w"]));
@@ -318,7 +318,7 @@ describe("outputs", () => {
     });
     expect(s.columns[2]).toMatchObject({ column: "Review", counted: true });
     expect(s.columns[2].counts).toHaveLength(84);
-    expect(s.findings[1].days).toEqual(["2026-11-23", "2026-11-26"]);
+    expect(s.findings[0].days).toEqual(["2026-11-23", "2026-11-26"]);
   });
 
   test("Jira text is escaped on the page and stripped of escapes in the terminal and the text", () => {
