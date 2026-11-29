@@ -14,6 +14,7 @@ import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
 import { BRIEFING_LIMIT, briefingJson, briefingLimit, briefingText } from "./briefing.ts";
+import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
@@ -21,6 +22,7 @@ import {
   UsageError,
   envClient,
   hasScopeArgs,
+  loadBlocked,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -270,6 +272,35 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "jira_blocked",
+    title: "Blocked time by cause",
+    description:
+      "What cost the board the most time over the history (default 12 weeks), rebuilt from the changelogs: per blocking issue, the time cards spent linked as 'is blocked by' it while it was open; " +
+      "the time cards spent flagged; and per status named like blocked, on hold or impediment, the time cards spent in it. Only a card's work time counts (from its move into In Progress to its next move into Done). " +
+      "In card-days, or working time with working_days or working_hours. Each line counts a card's time once; lines overlap, so they do not add up to the total, which counts each instant of each card once. " +
+      "Links whose start or end the changelog does not show, blockers that cannot be read or are in a status of unknown category, and changelog gaps are listed as unknown, never counted. It says 'while', never 'because'. Read-only. " +
+      `Beyond the history it reads the links Jira holds now (one search per scope) and the blocking issues the history does not hold. format=text (default) is compact text for agents: a fixed line order, the ${LINES_SHOWN} costliest lines with ${KEYS_SHOWN} card keys each. ` +
+      "format=json has every line and every card.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        until: str("Add up the history up to this time. Same formats as jira_diff's until. Default: now."),
+        timezone: WINDOW.timezone,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        history: str("How far back it adds up, e.g. 12w (default) or 84d."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "list_boards",
     title: "List boards",
     description:
@@ -480,7 +511,7 @@ export class McpServer {
             instructions:
               "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
-              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up.",
+              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause.",
           });
         }
         case "ping":
@@ -603,6 +634,15 @@ export class McpServer {
         });
         if (format === "json") return columnFlowJson(flows, tz, warnings);
         return explainToolText(columnFlowText(flows), warnings);
+      }
+      case "jira_blocked": {
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const { scopes, tz, warnings } = await loadBlocked(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        if (format === "json") return blockedJson(scopes, tz, warnings);
+        return explainToolText(blockedText(scopes), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

@@ -3,6 +3,7 @@
 // window, and the cards that passed a column quickly in the window. Pure: the rules are in
 // flow.ts; this file picks the cards a daily diff judges and words the result.
 
+import type { BlockedTop } from "./blocked.ts";
 import type { ScopeHistory } from "./collect.ts";
 import {
   baseline,
@@ -111,6 +112,12 @@ export interface ScopeFlow {
    * of the scope has a due date (with `forecast` selected). Absent otherwise.
    */
   dueJudged?: false;
+  /**
+   * Blocked time by cause over the history (see blocked.ts), from the history's changelogs alone:
+   * the costliest cause, for one line that points to `jiradiff blocked`. Set by the report; absent
+   * when nothing was blocked.
+   */
+  blocked?: BlockedTop;
 }
 
 /** An in-progress card that was not judged for slow (see `ScopeFlow.unjudged`). */

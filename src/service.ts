@@ -6,7 +6,9 @@ import {
   DEFAULT_HISTORY_MS,
   collect,
   collectBoardExtras,
+  collectByKey,
   collectCard,
+  collectCurrentLinks,
   collectHistory,
   mergeReads,
   type BoardExtras,
@@ -30,6 +32,7 @@ import {
   type FieldGroup,
   type FieldSelector,
 } from "./fields.ts";
+import { blockedTime, blockerKeys, recordsByKey, type ScopeBlocked } from "./blocked.ts";
 import { columnFlow, type ColumnFlow } from "./columnflow.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
@@ -636,6 +639,71 @@ export async function loadColumnFlow(
     );
   }
   return { flows, tz: l.tz, warnings };
+}
+
+/**
+ * `jiradiff blocked`: blocked time by cause over the history, per scope (see blocked.ts), at
+ * --until, with the working clock when it is on. It reads the history and the window (as `flow`
+ * does), and then, beyond them: per scope one search for the cards Jira holds an "is blocked by"
+ * link on now (paged), and the blockers neither read holds (a bulk issue read per 100 keys, and
+ * their changelogs). A card in two scopes counts in the first one whose history holds it.
+ */
+export async function loadBlocked(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ scopes: ScopeBlocked[]; tz: string; warnings: string[] }> {
+  const settings = settingsFrom(args, config, true);
+  if (settings.history === 0)
+    throw new UsageError("blocked adds up the history, and --history is 0. Give a length such as 12w or 84d.");
+  const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
+  const warnings = [...l.warnings];
+  const records = recordsByKey(l.issues, l.history);
+  const seen = new Set<string>();
+  const parts: Array<{ scope: Scope; h: ScopeHistory; own: IssueRecord[]; links?: Map<string, string[]> }> = [];
+  for (const scope of l.scopes) {
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    if (!h) continue;
+    const own = h.issues.filter((i) => !seen.has(i.id));
+    for (const i of own) seen.add(i.id);
+    let links: Map<string, string[]> | undefined;
+    try {
+      links = (await collectCurrentLinks(l.client, scope, settings.historyMax)) ?? undefined;
+      if (!links)
+        warnings.push(
+          `${scope.label}: more than ${settings.historyMax} cards have an "is blocked by" link now, so the links Jira holds now were not used; links without a recorded addition are not seen. Use --history-max to raise the limit.`,
+        );
+    } catch (err) {
+      warnings.push(
+        `${scope.label}: could not read the links Jira holds now (${(err as Error).message}); links without a recorded addition are not seen.`,
+      );
+    }
+    parts.push({ scope, h, own, ...(links ? { links } : {}) });
+  }
+  const need = [...new Set(parts.flatMap((p) => blockerKeys(p.own, p.links)))].filter((k) => !records.has(k));
+  try {
+    for (const r of await collectByKey(l.client, need))
+      if (!records.has(r.key.toUpperCase())) records.set(r.key.toUpperCase(), r);
+  } catch (err) {
+    warnings.push(`Could not read the blocking issues (${(err as Error).message}); their time is not counted.`);
+  }
+  const clock = l.ctx.working ? clockOf(l.ctx.working) : undefined;
+  const scopes = parts.map(({ scope, h, own, links }) =>
+    blockedTime(own, {
+      scopeId: scope.id,
+      scopeLabel: scope.label,
+      since: h.since,
+      until: l.ctx.until,
+      statuses: l.ctx.statuses,
+      truncated: h.truncated,
+      records,
+      ...(clock ? { clock } : {}),
+      ...(links ? { currentLinks: links } : {}),
+    }),
+  );
+  return { scopes, tz: l.tz, warnings };
 }
 
 export async function runChangedFields(

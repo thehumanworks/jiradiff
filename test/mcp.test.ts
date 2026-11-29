@@ -56,6 +56,7 @@ describe("MCP protocol", () => {
       "jira_briefing",
       "jira_explain",
       "jira_flow",
+      "jira_blocked",
       "list_boards",
       "list_filters",
       "list_projects",
@@ -209,7 +210,41 @@ describe("MCP jira_diff with a history", () => {
       };
     });
     cards.push({ id: "50", status: "2", logs: [move(now - 240 * H, "1", "2")] });
+    // ABC-11 was linked as blocked by ABC-50, in the history, from its start to its done 26 hours later.
+    cards[1]!.logs.push({
+      id: "l11",
+      created: iso(now - 21 * 24 * H),
+      author: { accountId: "a", displayName: "Ann" },
+      items: [
+        {
+          field: "Link",
+          fieldtype: "jira",
+          from: null,
+          fromString: null,
+          to: "ABC-50",
+          toString: "This issue is blocked by ABC-50",
+        },
+      ],
+    } as any);
+    // ABC-10 has been linked as blocked by ABC-99, outside the history, since it started (it was done a day later).
+    const start10 = now - 20 * 24 * H;
+    cards[0]!.logs.push({
+      id: "l10",
+      created: iso(start10),
+      author: { accountId: "a", displayName: "Ann" },
+      items: [
+        {
+          field: "Link",
+          fieldtype: "jira",
+          from: null,
+          fromString: null,
+          to: "ABC-99",
+          toString: "This issue is blocked by ABC-99",
+        },
+      ],
+    } as any);
     const calls: string[] = [];
+    const fetched: string[] = [];
     const jqls: string[] = [];
     const fetchFn: FetchLike = async (url, init) => {
       const path = url.replace("https://x.atlassian.net", "");
@@ -241,6 +276,40 @@ describe("MCP jira_diff with a history", () => {
               },
             ],
           });
+        // The blocked view's search for the links Jira holds now.
+        if (String(body.jql).includes("issueLinkType"))
+          return json({
+            issues: [
+              {
+                id: "10",
+                key: "ABC-10",
+                fields: {
+                  issuelinks: [
+                    {
+                      type: { name: "Blocks", inward: "is blocked by", outward: "blocks" },
+                      inwardIssue: { key: "ABC-99" },
+                    },
+                    {
+                      type: { name: "Blocks", inward: "is blocked by", outward: "blocks" },
+                      outwardIssue: { key: "ABC-12" },
+                    },
+                  ],
+                },
+              },
+              {
+                id: "11",
+                key: "ABC-11",
+                fields: {
+                  issuelinks: [
+                    {
+                      type: { name: "Blocks", inward: "is blocked by", outward: "blocks" },
+                      inwardIssue: { key: "ABC-50" },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
         if (!String(body.jql).includes("CHANGED AFTER")) return json({ issues: [] });
         return json({
           issues: cards.map((c) => ({
@@ -259,6 +328,19 @@ describe("MCP jira_diff with a history", () => {
       if (path === "/rest/api/3/changelog/bulkfetch")
         return json({
           issueChangeLogs: cards.map((c) => ({ issueId: c.id, changeHistories: c.logs })),
+        });
+      if (path === "/rest/api/3/issue/bulkfetch") fetched.push(...body.issueIdsOrKeys);
+      if (path === "/rest/api/3/issue/bulkfetch")
+        return json({
+          issues: body.issueIdsOrKeys.includes("ABC-99")
+            ? [
+                {
+                  id: "99",
+                  key: "ABC-99",
+                  fields: { summary: "Blocker", status: status("2"), created: iso(now - 60 * 24 * H) },
+                },
+              ]
+            : [],
         });
       if (path.startsWith("/rest/api/3/issue/ABC-404")) return new Response("{}", { status: 404 });
       return json([]);
@@ -333,6 +415,85 @@ describe("MCP jira_diff with a history", () => {
     expect(text).toContain(
       "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d 4h to 1d 13h (10 cards)",
     );
+    // Blocked time in the flow section, from the history alone: ABC-50 is in it; ABC-99 is outside it, so not counted here.
+    const line11 = "ABC-50 open: 1.1 card-days while 1 card was linked as blocked by it";
+    expect(full.flow[0].blocked).toEqual({
+      top: { kind: "blocker", cause: "ABC-50", text: line11, seconds: 26 * 3600, cards: 1 },
+      unreadBlockers: 1,
+    });
+    expect(text).toContain(
+      `Blocked time  most in the last 12w, from the history: ${line11} (1 blocking issue outside the history not read here) · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)`,
+    );
+    // Under working time (whole days, Monday to Friday, in the Jira profile's zone), the line counts working time.
+    const weekdays = clockOf({ days: parseWorkingDays("mon-fri"), hours: null, timezone: "UTC" });
+    const start11 = now - 21 * 24 * H;
+    const w11 = Math.floor(weekdays.between(start11, start11 + 26 * H) / 1000);
+    const wfull = JSON.parse(await run({ working_days: "mon-fri" }));
+    expect(wfull.flow[0].blocked.top).toMatchObject({ cause: "ABC-50", seconds: w11 });
+    // jira_blocked reads the links Jira holds now and the blockers outside the history: three more requests.
+    calls.length = 0;
+    const blocked = async (args: Record<string, unknown>) =>
+      ((await call(s, "jira_blocked", { jql: ["project = ABC"], ...args })) as any).result;
+    const bj = JSON.parse((await blocked({ format: "json" })).content[0].text);
+    expect(calls.slice(-3)).toEqual([
+      "/rest/api/3/search/jql",
+      "/rest/api/3/issue/bulkfetch",
+      "/rest/api/3/changelog/bulkfetch",
+    ]);
+    // Only the blocker outside the history is read; ABC-50, in it, is not read again.
+    expect(fetched).toEqual(["ABC-99"]);
+    expect(jqls.at(-1)).toBe('(project = ABC) AND (issueLinkType = "is blocked by")');
+    // ABC-99 was open the whole day ABC-10 was in progress; ABC-12 is blocked by ABC-10, not the other way.
+    expect(bj.scopes[0].lines[0]).toMatchObject({
+      cause: "ABC-50",
+      seconds: 26 * 3600,
+      cards: [{ issueKey: "ABC-11" }],
+    });
+    expect(bj.scopes[0].lines.slice(1)).toEqual([
+      {
+        kind: "blocker",
+        cause: "ABC-99",
+        text: "ABC-99 open: 1.0 card-days while 1 card was linked as blocked by it",
+        seconds: 86_400,
+        cardDays: 1,
+        blocker: {
+          key: "ABC-99",
+          summary: "Blocker",
+          url: "https://x.atlassian.net/browse/ABC-99",
+          status: "In Progress",
+          statusCategory: "indeterminate",
+        },
+        cards: [{ issueKey: "ABC-10", seconds: 86_400 }],
+      },
+    ]);
+    expect(bj.scopes[0].unknown).toMatchObject({ sinceUnknown: [], endUnknown: [], unread: [] });
+    expect(bj.scopes[0].currentLinksRead).toBe(true);
+    const bt = (await blocked({})).content[0].text as string;
+    expect(bt).toMatch(/^blocked jql:1 project = ABC \| asof .* \| cards 11 \| unit card-days, 1d = 24h$/m);
+    expect(bt).toContain(
+      "  blocker | ABC-99 | 1.0 | 1: ABC-10 1.0 | ABC-99 open: 1.0 card-days while 1 card was linked as blocked by it | now In Progress: Blocker\n",
+    );
+    // Working time: the clock, and working card-days.
+    const wb = JSON.parse((await blocked({ working_days: "mon-fri", format: "json" })).content[0].text);
+    expect(wb.scopes[0].clock).toMatchObject({
+      days: ["mon", "tue", "wed", "thu", "fri"],
+      hours: null,
+      timezone: "UTC",
+    });
+    expect(wb.scopes[0].lines.find((l: any) => l.cause === "ABC-99").seconds).toBe(
+      Math.floor(weekdays.between(start10, start10 + 24 * H) / 1000),
+    );
+    expect((await blocked({ working_days: "mon-fri" })).content[0].text).toContain(
+      "| unit working card-days, 1d = 24h",
+    );
+    // More cards hold a link now than history_max: the links held now are not used, and the outputs say so.
+    const capped = JSON.parse((await blocked({ history_max: 1, format: "json" })).content[0].text);
+    expect(capped.scopes[0].currentLinksRead).toBe(false);
+    expect(capped.warnings).toContain(
+      'project = ABC: more than 1 cards have an "is blocked by" link now, so the links Jira holds now were not used; links without a recorded addition are not seen. Use --history-max to raise the limit.',
+    );
+    expect((await blocked({ history: "0" })).isError).toBe(true);
+    expect((await blocked({ format: "board" })).isError).toBe(true);
     // jira_explain: the text for agents by default, JSON on request, from the cached history.
     const explain = async (args: Record<string, unknown>) =>
       ((await call(s, "jira_explain", { jql: ["project = ABC"], ...args })) as any).result;

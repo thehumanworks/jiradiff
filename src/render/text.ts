@@ -206,10 +206,28 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
       const more = moreThan(f.fast.length, FAST_SHOWN);
       out.push({ label: "Passed quickly", text: `${shown.join(" · ")}${more}` });
     }
+    const bl = blockedLine(f);
+    if (bl) out.push({ label: `Blocked time${title}`, text: bl });
   }
   if (out.length)
     out.push({ label: "Flow chart", text: "cards per column per day over the history: jiradiff flow (MCP jira_flow)" });
   return out;
+}
+
+/**
+ * The flow section's line on blocked time: the costliest cause from the history, and where to see
+ * all of them. Null when nothing was blocked.
+ */
+export function blockedLine(f: ScopeFlow): string | null {
+  const b = f.blocked;
+  if (!b) return null;
+  const unread = b.unreadBlockers
+    ? `${b.unreadBlockers} blocking ${b.unreadBlockers === 1 ? "issue" : "issues"} outside the history not read here`
+    : "";
+  const head = b.top
+    ? `most in the last ${historyLength(f.historyDays)}, from the history: ${b.top.text}${unread ? ` (${unread})` : ""}`
+    : `${unread}`;
+  return `${head} · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)`;
 }
 
 /** A line of the flow section. `tone`: a compared measure outside the usual range ("attention": in the direction that can delay work). */
