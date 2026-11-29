@@ -12,7 +12,11 @@ import {
   slowLine,
   type RiskInput,
 } from "../src/risksummary.ts";
+import { renderText } from "../src/render/text.ts";
+import type { Report } from "../src/report.ts";
 import type { ScopeTrend, TrendMeasure } from "../src/trend.ts";
+import { BOARD, H, STATUSES, T0, hist, human, issue, statusItem } from "./helpers.ts";
+import { sampleReport } from "./sample.ts";
 
 // Hand-made report parts: only the fields the risk summary reads.
 const DAY = 86_400_000;
@@ -87,6 +91,16 @@ describe("at risk", () => {
       "1 overdue, 2 likely late, 1 at risk (of 5 open cards with a due date): B-9, B-1, A-2 and 1 more",
     );
     expect(l.issueKeys).toEqual(["B-9", "B-1", "A-2", "A-5"]);
+  });
+
+  test("a cut history may have left due dates out: never clear", () => {
+    const cut = (d: DueCard[]) => atRiskLine(input({ flow: [flowOf({ truncated: true, due: d })] }));
+    expect(cut([due("A-1", "on_track")])).toMatchObject({
+      level: "unknown",
+      text: "none overdue or at risk: 1 on track; history cut at --history-max: open cards may be missing",
+    });
+    expect(cut([due("A-1", "overdue")]).level).toBe("attention");
+    expect(atRiskLine(input({ flow: [flowOf({ truncated: true })] })).text).toBe("unknown (due dates not judged)");
   });
 
   test("nothing at risk: clear only when every forecast is known", () => {
@@ -200,9 +214,18 @@ describe("slow", () => {
     });
     expect(slowLine(blocked)).toMatchObject({
       level: "unknown",
-      text: "no card slow for its column, stalled, blocked or flagged; slow for their column unknown in Blocked (not enough history)",
+      text: "no card stalled, blocked or flagged; slow for their column: none in the judged columns; unknown in Blocked (not enough history)",
     });
     expect(riskSummary(blocked)).toHaveLength(3);
+    // With slow cards found, the unknown part follows them.
+    expect(slowLine({ ...blocked, issues: [slowDiff("A-1", "Review", 3)] }).text).toBe(
+      "1 slow for its column (in Review): A-1; slow for their column unknown in Blocked (not enough history)",
+    );
+    // At most 3 columns, then how many more: one more column, two more columns.
+    const cols = (k: number) =>
+      input({ flow: [flowOf({ columns: ["Q", "R", "S", "T", "U"].slice(0, k).map((c) => thin(c)) })] });
+    expect(slowLine(cols(4)).text).toEndWith("unknown in Q, R, S and 1 more column (not enough history)");
+    expect(slowLine(cols(5)).text).toEndWith("unknown in Q, R, S and 2 more columns (not enough history)");
     // An empty column without history leaves nothing unjudged.
     expect(slowLine(input({ flow: [flowOf({ columns: [enough, thin("Blocked", 0)] })] })).level).toBe("ok");
     // Any scope counts, and the columns are named with their scope; at most 3, then how many more.
@@ -212,11 +235,30 @@ describe("slow", () => {
     });
     expect(slowLine(two)).toMatchObject({
       level: "unknown",
-      text: "no card slow for its column, stalled, blocked or flagged; slow for their column unknown in Q (Team B), R (Team B), S (Team B) and 2 more columns (not enough history)",
+      text: "no card stalled, blocked or flagged; slow for their column: none in the judged columns; unknown in Q (Team B), R (Team B), S (Team B) and 2 more columns (not enough history)",
     });
     expect(slowLine(input({ stalledDays: null }))).toMatchObject({
       level: "unknown",
       text: "no card slow for its column, blocked or flagged; stalled not checked",
+    });
+    // Cards not judged: a gap in the changelog, a status on no board column; a cut history.
+    const gaps = (keys: string[], reason: "changelog_gap" | "no_column" = "changelog_gap") =>
+      keys.map((issueKey) => ({ issueKey, reason, column: "In Progress" }));
+    expect(slowLine(input({ flow: [flowOf({ unjudged: gaps(["A-7"]) })] }))).toMatchObject({
+      level: "unknown",
+      text: "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown for 1 card (gap in the changelog): A-7",
+      issueKeys: ["A-7"],
+    });
+    expect(
+      slowLine(
+        input({ flow: [flowOf({ unjudged: [...gaps(["A-1", "A-2", "A-3", "A-4"]), ...gaps(["B-1"], "no_column")] })] }),
+      ).text,
+    ).toBe(
+      "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown for 4 cards (gap in the changelog): A-1, A-2, A-3 and 1 more; unknown for 1 card (status on no board column): B-1",
+    );
+    expect(slowLine(input({ flow: [flowOf({ truncated: true })] }))).toMatchObject({
+      level: "unknown",
+      text: "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown (history cut at --history-max: open cards may be missing)",
     });
     // A finding is still said, with what could not be judged after it.
     expect(slowLine(input({ flow: undefined, issues: [stalledDiff("A-1", 1)] }))).toMatchObject({
@@ -291,8 +333,20 @@ describe("changed", () => {
       ),
     ).toMatchObject({
       level: "ok",
-      text: "against the earlier 24h windows: Team A: no notable change · Team B: no notable change",
+      text: "against the earlier 24h windows: Team A, Team B: no notable change",
     });
+    // Every quiet scope unknown: one short line.
+    expect(
+      changedLine(
+        input({
+          ...two,
+          flow: [
+            flowOf({ compare: trend([], { limit: "x" }) }),
+            flowOf({ scopeId: "b", compare: trend([], { limit: "x" }) }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ level: "unknown", text: "unknown (not enough history)" });
   });
 
   test("no change, too few to show a drop, not enough history, no history", () => {
@@ -330,6 +384,27 @@ describe("changed", () => {
   });
 });
 
+describe("a scope without a history read, beside one with", () => {
+  test("no question is clear for it", () => {
+    const r = input({
+      scopes: [scope("a", "Team A"), scope("b", "Team B")],
+      flow: [flowOf({ due: [due("A-1", "on_track")], compare: trend([measure({})]) })],
+    });
+    expect(riskSummary(r).map((l) => [l.level, l.text])).toEqual([
+      ["unknown", "none overdue or at risk: 1 on track; unknown in Team B (no history read)"],
+      [
+        "unknown",
+        "no card stalled, blocked or flagged; slow for their column: none among the judged cards; unknown in Team B (no history read)",
+      ],
+      ["unknown", "against the earlier 24h windows: Team A: no notable change · Team B: unknown (no history read)"],
+    ]);
+    const fewer = measure({ verdict: "lower", attention: true });
+    expect(changedLine({ ...r, flow: [flowOf({ compare: trend([fewer]) })] }).text).toBe(
+      "against the earlier 24h windows: Team A: done fewer than usual (1; usual 6 to 7); unknown in Team B (no history read)",
+    );
+  });
+});
+
 describe("the summary", () => {
   test("one line per question in order; one line when all three found nothing", () => {
     expect(riskSummary(input()).map((l) => l.question)).toEqual(["at_risk", "slow", "changed"]);
@@ -359,5 +434,108 @@ describe("the summary", () => {
     ]);
     expect(riskSegments({ ...l, issueKeys: [] })).toEqual([{ text: l.text }]);
     expect(riskSegments({ ...l, text: "2 slow: A-12, A-1 and 2 more" }).at(-1)).toEqual({ text: " and 2 more" });
+    // Every key the line names is cut out, not only the first three of issueKeys.
+    const four = slowLine(
+      input({
+        issues: [
+          slowDiff("A-1", "R", 4),
+          slowDiff("A-2", "R", 3),
+          slowDiff("A-3", "R", 2),
+          slowDiff("A-4", "R", 1),
+          stalledDiff("A-9", 1),
+        ],
+      }),
+    );
+    expect(riskSegments(four)).toContainEqual({ text: "A-9", key: "A-9" });
+  });
+});
+
+describe("from a built report: cards that cannot be judged", () => {
+  const board = (columns: Array<[string, string[]]>) => ({
+    scopes: [{ ...BOARD, columns: columns.map(([name, statusIds]) => ({ name, statusIds })) }],
+  });
+  const slowText = (r: Report): RiskLine => r.summary.risk.find((l) => l.question === "slow")!;
+
+  test("a gap in the changelog hides a card's time in its column: named, and unknown", () => {
+    const gap = issue({
+      id: "700",
+      key: "ABC-700",
+      status: STATUSES[1]!,
+      // Leaves Blocked (5), which it never entered: a gap.
+      histories: [hist(T0 - 480 * H, [statusItem("1", "3")]), hist(T0 - 470 * H, [statusItem("5", "2")])],
+      comments: [{ id: "c", author: human(), created: T0 + 2 * H, updated: T0 + 2 * H, body: "x" }],
+    });
+    const r = sampleReport([], {}, true, [gap]);
+    expect(r.flow![0]!.unjudged).toEqual([{ issueKey: "ABC-700", reason: "changelog_gap", column: "In Progress" }]);
+    expect(r.summary.risk).toHaveLength(3);
+    expect(slowText(r).text).toContain("; slow for their column unknown for 1 card (gap in the changelog): ABC-700");
+    expect(slowText(r).issueKeys).toContain("ABC-700");
+  });
+
+  test("a column with cards in it but too few done cards", () => {
+    const columns: Array<[string, string[]]> = [
+      ["To Do", ["1"]],
+      ["In Progress", ["2"]],
+      ["Blocked", ["5"]],
+      ["Review", ["3"]],
+      ["Done", ["4"]],
+    ];
+    const stuck = issue({
+      id: "701",
+      key: "ABC-701",
+      status: STATUSES[4]!,
+      histories: [hist(T0 + 24 * H - 400 * H, [statusItem("1", "5")])],
+    });
+    const r = sampleReport([], board(columns), true, [stuck]);
+    expect(r.flow![0]!.columns.find((c) => c.column === "Blocked")!.openCards).toBe(1);
+    expect(slowText(r)).toMatchObject({ level: "attention" });
+    expect(slowText(r).text).toContain("slow for their column unknown in Blocked (not enough history)");
+  });
+
+  test("a status on no board column: no forecast, overdue when the due day is over, else unknown", () => {
+    // Blocked (5) is on no column of this board.
+    const columns: Array<[string, string[]]> = [
+      ["To Do", ["1"]],
+      ["In Progress", ["2"]],
+      ["Review", ["3"]],
+      ["Done", ["4"]],
+    ];
+    const off = (id: string, dueDate: string) =>
+      issue({
+        id,
+        key: `ABC-${id}`,
+        status: STATUSES[4]!,
+        dueDate,
+        histories: [hist(T0 - 300 * H, [statusItem("1", "5")])],
+      });
+    const late = Array.from({ length: 21 }, (_, i) => off(String(800 + i), "2026-11-10"));
+    const r = sampleReport([], { ...board(columns), untilIsNow: true, jiraTimeZone: "UTC" }, true, [
+      ...late,
+      off("900", "2026-12-20"),
+    ]);
+    const due = r.flow![0]!.due!;
+    expect(due.find((c) => c.issueKey === "ABC-800")).toMatchObject({
+      risk: "overdue",
+      method: "none",
+      column: "Blocked",
+      message: "due 10 Nov; overdue",
+    });
+    expect(due.find((c) => c.issueKey === "ABC-900")).toMatchObject({
+      risk: "unknown",
+      message: "due 20 Dec; no forecast: risk unknown",
+    });
+    expect(r.summary.dueAtRisk).toBe(21);
+    expect(r.attention.filter((a) => a.code === "due_date_at_risk")).toHaveLength(21);
+    expect(r.summary.risk[0]!.text).toStartWith(
+      "21 overdue (of 22 open cards with a due date): ABC-800, ABC-801, ABC-802 and 18 more",
+    );
+    // The printed outputs show 20 and say how many more.
+    expect(renderText(r, { color: false, brief: false, textLines: 4, width: 200 })).toContain(
+      "and 1 more overdue or at risk (the 20 most at risk are listed; JSON has all)",
+    );
+    // Not judged for slow either: their status is on no column.
+    expect(slowText(r).text).toContain(
+      "unknown for 22 cards (status on no board column): ABC-800, ABC-801, ABC-802 and 19 more",
+    );
   });
 });

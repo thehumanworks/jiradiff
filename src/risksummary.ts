@@ -21,7 +21,7 @@
 //   escapes each piece (riskSegments) through sanitize.
 
 import type { AttentionCode } from "./attention.ts";
-import { compareDue, compareSlow, dueAtRisk, type DueCard } from "./flowreport.ts";
+import { compareDue, compareSlow, dueAtRisk, type DueCard, type UnjudgedCard } from "./flowreport.ts";
 import type { DueRiskKind } from "./forecast.ts";
 import type { Report } from "./report.ts";
 import { spanLabel, trendLabel, trendValue, verdictWords, type TrendMeasure } from "./trend.ts";
@@ -50,7 +50,15 @@ export const RISK_COLUMNS_SHOWN = 3;
 export type RiskInput = Pick<Report, "scopes" | "issues" | "attention" | "flow" | "stalledDays">;
 
 const NO_HISTORY = "no history read";
+const CUT = "history cut at --history-max: open cards may be missing";
 const n = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
+
+/** With a history read for some scopes only: the titles of the scopes without one. */
+function noHistory(r: RiskInput): string[] {
+  const flow = r.flow ?? [];
+  if (!flow.length) return [];
+  return r.scopes.filter((s) => !flow.some((f) => f.scopeId === s.id)).map((s) => s.title);
+}
 
 /** "ABC-1, ABC-2, ABC-3 and 4 more": the first `shown` keys, then how many are not named. */
 export function keyList(keys: string[], shown = RISK_KEYS_SHOWN): string {
@@ -68,8 +76,22 @@ const RISK_WORDS: Array<[DueRiskKind, string]> = [
   ["at_risk", "at risk"],
 ];
 
-/** Question (a): due dates overdue, likely late or at risk. */
+/**
+ * Question (a): due dates overdue, likely late or at risk. A history cut at --history-max may
+ * have left open cards with a due date out: the line then says so and is not clear.
+ */
 export function atRiskLine(r: RiskInput): RiskLine {
+  const l = dueLine(r);
+  const missing = noHistory(r);
+  const notes = [
+    ...(r.flow?.some((f) => f.truncated && f.due) ? [CUT] : []),
+    ...(missing.length ? [`unknown in ${missing.join(", ")} (${NO_HISTORY})`] : []),
+  ];
+  if (!notes.length) return l;
+  return { ...l, level: l.level === "attention" ? "attention" : "unknown", text: [l.text, ...notes].join("; ") };
+}
+
+function dueLine(r: RiskInput): RiskLine {
   const line = (level: RiskLevel, text: string, issueKeys: string[] = []): RiskLine => ({
     question: "at_risk",
     level,
@@ -133,8 +155,10 @@ export function slowLine(r: RiskInput): RiskLine {
   const blocked = [...new Set(blockedItems.map((a) => a.issueKey))];
   const blockWord = orList((["blocked", "flagged"] as const).filter((c) => blockedItems.some((a) => a.code === c)));
 
-  // What could not be judged: slow needs a history, and a column with cards in it at the end
-  // needs enough done cards; stalled needs the rule on.
+  // What could not be judged for slow: everything without a history; with one, the columns that
+  // hold cards but have too few done cards, the cards a changelog gap or a status on no board
+  // column keeps from being judged, and the cards a cut history may have left out. Stalled needs
+  // the rule on.
   const flow = r.flow ?? [];
   const many = r.scopes.length > 1;
   const title = (id: string): string => r.scopes.find((s) => s.id === id)?.title ?? id;
@@ -143,14 +167,30 @@ export function slowLine(r: RiskInput): RiskLine {
       .filter((c) => !c.enough && c.openCards > 0)
       .map((c) => (many ? `${c.column} (${title(f.scopeId)})` : c.column)),
   );
-  const unknown = [
-    ...(!flow.length
-      ? [`slow for their column unknown (${NO_HISTORY})`]
-      : thin.length
-        ? [`slow for their column unknown in ${listOf(thin, RISK_COLUMNS_SHOWN, "column")} (not enough history)`]
-        : []),
-    ...(r.stalledDays === null ? ["stalled not checked"] : []),
-  ];
+  const unjudged = flow.flatMap((f) => f.unjudged ?? []);
+  const cards = (reason: UnjudgedCard["reason"], why: string): Array<[string, string[]]> => {
+    const keys = unjudged.filter((u) => u.reason === reason).map((u) => u.issueKey);
+    return keys.length ? [[`unknown for ${n(keys.length, "card")} (${why})`, keys]] : [];
+  };
+  const notJudged: Array<[string, string[]]> = flow.length
+    ? [
+        ...(thin.length
+          ? [
+              [`unknown in ${listOf(thin, RISK_COLUMNS_SHOWN, "column")} (not enough history)`, []] as [
+                string,
+                string[],
+              ],
+            ]
+          : []),
+        ...cards("changelog_gap", "gap in the changelog"),
+        ...cards("no_column", "status on no board column"),
+        ...(flow.some((f) => f.truncated) ? [[`unknown (${CUT})`, []] as [string, string[]]] : []),
+        ...(noHistory(r).length
+          ? [[`unknown in ${noHistory(r).join(", ")} (${NO_HISTORY})`, []] as [string, string[]]]
+          : []),
+      ]
+    : [[`unknown (${NO_HISTORY})`, []]];
+  const stalledOff = r.stalledDays === null ? ["stalled not checked"] : [];
 
   const parts: Array<[string, string[]]> = [
     ...(slow.length
@@ -164,31 +204,39 @@ export function slowLine(r: RiskInput): RiskLine {
     ...(stalled.length ? [[`${stalled.length} stalled`, stalled.map((d) => d.key)] as [string, string[]]] : []),
     ...(blocked.length ? [[`${blocked.length} ${blockWord} in the window`, blocked] as [string, string[]]] : []),
   ];
-  const line = (level: RiskLevel, text: string, issueKeys: string[] = []): RiskLine => ({
+  // Each part names its cards, at most RISK_KEYS_SHOWN, leaving out those named before.
+  const named = new Set<string>();
+  const say = ([what, keys]: [string, string[]]): string => {
+    if (!keys.length) return what;
+    const fresh = keys.filter((k) => !named.has(k));
+    const above = keys.length - fresh.length;
+    for (const k of fresh.slice(0, RISK_KEYS_SHOWN)) named.add(k);
+    if (!fresh.length) return `${what} (named above)`;
+    return `${what}: ${keyList(fresh)}${above ? ` (and ${above} named above)` : ""}`;
+  };
+  const keys = [...new Set([...parts, ...notJudged].flatMap(([, k]) => k))];
+  const line = (level: RiskLevel, text: string): RiskLine => ({
     question: "slow",
     level,
     label: "Slow",
     text,
-    issueKeys,
+    issueKeys: keys,
   });
   if (parts.length) {
-    const named = new Set<string>();
-    const found = parts.map(([what, keys]) => {
-      const fresh = keys.filter((k) => !named.has(k));
-      const above = keys.length - fresh.length;
-      for (const k of fresh.slice(0, RISK_KEYS_SHOWN)) named.add(k);
-      if (!fresh.length) return `${what} (named above)`;
-      return `${what}: ${keyList(fresh)}${above ? ` (and ${above} named above)` : ""}`;
-    });
-    const keys = [...new Set(parts.flatMap(([, k]) => k))];
-    return line("attention", [...found, ...unknown].join("; "), keys);
+    const found = parts.map(say);
+    const unknown = notJudged.map((u) => `slow for their column ${say(u)}`);
+    return line("attention", [...found, ...unknown, ...stalledOff].join("; "));
   }
-  const none = [
-    ...(flow.length ? ["slow for its column"] : []),
-    ...(r.stalledDays === null ? [] : ["stalled"]),
-    "blocked or flagged",
-  ];
-  return line(unknown.length ? "unknown" : "ok", [`no card ${none.join(", ")}`, ...unknown].join("; "));
+  const none = `no card ${[...(r.stalledDays === null ? [] : ["stalled"]), "blocked or flagged"].join(", ")}`;
+  if (!flow.length)
+    return line("unknown", [none, `slow for their column ${say(notJudged[0]!)}`, ...stalledOff].join("; "));
+  if (!notJudged.length)
+    return line(
+      stalledOff.length ? "unknown" : "ok",
+      [`no card slow for its column, ${none.replace(/^no card /, "")}`, ...stalledOff].join("; "),
+    );
+  const judged = notJudged.length === 1 && thin.length ? "none in the judged columns" : "none among the judged cards";
+  return line("unknown", [none, `slow for their column: ${judged}`, ...notJudged.map(say), ...stalledOff].join("; "));
 }
 
 /** "Blocked, QA and 2 more columns". */
@@ -266,11 +314,21 @@ export function changedLine(r: RiskInput): RiskLine {
     ].join("; ");
     quiet.push({ id: f.scopeId, text, whole: !tooFew && !missing.length });
   }
-  if (changed.length) return line(attention ? "attention" : "change", `${against}: ${changed.join(" · ")}`);
-  if (quiet.every((q) => q.text.startsWith("unknown"))) return line("unknown", "unknown (not enough history)");
+  for (const t of noHistory(r)) quiet.push({ id: t, text: `unknown (${NO_HISTORY})`, whole: false });
+  if (changed.length) {
+    const rest = noHistory(r);
+    const tail = rest.length ? `; unknown in ${rest.join(", ")} (${NO_HISTORY})` : "";
+    return line(attention ? "attention" : "change", `${against}: ${changed.join(" · ")}${tail}`);
+  }
+  // Every scope unknown for the same reason: one short line.
+  if (new Set(quiet.map((q) => q.text)).size === 1 && quiet[0]!.text.startsWith("unknown"))
+    return line("unknown", quiet[0]!.text);
   const level = quiet.every((q) => q.whole) ? "ok" : "unknown";
   if (!many) return line(level, quiet[0]!.text.replace(/^no notable change/, `no notable change ${against}`));
-  return line(level, `${against}: ${quiet.map((q) => `${title(q.id)}: ${q.text}`).join(" · ")}`);
+  // Scopes that say the same thing share one part: "Team A, Team B: no notable change".
+  const groups = new Map<string, string[]>();
+  for (const q of quiet) groups.set(q.text, [...(groups.get(q.text) ?? []), title(q.id)]);
+  return line(level, `${against}: ${[...groups].map(([text, ts]) => `${ts.join(", ")}: ${text}`).join(" · ")}`);
 }
 
 /** The risk summary of a finished report: one line per question, or one all-clear line. */

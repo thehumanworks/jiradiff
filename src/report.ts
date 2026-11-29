@@ -5,7 +5,7 @@ import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "
 import type { ScopeHistory } from "./collect.ts";
 import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
-import { duePhrase, dueRisk, forecastCard } from "./forecast.ts";
+import { duePhrase, dueRisk, dueWithoutForecast, forecastCard, statusAt } from "./forecast.ts";
 import {
   compareDue,
   compareSlow,
@@ -251,7 +251,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   const firstHistory = new Map<string, string>();
   for (const r of results) for (const i of r.h.issues) if (!firstHistory.has(i.id)) firstHistory.set(i.id, r.scope.id);
   const primary = (i: IssueRecord): string | undefined => byIssueId.get(i.id)?.primaryScopeId ?? firstHistory.get(i.id);
-  return results.map(({ flow, scope, h }) => {
+  return results.map(({ flow, scope, h, unjudged: notJudged }) => {
     const compare = scopeTrend(
       h.issues.filter((i) => primary(i) === scope.id),
       scope.columns?.length ? scope.columns : undefined,
@@ -279,6 +279,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
     return {
       ...flow,
       slow: flow.slow.filter(mine).map(named),
+      unjudged: notJudged.filter((u) => primary(u.issue) === scope.id).map((u) => u.card),
       fast: flow.fast.filter(mine).map(named),
       compare,
       ...(dueCards ? { due: dueCards } : {}),
@@ -315,9 +316,14 @@ function addDue(
       if ((d?.primaryScopeId ?? scopeIds[0]) !== r.scope.id) continue;
       if (d?.statusCategory === "done") continue;
       const f = forecastCard(issue, r.baseline, r.scope.columns, ctx.until, ctx.statuses);
-      const risk = dueRisk(f, issue.dueDate, timeZone);
-      if (!f || !risk) continue;
-      const message = duePhrase(risk, f, timeZone);
+      // No forecast for an open card (its status is on no board column): overdue once the due day
+      // is over, else unknown. A done card has none and is left out.
+      const status = statusAt(issue, ctx.until);
+      if (!f && status && ctx.statuses.get(status)?.category === "done") continue;
+      const bare = f ? null : dueWithoutForecast(issue.dueDate, ctx.until, timeZone);
+      const risk = bare?.risk ?? dueRisk(f, issue.dueDate, timeZone);
+      if (!risk) continue;
+      const message = bare?.message ?? duePhrase(risk, f!, timeZone);
       if (dueAtRisk(risk.risk)) {
         d ??= unchangedDiff(issue, ctx, r.scope.id, scopeIds, lastActivity(issue, ctx.until));
         byIssueId.set(issue.id, d);
@@ -334,14 +340,14 @@ function addDue(
         risk: risk.risk,
         reason: risk.reason,
         message,
-        method: f.method,
-        column: f.column,
-        lookAlikes: f.lookAlikes,
-        stillOpen: f.stillOpen,
-        p50At: f.p50At,
-        p85At: f.p85At,
-        p50LowAt: f.p50LowAt,
-        p85LowAt: f.p85LowAt,
+        method: f?.method ?? "none",
+        column: f?.column ?? (status ? (ctx.statuses.get(status)?.name ?? status) : ""),
+        lookAlikes: f?.lookAlikes ?? 0,
+        stillOpen: f?.stillOpen ?? 0,
+        p50At: f?.p50At ?? null,
+        p85At: f?.p85At ?? null,
+        p50LowAt: f?.p50LowAt ?? null,
+        p85LowAt: f?.p85LowAt ?? null,
       });
     }
     out.set(r.scope.id, cards.sort(compareDue));

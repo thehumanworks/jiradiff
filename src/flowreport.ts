@@ -14,7 +14,7 @@ import {
   type Baseline,
   type ColumnStats,
 } from "./flow.ts";
-import type { DueRiskKind, ForecastMethod } from "./forecast.ts";
+import { type DueRiskKind, type ForecastMethod, statusAt } from "./forecast.ts";
 import { formatElapsed } from "./time.ts";
 import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
@@ -61,7 +61,7 @@ export interface FlowColumn {
   n: number;
   /** At least `minCards` done cards: cards in this column are judged. Otherwise: not enough history. */
   enough: boolean;
-  /** Cards of the scope in this column at the end of the window. */
+  /** Cards of the scope in this column at the end of the window (judged or not). */
   openCards: number;
   p15Seconds: number | null;
   p25Seconds: number | null;
@@ -98,10 +98,25 @@ export interface ScopeFlow {
    */
   due?: DueCard[];
   /**
+   * Cards this scope judges (its primary cards) that are in progress at the end of the window
+   * but were not judged for slow: a gap in the changelog hides their time in the column, or their
+   * status is on no board column. Set by the report.
+   */
+  unjudged?: UnjudgedCard[];
+  /**
    * False when due dates were not judged because the window ends in the past, though an open card
    * of the scope has a due date (with `forecast` selected). Absent otherwise.
    */
   dueJudged?: false;
+}
+
+/** An in-progress card that was not judged for slow (see `ScopeFlow.unjudged`). */
+export interface UnjudgedCard {
+  issueKey: string;
+  /** changelog_gap: a gap in the changelog hides its time in its column; no_column: its status is on no board column. */
+  reason: "changelog_gap" | "no_column";
+  /** Its column at the end of the window, or its status when that is on no column. */
+  column: string;
 }
 
 /** An open card with a due date: its forecast at the end of the window and the risk to the due date (see forecast.ts). */
@@ -120,7 +135,7 @@ export interface DueCard {
   /** The due phrase: "due 6 Dec; half the comparable cards took until 8 Dec or later: likely late". */
   message: string;
   method: ForecastMethod;
-  /** The column the card is in at the end of the window. */
+  /** The column the card is in at the end of the window; its status when that is on no board column (method none). */
   column: string;
   lookAlikes: number;
   stillOpen: number;
@@ -211,7 +226,14 @@ export function scopeFlow(
   h: ScopeHistory,
   scope: Scope,
   o: ScopeFlowOptions,
-): { flow: ScopeFlow; slow: Judged[]; fast: Judged[]; usual: Judged[]; baseline: Baseline } {
+): {
+  flow: ScopeFlow;
+  slow: Judged[];
+  fast: Judged[];
+  usual: Judged[];
+  unjudged: Array<{ issue: IssueRecord; card: UnjudgedCard }>;
+  baseline: Baseline;
+} {
   const b = baseline(h.issues, scope, h.until, {
     statuses: o.statuses,
     since: h.since,
@@ -224,17 +246,29 @@ export function scopeFlow(
   // Without a board: where each column comes in the cards' paths (index of first visit, summed), to order them.
   const place = new Map<string, { sum: number; n: number }>();
   const open = new Map<string, number>();
+  const unjudged: Array<{ issue: IssueRecord; card: UnjudgedCard }> = [];
   for (const issue of h.issues) {
     if (!issue.inScopeIds.includes(scope.id)) continue;
-    const progress = inProgressColumns(flowColumns(issue, scope.columns, o.statuses), o.statuses);
+    const cols = flowColumns(issue, scope.columns, o.statuses);
+    const progress = inProgressColumns(cols, o.statuses);
     const times = cardColumnTimes(issue, scope.columns, h.until, o.statuses, o.clock);
+    // Where the card is at the end, and whether its time there can be judged.
+    const status = statusAt(issue, h.until);
+    const here = status ? cols.find((c) => c.statusIds.includes(status))?.name : undefined;
+    if (here !== undefined && progress.has(here)) {
+      open.set(here, (open.get(here) ?? 0) + 1);
+      const t = times.find((x) => x.open && x.column === here);
+      if (!t?.complete) unjudged.push({ issue, card: { issueKey: issue.key, reason: "changelog_gap", column: here } });
+    } else if (here === undefined && status && o.statuses.get(status)?.category === "indeterminate") {
+      const column = o.statuses.get(status)?.name ?? status;
+      unjudged.push({ issue, card: { issueKey: issue.key, reason: "no_column", column } });
+    }
     times.forEach((t, i) => {
       const p = place.get(t.column) ?? { sum: 0, n: 0 };
       place.set(t.column, { sum: p.sum + i, n: p.n + 1 });
     });
     for (const t of times) {
       if (!progress.has(t.column)) continue;
-      if (t.open) open.set(t.column, (open.get(t.column) ?? 0) + 1);
       const inWindow = t.final && t.leftAt !== null && t.leftAt > o.windowSince && t.leftAt <= h.until;
       if (!t.open && !inWindow) continue;
       const v = judgeColumnTime(t, b);
@@ -318,6 +352,7 @@ export function scopeFlow(
     slow,
     fast,
     usual,
+    unjudged,
     baseline: b,
   };
 }
