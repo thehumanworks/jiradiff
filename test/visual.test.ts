@@ -9,7 +9,9 @@ import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { renderBoards } from "../src/render/board.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
 import { renderText } from "../src/render/text.ts";
+import { renderHtml } from "../src/render/html.ts";
 import { buildReport, type Report } from "../src/report.ts";
+import { riskSummary, type RiskInput } from "../src/risksummary.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport } from "./sample.ts";
 
@@ -182,6 +184,23 @@ describe("visual rendering", () => {
       });
       r.scopes[0]!.title = `Team ${evil}`;
       r.summary.byScope[0]!.title = `Team ${evil}`;
+      // The risk summary from a hostile column name, scope title and issue key (raw, as in the JSON).
+      r.summary.risk = riskSummary({
+        scopes: [r.scopes[0]!, { ...r.scopes[0]!, id: "b" }],
+        issues: [{ key: `ABC-1${evil}`, attention: [], flow: { column: evil, verdict: "slow", ratio: 3, seconds: 9 } }],
+        attention: [],
+        flow: [
+          {
+            scopeId: r.scopes[0]!.id,
+            columns: [{ enough: true }],
+            compare: {
+              windowMs: 24 * H,
+              measures: [{ measure: "done", value: 1, usual: { low: 6, high: 7 }, verdict: "lower", attention: true }],
+            },
+          },
+        ],
+        stalledDays: 5,
+      } as unknown as RiskInput);
       return r;
     };
     const card = {
@@ -215,15 +234,21 @@ describe("visual rendering", () => {
     for (const brief of [false, true])
       outs[`markdown ${brief}`] = renderMarkdown(build("net"), { brief, textLines: 8 });
     outs["markdown log"] = renderMarkdown(build("log"), { brief: false, textLines: 8 });
+    // HTML escapes every piece itself (no cleanReport): no control or reordering characters either.
+    outs["html summary"] = renderHtml(build("net"), { context: 2, maxRows: 60, brief: false }).match(
+      /<ul class="risk".*?<\/ul>/s,
+    )![0];
     const opened: string[] = [];
     for (const [name, out] of Object.entries(outs)) {
       const text = out.replace(/\x1b\[[0-9;]*m/g, "");
       if (/[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2028\u2029]/.test(text))
         throw new Error(`${name}: ${JSON.stringify(text)}`);
       expect(text, name).toContain("click");
+      if (!name.endsWith("status")) expect(text, name).toMatch(/1 slow for its\s+column/);
       // Multi-line texts (description, comments) keep their lines, but only behind a diff or block marker.
       for (const line of text.split("\n"))
         expect(line, name).not.toMatch(/^\s*(NEEDS ATTENTION \(9\)|OVERWRITE|#+ Heading|- \[ABC-999\])/);
+      if (name === "html summary") expect(text).not.toContain("<!--"); // stays one escaped block
       if (name.startsWith("markdown")) {
         // Every link goes to the site; the hostile brackets are escaped (code blocks show text as it is).
         const prose = text.replace(/^ *```diff\n[\s\S]*?^ *```$/gm, "");
@@ -296,7 +321,8 @@ describe("interactive viewer", () => {
   test("scrolling selects the issue at the top; clicks in the list jump", () => {
     const v = viewer();
     v.frame(140, 30);
-    for (let k = 0; k < 20; k++) v.handle({ name: "j" });
+    // The stream opens with the risk summary (5 lines at this width) and a blank line, then the first issue.
+    for (let k = 0; k < 26; k++) v.handle({ name: "j" });
     expect(selected(v.frame(140, 30))).toBe("ABC-102");
     // Row 1 is the scope name, rows 2-5 the four issues.
     v.handle({ mouse: "click", x: 3, y: 5 });

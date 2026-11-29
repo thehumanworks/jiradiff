@@ -215,6 +215,7 @@ export class Viewer {
     const lines: string[] = [];
     const nav: NavCard[] = [];
     let colBase = 0;
+    lines.push(...this.riskRows(this.width), "");
     for (const s of this.report.scopes) {
       const board = buildBoard(this.report, s.id, { extras: this.o.extras, attentionOnly: this.attentionOnly });
       lines.push(scopeRule(this.p, this.report, s.id, this.width));
@@ -510,10 +511,12 @@ export class Viewer {
     const starts: number[] = [];
     const views = this.visible();
     const o = { width: g.mainW, split: g.split };
+    lines.push(...this.riskRows(g.mainW), "");
     for (const s of this.report.summary.byScope) {
       const own = views.filter((v) => v.diff.primaryScopeId === s.scopeId);
       if (!own.length) continue;
-      const head = lines.length;
+      // The first issue starts at the top, with the risk summary, when that fits on the screen.
+      const head = starts.length ? lines.length : 0;
       lines.push(scopeRule(this.p, this.report, s.scopeId, g.mainW), ...this.flowRows(s.scopeId, g.mainW), "");
       for (const v of own) {
         // Show the heading too when it and the issue's first 2 lines fit on the screen.
@@ -789,6 +792,26 @@ export class Viewer {
       }
     }
     return out;
+  }
+
+  /** The risk summary (see risksummary.ts), each line wrapped beside its label, wrapped parts behind a bar. */
+  private riskRows(width: number): string[] {
+    const lines = this.report.summary.risk;
+    const w = Math.max(0, ...lines.map((l) => l.label.length));
+    return lines.flatMap((l) => {
+      const role = l.level === "attention" ? "warn" : l.level === "unknown" ? "muted" : "text";
+      return wrapSegs([{ text: sanitize(l.text, true) }], Math.max(1, width - w - 4)).map((segs, k) =>
+        compose(
+          this.p,
+          [
+            // A wrapped line starts at a bar, so that Jira text cannot start a line of its own.
+            k ? [`  ${"".padEnd(w)}│ `, "muted"] : [`  ${sanitize(l.label, true).padEnd(w)}  `, "bold"],
+            [segs.map((x) => x.text).join(""), role],
+          ],
+          width,
+        ),
+      );
+    });
   }
 
   /** The flow lines of a scope (usual time per column, quick passes), wrapped and dimmed. */

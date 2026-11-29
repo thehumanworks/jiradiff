@@ -240,10 +240,10 @@ describe("board view in the viewer", () => {
   test("a click selects a card, a second click opens its changes", () => {
     const v = viewer();
     v.frame(130, 30);
-    // Row 0 top bar, row 1 legend, then the board stream: scope rule, blank, column header (3 lines), blank, cards.
-    v.handle({ mouse: "click", x: 40, y: 8 });
+    // Row 0 top bar, row 1 legend, then the board stream: the risk summary (3 lines), blank, scope rule, blank, column header (3 lines), blank, cards.
+    v.handle({ mouse: "click", x: 40, y: 12 });
     expect(v.frame(130, 30)[29]).toContain("ABC-103");
-    v.handle({ mouse: "click", x: 40, y: 8 });
+    v.handle({ mouse: "click", x: 40, y: 12 });
     expect(v.mode).toBe("diff");
   });
 });
