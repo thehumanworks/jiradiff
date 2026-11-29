@@ -4,7 +4,7 @@ import type { ScopeHistory } from "../src/collect.ts";
 import type { DiffContext } from "../src/diff.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import type { IssueRecord } from "../src/types.ts";
-import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
+import { H, STATUSES, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 
 /**
  * A stalled card (with `{ stalledDays: 5 }`): In Progress since 12 days before the window's start,
@@ -120,6 +120,34 @@ export function fastIssue(): IssueRecord {
       hist(T0 + 4 * H + 180_000, [statusItem("3", "4")], cara),
     ],
   });
+}
+
+/**
+ * Open cards with a due date, history only (with `{ untilIsNow: true, jiraTimeZone: "UTC" }`): at
+ * the end of the window ABC-111 is overdue, ABC-112 likely late, ABC-115 at risk, and ABC-114 and
+ * ABC-116 (To Do) unknown, since comparable cards are still open.
+ */
+export function dueCards(): IssueRecord[] {
+  const card = (id: string, summary: string, who: string, dueDate: string, startedHoursAgo?: number) =>
+    issue({
+      id,
+      key: `ABC-${id}`,
+      summary,
+      url: `https://example.atlassian.net/browse/ABC-${id}`,
+      status: STATUSES[startedHoursAgo === undefined ? 0 : 1]!,
+      assignee: who,
+      dueDate,
+      created: T0 - 20 * 24 * H,
+      histories:
+        startedHoursAgo === undefined ? [] : [hist(T0 - startedHoursAgo * H, [statusItem("1", "2")], human(who))],
+    });
+  return [
+    card("111", "Renew the payment provider certificate", "Bob Ray", "2026-11-24", 24),
+    card("112", "Ship the holiday banner", "Ann Lee", "2026-11-27", 30),
+    card("115", "Export invoices for the auditors", "Cara Diaz", "2026-11-29", 20),
+    card("116", "Add the December price list", "Ann Lee", "2026-12-04"),
+    card("114", "Archive last year's reports", "Bob Ray", "2026-12-20"),
+  ];
 }
 
 /**

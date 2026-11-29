@@ -24,7 +24,7 @@ import { explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 type Page = any;
 
@@ -69,9 +69,10 @@ function sampleHtml(served = false): string {
       }),
       stalledIssue(),
     ],
-    { stalledDays: 5 },
+    // The window ends now, so open cards with a due date are judged too.
+    { stalledDays: 5, untilIsNow: true, jiraTimeZone: "UTC" },
     true,
-    trendCards(),
+    [...trendCards(), ...dueCards()],
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   // On a copy: the scope is the shared test board, which the explain pages read too.

@@ -8,7 +8,7 @@ import { fit, sanitize, strWidth, wrapSegs, type Painter } from "./render/ansi.t
 import { flowLines } from "./render/text.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
-import { boardLegend, buildBoard, layoutBoard, type CardPos } from "./render/board.ts";
+import { boardLegend, buildBoard, hasDueMark, layoutBoard, type CardPos } from "./render/board.ts";
 import {
   LETTER_ROLE,
   columnHeader,
@@ -822,7 +822,7 @@ export class Viewer {
         this.p,
         [
           [
-            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · T slow for its column, no change · !n needs attention",
+            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · T slow for its column, no change · D due date at risk, no change · !n needs attention",
             "muted",
           ],
         ],
@@ -873,7 +873,7 @@ export class Viewer {
       const body = this.help
         ? this.helpLines(h + 1, width)
         : [
-            boardLegend(this.p, width),
+            boardLegend(this.p, width, hasDueMark(this.report)),
             ...Array.from({ length: h }, (_, k) => s.lines[this.boardTop + k] || " ".repeat(width)),
           ];
       return [this.topBar(), ...body, this.footer()];

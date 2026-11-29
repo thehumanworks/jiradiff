@@ -162,5 +162,5 @@ export function renderFlowPage(flows: ColumnFlow[], o: FlowPageOptions = {}): st
     `</main>`,
     `<footer class="wrap muted">As of ${f0 ? esc(formatDateTime(f0.until, tz), true) : ""} (${esc(tz, true)}), rebuilt from the changelogs of the history read. Read-only: nothing here changes Jira.</footer>`,
   ];
-  return htmlDocument(`Cards per column · ${scopes}`, body, false, true);
+  return htmlDocument(`Cards per column · ${scopes}`, body, false, false, true);
 }

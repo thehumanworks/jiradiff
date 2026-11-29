@@ -212,7 +212,13 @@ describe("MCP jira_diff with a history", () => {
           issues: cards.map((c) => ({
             id: c.id,
             key: `ABC-${c.id}`,
-            fields: { summary: `Card ${c.id}`, status: status(c.status), created: iso(now - 40 * 24 * H) },
+            fields: {
+              summary: `Card ${c.id}`,
+              status: status(c.status),
+              created: iso(now - 40 * 24 * H),
+              // ABC-50 was due two days ago: overdue.
+              ...(c.id === "50" ? { duedate: new Date(now - 48 * H).toISOString().slice(0, 10) } : {}),
+            },
           })),
         });
       }
@@ -249,7 +255,12 @@ describe("MCP jira_diff with a history", () => {
       unchanged: true,
       flow: { verdict: "slow" },
     });
-    expect(JSON.parse(await run({ brief: true })).flow[0].slow).toHaveLength(1);
+    expect(full.flow[0].due[0]).toMatchObject({ issueKey: "ABC-50", risk: "overdue", method: "none" });
+    // Brief: flow[].due slimmed; text folds due dates at risk to a line per risk.
+    const brief = JSON.parse(await run({ brief: true }));
+    expect(brief.flow[0].slow).toHaveLength(1);
+    expect(Object.keys(brief.flow[0].due[0])).toEqual(["issueKey", "risk", "dueDate", "message"]);
+    expect(await run({ format: "text", brief: true })).toMatch(/\n {2}Overdue \(1\) {2}ABC-50\n/);
     const text = await run({ format: "text" });
     expect(text).toContain("ABC-50  10d in In Progress; usual 1d 4h to 1d 13h");
     expect(text).toContain(

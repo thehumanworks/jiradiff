@@ -8,6 +8,8 @@
 //   nix develop -c bun run shot explain out.png --width 100     # jiradiff explain on a terminal (APP-311)
 //   nix develop -c bun run shot explain out.png --select APP-312 # a card with a forecast and a due date
 //   nix develop -c bun run shot flow out.png --width 120        # jiradiff flow on a terminal (the flow sample)
+//
+// `--due` adds open cards with a due date to board and diff (the window then ends now), for the due-date risk.
 
 import { parseArgs } from "node:util";
 import { Painter, strWidth } from "../src/render/ansi.ts";
@@ -17,7 +19,7 @@ import { Viewer, type ViewMode } from "../src/tui.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
   allowPositionals: true,
@@ -26,12 +28,13 @@ const { values: o, positionals } = parseArgs({
     height: { type: "string", default: "27" },
     select: { type: "string", default: "ABC-101" },
     theme: { type: "string", default: "dark" },
+    due: { type: "boolean", default: false },
   },
 });
 const [view, out] = positionals;
 if (!["board", "diff", "explain", "flow"].includes(view ?? "") || !out) {
   console.error(
-    "usage: bun test/terminal-shot.ts board|diff|explain|flow <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
+    "usage: bun test/terminal-shot.ts board|diff|explain|flow <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light] [--due]",
   );
   process.exit(2);
 }
@@ -57,10 +60,10 @@ const report = sampleReport(
     }),
     stalledIssue(),
   ],
-  { stalledDays: 5 },
+  { stalledDays: 5, ...(o.due ? { untilIsNow: true, jiraTimeZone: "UTC" } : {}) },
   true,
   // The diff view shows "Compared with before" over earlier cards; the board view (docs/board.png) keeps the plain sample.
-  view === "diff" ? trendCards() : [],
+  [...(view === "diff" ? trendCards() : []), ...(o.due ? dueCards() : [])],
 );
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
 const viewer = new Viewer(report, new Painter("truecolor", theme), {

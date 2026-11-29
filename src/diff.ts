@@ -3,6 +3,7 @@
 
 import { attentionFor, type Attention, type StalledInfo } from "./attention.ts";
 import type { IssueFlow } from "./flowreport.ts";
+import type { DueRisk } from "./forecast.ts";
 import {
   type FieldCatalog,
   PSEUDO_FIELDS,
@@ -110,7 +111,12 @@ export interface IssueDiff {
    * it passed quickly in the window (fast). Only when the history was read and judged it.
    */
   flow?: IssueFlow;
-  /** Only on issues listed because they are stalled or slow: nothing changed in the window, `changes` and `comments` are empty. */
+  /**
+   * The risk to the card's due date (see forecast.ts): on open cards with a due date that the
+   * flow section judged (`flow[].due`), whatever the risk. Only when the window ends now.
+   */
+  due?: DueRisk;
+  /** Only on issues listed because they are stalled, slow or due at risk: nothing changed in the window, `changes` and `comments` are empty. */
   unchanged?: true;
 }
 
@@ -150,6 +156,8 @@ export interface DiffContext {
   me?: string;
   /** Days without activity for the stalled rule; 0 or absent when the rule is not checked. */
   stalledDays?: number;
+  /** The Jira profile's time zone, in which a due day ends; without it due dates are not judged. */
+  jiraTimeZone?: string;
 }
 
 interface TimedItem {
