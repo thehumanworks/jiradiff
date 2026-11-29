@@ -69,6 +69,7 @@ function linkKeys(html: string, b: ScopeBlocked, o: BlockedPageOptions): string 
     ...u.sinceUnknown.map((x) => x.issueKey),
     ...u.endUnknown.map((x) => x.issueKey),
     ...u.unread.flatMap((x) => x.cards),
+    ...u.unknownCategory.flatMap((x) => x.cards),
     ...u.gaps,
   ]);
   return html.replace(/\b[A-Z][A-Z0-9_]*-\d+\b/g, (k) =>

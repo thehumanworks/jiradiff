@@ -241,7 +241,7 @@ export const TOOLS: Tool[] = [
       "What cost the board the most time over the history (default 12 weeks), rebuilt from the changelogs: per blocking issue, the time cards spent linked as 'is blocked by' it while it was open; " +
       "the time cards spent flagged; and per status named like blocked, on hold or impediment, the time cards spent in it. Only a card's work time counts (from its move into In Progress to its next move into Done). " +
       "In card-days, or working time with working_days or working_hours. Each line counts a card's time once; lines overlap, so they do not add up to the total, which counts each instant of each card once. " +
-      "Links whose start or end the changelog does not show, blockers that cannot be read and changelog gaps are listed as unknown, never counted. It says 'while', never 'because'. Read-only. " +
+      "Links whose start or end the changelog does not show, blockers that cannot be read or are in a status of unknown category, and changelog gaps are listed as unknown, never counted. It says 'while', never 'because'. Read-only. " +
       `Beyond the history it reads the links Jira holds now (one search per scope) and the blocking issues the history does not hold. format=text (default) is compact text for agents: a fixed line order, the ${LINES_SHOWN} costliest lines with ${KEYS_SHOWN} card keys each. ` +
       "format=json has every line and every card.",
     inputSchema: {

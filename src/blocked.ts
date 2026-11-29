@@ -21,6 +21,7 @@
 //   removed at an unknown time: listed as "end unknown", not counted.
 // - Whether a blocker was open comes from its own changelog. A blocker that could not be read (not
 //   in the history read, and not readable to the API user) is listed, not counted.
+//   One linked while in a status of unknown category is listed too, not counted.
 // - A gap in a card's changelog (a change leaves a status the previous one did not enter) hides its
 //   status: that stretch is not counted, and the card is listed.
 
@@ -90,6 +91,8 @@ export interface ScopeBlocked {
     endUnknown: UnknownLink[];
     /** Blocking issues that could not be read, so whether they were open is unknown: not counted. */
     unread: Array<{ blocker: string; cards: string[] }>;
+    /** Blocking issues read, linked while in a status of unknown category, so whether open is unknown: not counted. */
+    unknownCategory: Array<{ blocker: string; cards: string[] }>;
     /** Cards with a changelog gap in the period: their time while it hides their status is not counted. */
     gaps: string[];
   };
@@ -343,10 +346,16 @@ export function blockedTime(cards: IssueRecord[], o: BlockedOptions): ScopeBlock
     }
     return opens.get(key)!;
   };
+  /** When a read blocker was in a status of unknown category. */
+  const oddOf = (r: IssueRecord): Iv[] =>
+    statusSpans(r, o.statuses)
+      .spans.filter((s) => categoryOf(s.id, o.statuses, r) === "unknown")
+      .map((s) => s.iv);
   const total: BlockedCard[] = [];
   const sinceUnknown: UnknownLink[] = [];
   const endUnknown: UnknownLink[] = [];
   const unread = new Map<string, string[]>();
+  const oddCategory = new Map<string, string[]>();
   const gaps: string[] = [];
   let workSeconds = 0;
 
@@ -386,6 +395,8 @@ export function blockedTime(cards: IssueRecord[], o: BlockedOptions): ScopeBlock
         continue;
       }
       take("blocker", key, intersect(h.spans, open));
+      if (intersect(intersect(h.spans, work), oddOf(o.records.get(key)!)).length)
+        oddCategory.set(key, [...(oddCategory.get(key) ?? []), card.key]);
     }
     const s = secs(measure(counted, clock));
     if (s > 0) total.push({ issueKey: card.key, seconds: s });
@@ -432,6 +443,9 @@ export function blockedTime(cards: IssueRecord[], o: BlockedOptions): ScopeBlock
       sinceUnknown: sinceUnknown.sort(byLink),
       endUnknown: endUnknown.sort(byLink),
       unread: [...unread]
+        .map(([blocker, keys]) => ({ blocker, cards: keys.sort() }))
+        .sort((a, b) => a.blocker.localeCompare(b.blocker)),
+      unknownCategory: [...oddCategory]
         .map(([blocker, keys]) => ({ blocker, cards: keys.sort() }))
         .sort((a, b) => a.blocker.localeCompare(b.blocker)),
       gaps: gaps.sort(),
@@ -582,6 +596,11 @@ export function unknownLines(b: ScopeBlocked): string[] {
   if (b.unknown.unread.length)
     out.push(
       `${b.unknown.unread.length === 1 ? "1 blocking issue" : `${b.unknown.unread.length} blocking issues`} not read, so whether open is unknown, not counted: ${keysText(b.unknown.unread.map((u) => `${u.blocker} (${cards(u.cards.length)})`))}`,
+    );
+  const odd = b.unknown.unknownCategory;
+  if (odd.length)
+    out.push(
+      `${odd.length === 1 ? "1 blocking issue" : `${odd.length} blocking issues`} in a status of unknown category, so whether open is unknown, not counted: ${keysText(odd.map((u) => `${u.blocker} (${cards(u.cards.length)})`))}`,
     );
   if (b.unknown.gaps.length) out.push(`changelog gap, status unknown there, not counted: ${keysText(b.unknown.gaps)}`);
   return out;

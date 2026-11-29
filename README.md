@@ -588,6 +588,7 @@ unknown changelog gap, status unknown there, not counted: APP-360
 
 - A link the changelog shows only as removed, or that Jira holds now with no recorded addition, began at an unknown time: it is listed as "since unknown", never counted. A link recorded as added that Jira no longer holds was removed at an unknown time: listed, not counted. Such a link is not listed when its blocker was Done throughout the card's work.
 - A blocker that cannot be read (deleted, not visible to the API user, or renamed by a move to another project) is listed with its cards, not counted.
+- A blocker linked while in a status of unknown category (one the site's status list does not name) is listed the same way, not counted.
 - A gap in a card's changelog hides its status: that stretch is not counted, and the card is listed.
 - The history is read with the scope's JQL as it matches now, and holds the cards whose status changed in the period, in progress now, or open with a due date. Cards that left the scope, and cards that sat all period in a To Do status, are missing.
 - A card in two scopes counts in the first one whose history holds it.

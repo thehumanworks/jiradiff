@@ -320,6 +320,8 @@ describe("blocked time by cause", () => {
     expect([...linkHistories(a).keys()]).toEqual(["XYZ-7", "ABC-1"]);
     const r = blockedTime([a], opts([blocker("XYZ-7"), blocker("XYZ-8")]));
     expect(summary(r)).toEqual([["blocker", "XYZ-7", 5, ["ABC-1"]]]);
+    // The link to itself is skipped, not taken for an unread blocker.
+    expect(r.unknown.unread).toEqual([]);
     // Jira text in the text for agents is cleaned to one line, without escapes or column separators.
     const evil = blocker("XYZ-7");
     evil.summary = "Fix\x1b[2J | the\nthing";
@@ -352,6 +354,12 @@ describe("blocked time by cause", () => {
       "most in the last 12w, from the history: Flagged: 3.0 card-days while 1 card was flagged · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)",
     );
     expect(blockedTop(blockedTime([card("ABC-2")], opts()))).toBeNull();
+    // Only unread blockers: no costliest cause, but the line still says what was not read.
+    const only = blockedTop(blockedTime([card("ABC-3", [hist(T0 - 2 * D, [link("XYZ-9", true)])])], opts()));
+    expect(only).toEqual({ top: null, unreadBlockers: 1 });
+    expect(blockedLine({ historyDays: 84, blocked: only } as ScopeFlow)).toBe(
+      "1 blocking issue outside the history not read here · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)",
+    );
     expect(blockedLine({ historyDays: 84 } as ScopeFlow)).toBeNull();
   });
 
@@ -386,10 +394,11 @@ describe("blocked time by cause", () => {
     // The card moves to a status the site does not list: work stops there.
     const a = card("ABC-1", [
       hist(T0 - 4 * D, [flag(true)]),
-      hist(T0 - 2 * D, [statusItem("2", null), { ...statusItem("2", "2"), to: "99", toText: "Mystery" }]),
+      hist(T0 - 2 * D, [{ ...statusItem("2", "2"), to: "99", toText: "Mystery" }]),
     ]);
     expect(summary(blockedTime([a], opts()))).toEqual([["flagged", "Flagged", 2, ["ABC-1"]]]);
-    // A blocker in a status of unknown category is not counted as open, and not listed as unread: it was read.
+    // A blocker in a status of unknown category is not counted as open, and not listed as unread (it was
+    // read), but listed as of unknown category.
     const odd = issue({
       key: "XYZ-9",
       created: T0 - 40 * D,
@@ -399,6 +408,10 @@ describe("blocked time by cause", () => {
     const b = card("ABC-2", [hist(T0 - 5 * D, [link("XYZ-9", true)])]);
     const r = blockedTime([b], opts([odd]));
     expect([r.lines, r.unknown.unread]).toEqual([[], []]);
+    expect(r.unknown.unknownCategory).toEqual([{ blocker: "XYZ-9", cards: ["ABC-2"] }]);
+    expect(blockedText([r])).toContain(
+      "unknown 1 blocking issue in a status of unknown category, so whether open is unknown, not counted: XYZ-9 (1 card)\n",
+    );
   });
 
   test("links: removed in the changelog but held now; unread blockers in the unknown lists; unread only when touching work", () => {
