@@ -7,6 +7,7 @@
 //   nix develop -c bun run shot diff out.png --width 120 --height 40 --select ABC-103 --theme light
 //   nix develop -c bun run shot explain out.png --width 100     # jiradiff explain on a terminal (APP-311)
 //   nix develop -c bun run shot explain out.png --select APP-312 # a card with a forecast and a due date
+//   nix develop -c bun run shot diff out.png --working-days mon-fri --working-hours 09:00-17:00   # working time (board, diff)
 //
 // `--due` adds open cards with a due date to board and diff (the window then ends now), for the due-date risk.
 
@@ -14,6 +15,7 @@ import { parseArgs } from "node:util";
 import { Painter, strWidth } from "../src/render/ansi.ts";
 import { explainView } from "../src/render/timeline.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
+import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
@@ -25,6 +27,8 @@ const { values: o, positionals } = parseArgs({
     height: { type: "string", default: "27" },
     select: { type: "string", default: "ABC-101" },
     theme: { type: "string", default: "dark" },
+    "working-days": { type: "string" },
+    "working-hours": { type: "string" },
     due: { type: "boolean", default: false },
   },
 });
@@ -57,7 +61,19 @@ const report = sampleReport(
     }),
     stalledIssue(),
   ],
-  { stalledDays: 5, ...(o.due ? { untilIsNow: true, jiraTimeZone: "UTC" } : {}) },
+  {
+    stalledDays: 5,
+    ...(o.due ? { untilIsNow: true, jiraTimeZone: "UTC" } : {}),
+    ...(o["working-days"] || o["working-hours"]
+      ? {
+          working: {
+            days: parseWorkingDays(o["working-days"] ?? "mon-fri"),
+            hours: o["working-hours"] ? parseWorkingHours(o["working-hours"]) : null,
+            timezone: "UTC",
+          },
+        }
+      : {}),
+  },
   true,
   // The diff view shows "Compared with before" over earlier cards; the board view (docs/board.png) keeps the plain sample.
   [...(view === "diff" ? trendCards() : []), ...(o.due ? dueCards() : [])],

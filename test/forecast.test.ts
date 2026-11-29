@@ -5,6 +5,7 @@ import { loadExplanation } from "../src/service.ts";
 import { type Baseline, columnStats, type ToDone } from "../src/flow.ts";
 import { dueRisk, duePhrase, endOfDueDay, type Forecast, forecastCard, forecastPhrase } from "../src/forecast.ts";
 import type { IssueRecord } from "../src/types.ts";
+import { clockOf, parseWorkingDays, workingClock, workingFromJson } from "../src/workingtime.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "./helpers.ts";
 
 const statuses = new Map(STATUSES.map((s) => [s.id, s]));
@@ -238,6 +239,39 @@ describe("forecastCard", () => {
       method: "look_alike",
       lookAlikes: 8,
       stillOpen: 2,
+    });
+  });
+
+  test("working time: elapsed and remaining in working days, finish dates back on the calendar", () => {
+    // Mon to Fri in UTC. The card entered Review 10 calendar days ago (Sunday 15 Nov, 12:00): 7.5
+    // working days by Wednesday noon. Look-alikes: the 13 done 9d or more after entering Review.
+    const working = base(twelve, {
+      clock: workingClock({ days: parseWorkingDays("mon-fri"), hours: null, timezone: "UTC" }),
+    });
+    const f = forecastCard(card(), working, BOARD.columns, NOW, statuses)!;
+    expect(f).toMatchObject({ method: "look_alike", elapsedSeconds: 7.5 * DS, lookAlikes: 13, stillOpen: 0 });
+    // p50: 8.5 working days after Wednesday noon is the end of Monday 7 Dec; p85 12.7: Monday 14 Dec, 04:48.
+    expect(new Date(f.p50At!).toISOString()).toBe("2026-12-08T00:00:00.000Z");
+    expect(new Date(f.p85At!).toISOString()).toBe("2026-12-14T04:48:00.000Z");
+    // The end of Monday shows as the Monday, not as the Tuesday its midnight begins; 04:48 is its own day.
+    expect(forecastPhrase(f, "UTC")).toStartWith(
+      "Of 13 cards still open 7d 12h after entering Review, half were done by 7 Dec and about 85% by 14 Dec",
+    );
+    expect(forecastPhrase({ ...f, working: undefined }, "UTC")).toContain("half were done by 8 Dec");
+    // Only a time exactly at midnight moves to the day before; 30 seconds past it does not.
+    expect(forecastPhrase({ ...f, p85At: Date.parse("2026-12-15T00:00:00Z") }, "UTC")).toContain("about 85% by 14 Dec");
+    expect(forecastPhrase({ ...f, p50At: Date.parse("2026-12-14T00:00:30Z") }, "UTC")).toContain(
+      "half were done by 14 Dec",
+    );
+    expect(duePhrase(dueRisk(f, "2026-12-10", "UTC")!, f, "UTC")).toBe(
+      "due 10 Dec; likely done 7 Dec to 14 Dec: at risk",
+    );
+    // Open look-alikes count only when they reached the card's 7.5 working days after the history's
+    // start (60 working days ago): open for 67.4 working days yes, for exactly 67.5 not.
+    const nearStart = base([...twelve, open(67.4, "E1"), open(67.5, "E2")], { clock: working.clock });
+    expect(forecastCard(card(), nearStart, BOARD.columns, NOW, statuses)).toMatchObject({
+      lookAlikes: 13,
+      stillOpen: 1,
     });
   });
 
@@ -516,4 +550,38 @@ test("jiradiff explain: the forecast and the due-date risk, due day in the Jira 
   expect(text).toContain("| look_alike | from 11 cards still open 2d 0h after entering In Progress |");
   // 1 Jan 2099 ends at midnight in Berlin (UTC+1), the Jira profile's zone.
   expect(text).toContain("due_risk on_track (due after p85) | due 2099-01-01 ends 2099-01-01T23:00Z");
+
+  // Working hours: the clock reaches the explanation and its baseline, in the Jira profile's zone
+  // (not --tz); the column's time is the working time of its span.
+  const logged: string[] = [];
+  const nine = { "working-hours": "09:00-17:00", tz: "Asia/Tokyo" };
+  const w = (await loadExplanation("ABC-50", { jql: ["project = ABC"], ...nine }, {}, (l) => logged.push(l), client))
+    .explanation;
+  expect(w.clock).toMatchObject({ hours: "09:00-17:00", timezone: "Europe/Berlin", daySeconds: 8 * 3600 });
+  const clock = clockOf(workingFromJson(w.clock)!);
+  const col = w.columns.find((c) => c.column === "In Progress")!;
+  expect(col.spans).toEqual([[now - 48 * H, w.asof]]);
+  expect(col.seconds).toBe(Math.floor(clock.between(now - 48 * H, w.asof) / 1000));
+  expect(w.forecast).toMatchObject({ working: true });
+  expect(logged).toEqual([]);
+  // --working-tz moves the hours to that zone.
+  const tokyo = (
+    await loadExplanation(
+      "ABC-50",
+      { jql: ["project = ABC"], "working-hours": "09:00-17:00", "working-tz": "Asia/Tokyo" },
+      {},
+      () => {},
+      client,
+    )
+  ).explanation;
+  expect(tokyo.clock?.timezone).toBe("Asia/Tokyo");
+  const tokyoClock = clockOf(workingFromJson(tokyo.clock)!);
+  expect(tokyo.columns.find((c) => c.column === "In Progress")!.seconds).toBe(
+    Math.floor(tokyoClock.between(now - 48 * H, tokyo.asof) / 1000),
+  );
+  // --working-tz alone changes nothing, and says so once.
+  await loadExplanation("ABC-50", { jql: ["project = ABC"], "working-tz": "UTC" }, {}, (l) => logged.push(l), client);
+  expect(logged).toEqual([
+    "--working-tz has no effect without --working-days or --working-hours: durations are calendar time.",
+  ]);
 });

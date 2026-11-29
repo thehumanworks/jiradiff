@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { JiraClient, type FetchLike } from "../src/jira.ts";
 import { diffArgsFrom, explainToolText, McpServer, PROTOCOL_VERSIONS, TOOLS } from "../src/mcp.ts";
+import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
 
 const server = (): McpServer =>
   new McpServer({
@@ -126,6 +127,13 @@ describe("MCP tools", () => {
     expect(() => diffArgsFrom({ stalled_days: 1.5 })).toThrow("stalled_days");
     expect(diffArgsFrom({ history: "8w", history_max: 500 })).toMatchObject({ history: "8w", "history-max": "500" });
     expect(() => diffArgsFrom({ history_max: 0 })).toThrow("history_max");
+    expect(
+      diffArgsFrom({ working_days: "sun-thu", working_hours: "9-17", working_tz: "Asia/Jerusalem" }),
+    ).toMatchObject({
+      "working-days": "sun-thu",
+      "working-hours": "9-17",
+      "working-tz": "Asia/Jerusalem",
+    });
   });
 });
 
@@ -199,15 +207,28 @@ describe("MCP jira_diff with a history", () => {
     });
     cards.push({ id: "50", status: "2", logs: [move(now - 240 * H, "1", "2")] });
     const calls: string[] = [];
+    const jqls: string[] = [];
     const fetchFn: FetchLike = async (url, init) => {
       const path = url.replace("https://x.atlassian.net", "");
       const body = init.body ? JSON.parse(String(init.body)) : {};
       calls.push(path);
+      if (body.jql) jqls.push(String(body.jql));
       const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
       if (path === "/rest/api/3/myself") return json({ accountId: "me", timeZone: "UTC" });
       if (path === "/rest/api/3/status") return json(["1", "2", "3"].map(status));
       if (path === "/rest/api/3/search/jql") {
         if (String(body.jql).includes('key = "ABC-50"'))
+          return json({
+            issues: [
+              {
+                id: "50",
+                key: "ABC-50",
+                fields: { summary: "Card 50", status: status("2"), created: iso(now - 40 * 24 * H) },
+              },
+            ],
+          });
+        // The stalled read (only with stalled_days): ABC-50, quiet for 10 days.
+        if (String(body.jql).includes("updated <="))
           return json({
             issues: [
               {
@@ -302,6 +323,33 @@ describe("MCP jira_diff with a history", () => {
     expect(lines[0]).toStartWith("warning a ");
     expect(lines[1]).toBe("warning c");
     for (const l of lines) expect(l).not.toMatch(/[\x00-\x1f\x7f]/);
+
+    // Working hours: the stalled read looks back 5 working days of 8 hours; the clock is the
+    // Jira profile's (UTC), and the display zone changes no number.
+    jqls.length = 0;
+    const nine = { stalled_days: 5, working_hours: "09:00-17:00" };
+    const working = JSON.parse(await run(nine));
+    const cut = /updated <= "(\d{4})\/(\d\d)\/(\d\d) (\d\d):(\d\d)"/.exec(jqls.find((j) => j.includes("updated <="))!)!;
+    const cutAt = Date.UTC(+cut[1]!, +cut[2]! - 1, +cut[3]!, +cut[4]!, +cut[5]!);
+    expect(Math.abs(cutAt - (now - 40 * H))).toBeLessThan(3 * 60_000);
+    expect(working.clock).toMatchObject({ hours: "09:00-17:00", timezone: "UTC", daySeconds: 28_800 });
+    expect(working.flow[0].columns).not.toEqual(full.flow[0].columns);
+    // ABC-50 is stalled: quiet since it started 240 calendar hours ago, in working hours here.
+    const nineClock = clockOf({
+      days: parseWorkingDays("mon-fri"),
+      hours: { start: "09:00", end: "17:00" },
+      timezone: "UTC",
+    });
+    const quiet = working.issues.find((d: any) => d.key === "ABC-50").stalled.seconds;
+    const until = Date.parse(working.window.until);
+    expect(Math.abs(quiet - nineClock.between(now - 240 * H, until) / 1000)).toBeLessThan(2);
+    expect(working.stalledDays).toBe(5);
+    // A window in the past: the stalled rule is not checked, and the warning counts working days.
+    const past = JSON.parse(await run({ ...nine, until: "1d" }));
+    expect(past.warnings.join(" ")).toContain("(no activity for 5 working days)");
+    const tokyo = JSON.parse(await run({ ...nine, timezone: "Asia/Tokyo" }));
+    expect(tokyo.window.timezone).toBe("Asia/Tokyo");
+    expect(tokyo.flow[0].columns).toEqual(working.flow[0].columns);
 
     // --history 0: no history read, no flow.
     calls.length = 0;

@@ -6,9 +6,11 @@
 
 import type { CardExplanation } from "../explain.ts";
 import { formatDateTime, formatElapsed } from "../time.ts";
+import { clockOf, workingFromJson } from "../workingtime.ts";
 import { esc, htmlDocument } from "./html.ts";
 import {
   cardTimeline,
+  spanSeconds,
   conditionLabel,
   duration,
   emptyNote,
@@ -83,22 +85,23 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string, asNow
       .map((v) => {
         const a = x(v.start, tl);
         const b = x(v.end, tl);
-        const what = `${c.column}: ${when(v.start)} → ${v.open ? end : when(v.end)}, ${formatElapsed(v.seconds)}${v.back ? `, after a move back${v.backBy ? ` by ${v.backBy}` : ""}` : ""}`;
+        const what = `${c.column}: ${when(v.start)} → ${v.open ? end : when(v.end)}, ${formatElapsed(v.seconds, e.clock?.daySeconds)}${v.back ? `, after a move back${v.backBy ? ` by ${v.backBy}` : ""}` : ""}`;
         return rect(a, b, `h${v.heat}`, what) + (v.back ? rect(a, a + 6, "bk", `Moved back to ${c.column}`) : "");
       })
       .join("");
-    const sum = `${c.column}: ${c.visits} visit${c.visits === 1 ? "" : "s"}, ${duration(c.seconds, c.complete)} in total${c.share === null ? "" : `, ${pctOf(c.share)} of the elapsed time`}`;
+    const sum = `${c.column}: ${c.visits} visit${c.visits === 1 ? "" : "s"}, ${duration(c.seconds, c.complete, e.clock?.daySeconds)} in total${c.share === null ? "" : `, ${pctOf(c.share)} of the elapsed time`}`;
     rows.push(
-      `<div class="xr${c.verdict === "slow" ? " slow" : ""}"><div class="xl"><span class="xn">${esc(c.column, true)}</span><span class="xv">${esc(duration(c.seconds, c.complete), true)}${c.share === null ? "" : ` · ${pctOf(c.share)}`}</span>${tag(c.verdict === "slow" || c.verdict === "fast" ? c.verdict : null)}</div>${svg(sum, bars)}</div>`,
+      `<div class="xr${c.verdict === "slow" ? " slow" : ""}"><div class="xl"><span class="xn">${esc(c.column, true)}</span><span class="xv">${esc(duration(c.seconds, c.complete, e.clock?.daySeconds), true)}${c.share === null ? "" : ` · ${pctOf(c.share)}`}</span>${tag(c.verdict === "slow" || c.verdict === "fast" ? c.verdict : null)}</div>${svg(sum, bars)}</div>`,
     );
   }
   if (tl.gaps.length) {
-    const secs = Math.floor(tl.gaps.reduce((s, g) => s + g.end - g.start, 0) / 1000);
+    const clock = clockOf(workingFromJson(e.clock));
+    const secs = Math.floor(tl.gaps.reduce((s, g) => s + clock.between(g.start, g.end), 0) / 1000);
     const bars = tl.gaps
       .map((g) => rect(x(g.start, tl), x(g.end, tl), "gap", `No column known: ${when(g.start)} → ${when(g.end)}`))
       .join("");
     rows.push(
-      `<div class="xr"><div class="xl"><span class="xn muted">Not recorded</span><span class="xv">${esc(duration(secs), true)}</span></div>${svg(`No column known for ${formatElapsed(secs)}`, bars)}</div>`,
+      `<div class="xr"><div class="xl"><span class="xn muted">Not recorded</span><span class="xv">${esc(duration(secs, true, e.clock?.daySeconds), true)}</span></div>${svg(`No column known for ${formatElapsed(secs, e.clock?.daySeconds)}`, bars)}</div>`,
     );
   }
   for (const k of e.conditions) {
@@ -115,7 +118,7 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string, asNow
       )
       .join("");
     rows.push(
-      `<div class="xr cond"><div class="xl"><span class="xn">${esc(name, true)}</span><span class="xv">${esc(duration(k.seconds), true)}${k.share === null ? "" : ` · ${pctOf(k.share)}`}</span></div>${svg(`${name}: ${formatElapsed(k.seconds)}`, bars, "xb thin")}</div>`,
+      `<div class="xr cond"><div class="xl"><span class="xn">${esc(name, true)}</span><span class="xv">${esc(duration(k.seconds, true, e.clock?.daySeconds), true)}${k.share === null ? "" : ` · ${pctOf(k.share)}`}</span></div>${svg(`${name}: ${formatElapsed(k.seconds, e.clock?.daySeconds)}`, bars, "xb thin")}</div>`,
     );
   }
   const mid = tl.from + (tl.to - tl.from) / 2;
@@ -133,23 +136,23 @@ function timelineSection(e: CardExplanation, tl: CardTimeline, tz: string, asNow
   ].join("");
 }
 
-function pathSection(tl: CardTimeline, tz: string, end: string): string {
+function pathSection(e: CardExplanation, tl: CardTimeline, tz: string, end: string): string {
   const when = (t: number): string => formatDateTime(t, tz, false);
   const items = [
-    ...tl.visits.map((v) => ({ at: v.start, html: visitItem(v, when, end) })),
+    ...tl.visits.map((v) => ({ at: v.start, html: visitItem(v, when, end, e.clock?.daySeconds) })),
     ...tl.gaps.map((g) => ({
       at: g.start,
-      html: `<li class="gapi"><span class="sw gap"></span><span class="pn">No column known</span><span class="pt">${esc(`${when(g.start)} → ${when(g.end)}`, true)}</span><span class="pd">${esc(formatElapsed(Math.floor((g.end - g.start) / 1000)), true)}</span></li>`,
+      html: `<li class="gapi"><span class="sw gap"></span><span class="pn">No column known</span><span class="pt">${esc(`${when(g.start)} → ${when(g.end)}`, true)}</span><span class="pd">${esc(formatElapsed(spanSeconds(e, g.start, g.end), e.clock?.daySeconds), true)}</span></li>`,
     })),
   ].sort((a, b) => a.at - b.at);
   return `<section class="xp-sec"><h2>Path in time order</h2><ol class="xp-path">${items.map((i) => i.html).join("")}</ol></section>`;
 }
 
-function visitItem(v: CardTimeline["visits"][number], when: (t: number) => string, end: string): string {
+function visitItem(v: CardTimeline["visits"][number], when: (t: number) => string, end: string, day?: number): string {
   const back = v.back
     ? `<span class="pb">moved back${v.backFrom ? ` from ${esc(v.backFrom, true)}` : ""}${v.backBy ? ` by ${esc(v.backBy, true)}` : ""}</span>`
     : "";
-  return `<li${v.back ? ` class="back"` : ""}><span class="sw h${v.heat}"></span><span class="pn">${esc(v.column, true)}</span><span class="pt">${esc(`${when(v.start)} → ${v.open ? end : when(v.end)}`, true)}</span><span class="pd">${esc(formatElapsed(v.seconds), true)}</span>${back}</li>`;
+  return `<li${v.back ? ` class="back"` : ""}><span class="sw h${v.heat}"></span><span class="pn">${esc(v.column, true)}</span><span class="pt">${esc(`${when(v.start)} → ${v.open ? end : when(v.end)}`, true)}</span><span class="pd">${esc(formatElapsed(v.seconds, day), true)}</span>${back}</li>`;
 }
 
 function usualSection(e: CardExplanation): string {
@@ -164,7 +167,7 @@ function usualSection(e: CardExplanation): string {
           at(u.p25Seconds),
           at(u.p75Seconds),
           "us",
-          `Usual: ${formatElapsed(u.p25Seconds)} to ${formatElapsed(u.p75Seconds)}`,
+          `Usual: ${formatElapsed(u.p25Seconds, e.clock?.daySeconds)} to ${formatElapsed(u.p75Seconds, e.clock?.daySeconds)}`,
         )
       : "";
     const p85 = u
@@ -172,15 +175,22 @@ function usualSection(e: CardExplanation): string {
       : "";
     const bar =
       c.seconds > 0
-        ? rect(0, at(c.seconds), `tb h${heatOf(c.share)}`, `${c.column}: ${duration(c.seconds, c.complete)}`, 3, VH - 6)
+        ? rect(
+            0,
+            at(c.seconds),
+            `tb h${heatOf(c.share)}`,
+            `${c.column}: ${duration(c.seconds, c.complete, e.clock?.daySeconds)}`,
+            3,
+            VH - 6,
+          )
         : "";
     const words = u
-      ? `usual ${formatElapsed(u.p25Seconds)}–${formatElapsed(u.p75Seconds)} · 85% within ${formatElapsed(u.p85Seconds)} · ${u.n} done cards${u.n < e.baseline.minCards ? ` (needs ${e.baseline.minCards})` : ""}`
+      ? `usual ${formatElapsed(u.p25Seconds, e.clock?.daySeconds)}–${formatElapsed(u.p75Seconds, e.clock?.daySeconds)} · 85% within ${formatElapsed(u.p85Seconds, e.clock?.daySeconds)} · ${u.n} done cards${u.n < e.baseline.minCards ? ` (needs ${e.baseline.minCards})` : ""}`
       : e.baseline.until > e.baseline.since
         ? "no done cards in the history"
         : "no history read";
     const ratio = c.ratio === null ? "" : ` · ${c.ratio.toFixed(1)}× the usual median`;
-    return `<div class="xr${c.verdict === "slow" ? " slow" : ""}"><div class="xl"><span class="xn">${esc(c.column, true)}</span><span class="xv">${esc(duration(c.seconds, c.complete), true)}${c.visits > 1 ? ` over ${c.visits} visits` : ""}</span>${tag(c.verdict)}</div>${svg(`${c.column}: ${duration(c.seconds, c.complete)}; ${words}`, band + bar + p85, "xb us-b", false)}<p class="xu">${esc(words + ratio, true)}</p></div>`;
+    return `<div class="xr${c.verdict === "slow" ? " slow" : ""}"><div class="xl"><span class="xn">${esc(c.column, true)}</span><span class="xv">${esc(duration(c.seconds, c.complete, e.clock?.daySeconds), true)}${c.visits > 1 ? ` over ${c.visits} visits` : ""}</span>${tag(c.verdict)}</div>${svg(`${c.column}: ${duration(c.seconds, c.complete, e.clock?.daySeconds)}; ${words}`, band + bar + p85, "xb us-b", false)}<p class="xu">${esc(words + ratio, true)}</p></div>`;
   });
   return [
     `<section class="xp-sec"><h2>Total per column against the usual</h2>`,
@@ -212,6 +222,9 @@ export function renderExplainPage(e: CardExplanation, o: ExplainPageOptions): st
     `<h1><span class="xk">${esc(e.key, true)}</span> ${esc(e.summary || "(no summary)", true)}</h1>`,
     `<p class="facts">${facts.map((f) => esc(f, true)).join(" · ")}</p>`,
     `<p class="win">${now.map((p) => esc(p, true)).join(" · ")}</p>`,
+    ...(e.clock
+      ? [`<p class="win muted">Durations in ${esc(e.clock.text, true)}; the time axis shows calendar time</p>`]
+      : []),
     links.length ? `<p class="xp-links">${links.join("")}</p>` : "",
     o.controls ?? "",
     `</header>`,
@@ -221,7 +234,7 @@ export function renderExplainPage(e: CardExplanation, o: ExplainPageOptions): st
     note ? `<p class="xp-empty" role="note">${esc(note, true)}</p>` : "",
     tl?.visits.length
       ? timelineSection(e, tl, o.tz, asNow) +
-        pathSection(tl, o.tz, asNow ? "now" : formatDateTime(e.asof, o.tz, false)) +
+        pathSection(e, tl, o.tz, asNow ? "now" : formatDateTime(e.asof, o.tz, false)) +
         usualSection(e)
       : "",
     `<section class="xp-sec"><h2>What else Jira recorded</h2><ul class="xp-list">`,

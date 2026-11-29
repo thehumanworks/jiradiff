@@ -10,7 +10,7 @@ import { trimStalled, type Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
 import { formatDateTime, formatElapsed } from "../time.ts";
 import { clip, fit, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
-import { columnTimes, compressPath, plural, timedPath, when } from "./common.ts";
+import { columnTimes, compressPath, dayOf, plural, timedPath, when } from "./common.ts";
 import { renderText, scopeExtras } from "./text.ts";
 import { cleanReport } from "./clean.ts";
 
@@ -184,12 +184,15 @@ export function fieldHunk(c: FieldChange, r: Report, o: ViewOptions): Hunk {
         right: cell(col.to ? "add" : "empty", `column ${col.to ?? "(off the board)"}`),
       });
     }
-    if (c.path) rows.push({ kind: "meta", text: `via ${sanitize(timedPath(c) ?? compressPath(c.path), true)}` });
+    const day = dayOf(r);
+    if (c.path)
+      rows.push({ kind: "meta", text: `via ${sanitize(timedPath(c, 60, day) ?? compressPath(c.path), true)}` });
     // Time spent in the status and the board column left (with several steps, the path above has the statuses).
     const one = c.steps?.length === 1 && c.steps[0]!.seconds !== null ? c.steps[0]! : null;
-    const times = [one ? `${formatElapsed(one.seconds!)} in ${one.from ?? "(empty)"}` : null, ...columnTimes(c)].filter(
-      Boolean,
-    );
+    const times = [
+      one ? `${formatElapsed(one.seconds!, day)} in ${one.from ?? "(empty)"}` : null,
+      ...columnTimes(c, day),
+    ].filter(Boolean);
     if (times.length) rows.push({ kind: "meta", text: sanitize(times.join(" · "), true) });
   }
   return { title: c.field, byline: byline(c.authors, c.lastAt, r, c.count), rows, notes: [] };
@@ -263,7 +266,8 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
         : d.joinedScopeIds.length
           ? "J"
           : "M";
-  const flowNote = d.flow?.verdict === "fast" ? sanitize(`Passed quickly: ${fastPhrase(d.flow)}`, true) : undefined;
+  const flowNote =
+    d.flow?.verdict === "fast" ? sanitize(`Passed quickly: ${fastPhrase(d.flow, dayOf(r))}`, true) : undefined;
   return { diff: d, letter, notes, hunks, ...(flowNote ? { flowNote } : {}) };
 }
 

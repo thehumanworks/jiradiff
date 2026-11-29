@@ -7,10 +7,15 @@
 import { formatElapsed } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
+import { CALENDAR, type Clock } from "./workingtime.ts";
 
 /** A column needs this many done cards in its baseline before a card in it is judged slow or fast. */
 export const MIN_CARDS = 10;
-/** A card is never slow in a column with less than this total time there (4 hours): columns that automation passes through. */
+/**
+ * A card is never slow in a column with less than this total time there (4 hours): columns that
+ * automation passes through. Measured with the report's clock, so under working time it is 4
+ * working hours: a card that automation leaves in a column over a weekend is not slow.
+ */
 export const MIN_SLOW_SECONDS = 4 * 3600;
 
 /** One unbroken stay of a card in one column. */
@@ -115,6 +120,11 @@ export interface Baseline {
    * cards that started, from cycles without a gap. For the forecast of a card not started yet.
    */
   startToDone: ToDone[];
+  /**
+   * The clock every duration here was measured with, when it is not calendar time. Whoever
+   * judges or forecasts a card against this baseline measures the card with the same clock.
+   */
+  clock?: Clock;
 }
 
 export type VerdictKind = "slow" | "fast" | "usual" | "unknown";
@@ -169,6 +179,7 @@ export function staysFor(
   columns: BoardColumn[] | undefined,
   until: number,
   statuses?: Map<string, StatusInfo>,
+  clock: Clock = CALENDAR,
 ): Stay[] {
   const known = (t: number | null | undefined): t is number => typeof t === "number" && Number.isFinite(t) && t > 0;
   const cols = flowColumns(issue, columns, statuses);
@@ -190,7 +201,7 @@ export function staysFor(
     return !!toId && statuses?.get(toId)?.category === "done";
   };
 
-  const all = statusSteps(issue.histories, issue.created, cols);
+  const all = statusSteps(issue.histories, issue.created, cols, clock);
   const steps = all.filter((s) => s.at <= until);
   const visits = new Map<string, number>();
   const visit = (column: string): number => {
@@ -241,7 +252,7 @@ export function staysFor(
       column: curColumn,
       enteredAt,
       leftAt: null,
-      seconds: Math.floor((until - enteredAt) / 1000),
+      seconds: Math.floor(clock.between(enteredAt, until) / 1000),
       visit: curVisit,
       ...(curBack ? { backTo: true } : {}),
     });
@@ -333,7 +344,9 @@ export function columnTimes(stays: Stay[], fromMs?: number): ColumnTime[] {
 /**
  * A done counts (as a cycle boundary, and as a completion for samples and toDone) only when the
  * card stayed done at least this long, or is still done at `until`: a card dragged to Done for a
- * minute and back never left its flow.
+ * minute and back never left its flow. Always calendar time, also under --working-days: it
+ * decides which moves count, not how long anything took, so the option changes durations only,
+ * never which cards are done, reopened or in a cycle.
  */
 export const MIN_DONE_MS = 24 * 3_600_000;
 
@@ -383,9 +396,10 @@ export function cardColumnTimes(
   columns: BoardColumn[] | undefined,
   until: number,
   statuses: Map<string, StatusInfo>,
+  clock: Clock = CALENDAR,
 ): ColumnTime[] {
   const from = cycleStart(issue, until, statuses);
-  const times = columnTimes(staysFor(issue, columns, until, statuses), from);
+  const times = columnTimes(staysFor(issue, columns, until, statuses, clock), from);
   return hasGap(issue, until, from) ? times.map((t) => ({ ...t, complete: false })) : times;
 }
 
@@ -408,6 +422,8 @@ export interface BaselineOptions {
   minCards?: number;
   /** The history read stopped at its cap. */
   truncated?: boolean;
+  /** The clock durations are measured with; calendar time by default. */
+  clock?: Clock;
 }
 
 /**
@@ -427,6 +443,7 @@ export interface BaselineOptions {
  */
 export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: BaselineOptions): Baseline {
   const { since, statuses } = o;
+  const clock = o.clock ?? CALENDAR;
   const samples = new Map<string, number[]>();
   const toDone = new Map<string, ToDone[]>();
   const startToDone: ToDone[] = [];
@@ -444,7 +461,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     const progress = inProgressColumns(cols, statuses);
     for (const c of cols) if (progress.has(c.name) && !order.includes(c.name)) order.push(c.name);
     const { done, doneAtEnd } = doneMoves(issue, until, statuses);
-    const seconds = (from: number, to: number): number => Math.floor((to - from) / 1000);
+    const seconds = (from: number, to: number): number => Math.floor(clock.between(from, to) / 1000);
 
     const id = issue.id;
     /** The cycle's start of work and its time in progress, when every column time is known. */
@@ -456,7 +473,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
 
     const doneInWindow = done.find((d) => d.at > since)?.at;
     if (doneInWindow !== undefined) {
-      const times = cardColumnTimes(issue, scope.columns, doneInWindow, statuses);
+      const times = cardColumnTimes(issue, scope.columns, doneInWindow, statuses, clock);
       for (const t of times) {
         if (!progress.has(t.column) || !t.complete) continue;
         add(samples, t.column, t.seconds);
@@ -470,7 +487,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
       if (s) startToDone.push({ issueId: id, staySeconds: s.seconds, toDoneSeconds: seconds(s.at, doneInWindow) });
     }
     if (!doneAtEnd) {
-      const times = cardColumnTimes(issue, scope.columns, until, statuses);
+      const times = cardColumnTimes(issue, scope.columns, until, statuses, clock);
       for (const t of times) {
         if (!progress.has(t.column) || !t.complete) continue;
         add(toDone, t.column, {
@@ -501,6 +518,7 @@ export function baseline(issues: IssueRecord[], scope: Scope, until: number, o: 
     columns,
     toDone,
     startToDone,
+    ...(clock.working ? { clock } : {}),
   };
 }
 
@@ -556,8 +574,8 @@ export function judgedInWindow(time: ColumnTime, since: number): boolean {
   return time.open || (time.leftAt !== null && time.leftAt > since);
 }
 
-/** The middle half of a column's times, e.g. "usual 1d 2h to 2d 4h". */
-export function usualPhrase(s: Pick<ColumnStats, "p25Seconds" | "p75Seconds">): string {
-  const [lo, hi] = [formatElapsed(s.p25Seconds), formatElapsed(s.p75Seconds)];
+/** The middle half of a column's times, e.g. "usual 1d 2h to 2d 4h"; `daySeconds` as formatElapsed. */
+export function usualPhrase(s: Pick<ColumnStats, "p25Seconds" | "p75Seconds">, daySeconds?: number): string {
+  const [lo, hi] = [formatElapsed(s.p25Seconds, daySeconds), formatElapsed(s.p75Seconds, daySeconds)];
   return lo === hi ? `usual ${lo}` : `usual ${lo} to ${hi}`;
 }

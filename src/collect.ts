@@ -17,6 +17,8 @@ export interface CollectOptions {
   maxIssues: number;
   /** Also read in-progress issues with no update for this many days before `until` (the stalled rule). 0 or absent: skip. */
   stalledDays?: number;
+  /** The length of a stalled day: a working day under working time (see stalledJql). */
+  stalledDayMs?: number;
 }
 
 export interface Collected {
@@ -43,9 +45,18 @@ export function boardJql(scope: Scope): string {
  * is at least `days` days before `until`. Jira moves `updated` on every change, comment and
  * edit, so this finds the candidates; the changelog and comments then decide exactly. One
  * minute of margin, since JQL dates have minute precision. Oldest first, so a cap keeps the longest stalled.
+ * Under working time `dayMs` is a working day (24 hours, or the working hours): working time never
+ * exceeds calendar time, so `days` of it before `until` are at least `days * dayMs` of calendar
+ * time, and this cutoff finds every candidate (and some that the changelog then rules out).
  */
-export function stalledJql(scope: Scope, until: number, days: number, jiraTimeZone: string): string {
-  const cutoff = until - days * 86_400_000 + 60_000;
+export function stalledJql(
+  scope: Scope,
+  until: number,
+  days: number,
+  jiraTimeZone: string,
+  dayMs = 86_400_000,
+): string {
+  const cutoff = until - days * dayMs + 60_000;
   return `${andJql(boardJql(scope), 'statusCategory = "In Progress"', `updated <= ${quoteJql(formatJqlDate(cutoff, jiraTimeZone))}`)} ORDER BY updated ASC`;
 }
 
@@ -107,7 +118,7 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
     if (opts.stalledDays) {
       try {
         const st = await client.search(
-          stalledJql(scope, opts.until, opts.stalledDays, opts.jiraTimeZone),
+          stalledJql(scope, opts.until, opts.stalledDays, opts.jiraTimeZone, opts.stalledDayMs),
           SEARCH_FIELDS,
           opts.maxIssues,
         );

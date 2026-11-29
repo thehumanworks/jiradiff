@@ -4,7 +4,16 @@ import type { IssueDiff } from "../diff.ts";
 import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
-import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
+import {
+  clockLine,
+  dayOf,
+  describeChange,
+  describeColumn,
+  scopeTags,
+  textLines,
+  timeSuffix,
+  truncate,
+} from "./common.ts";
 import { dueFolded, flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
 import { cleanReport } from "./clean.ts";
 
@@ -46,11 +55,11 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
   const due = d.attention.find((a) => a.code === "due_date_at_risk");
   if (due) out.push(`- **Due risk:** ${esc(due.message)}`);
-  if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow))}`);
+  if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow, dayOf(r)))}`);
   for (const c of d.changes) {
-    const col = describeColumn(c);
+    const col = describeColumn(c, dayOf(r));
     out.push(
-      `- **${esc(c.field)}:** ${esc(describeChange(c, 80))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`,
+      `- **${esc(c.field)}:** ${esc(describeChange(c, 80, dayOf(r)))}${col ? ` (${esc(col)})` : ""} — ${esc(c.authors.join(", "))}, ${formatClock(c.lastAt, tz)}`,
     );
     const lines = textLines(c, opts.textLines, 120);
     if (lines.length) {
@@ -77,9 +86,10 @@ export function renderMarkdown(raw: Report, opts: MarkdownOptions): string {
     "",
     `_${formatDuration(r.window.until - r.window.since)}, ${tz} · ${r.scopes.map((s) => esc(s.title)).join(", ")}_`,
     "",
-    `**${summaryLine(r)}**`,
-    "",
   ];
+  const clock = clockLine(r);
+  if (clock) out.push(`_Durations in ${esc(clock)}_`, "");
+  out.push(`**${summaryLine(r)}**`, "");
   for (const w of r.warnings) out.push(`> ⚠ ${esc(w)}`, "");
 
   // Brief: due dates at risk folded to a line per risk (see dueFolded).
@@ -114,7 +124,7 @@ export function renderMarkdown(raw: Report, opts: MarkdownOptions): string {
           ? "created"
           : e.type === "comment"
             ? `${esc(e.field ?? "")}: ${esc(truncate(e.text ?? "", 120))}`
-            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))}${timeSuffix(e.seconds)} → ${esc(truncate(e.to ?? "—", 60))}`;
+            : `${esc(e.field ?? "")}: ${esc(truncate(e.from ?? "—", 60))}${timeSuffix(e.seconds, dayOf(r))} → ${esc(truncate(e.to ?? "—", 60))}`;
       out.push(`- ${formatClock(e.at, tz)} **${esc(e.issueKey)}** ${e.author ? `${esc(e.author)} · ` : ""}${what}`);
     }
     return out.join("\n").trimEnd() + "\n";

@@ -18,6 +18,7 @@ import type { DueRiskKind, ForecastMethod } from "./forecast.ts";
 import { formatElapsed } from "./time.ts";
 import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
+import type { Clock } from "./workingtime.ts";
 
 const CATEGORY_RANK: Record<StatusCategory, number> = { new: 0, indeterminate: 1, done: 2, unknown: 3 };
 
@@ -170,25 +171,31 @@ function usualOf(s: ColumnStats): FlowUsual {
   };
 }
 
-/** "6d 4h in Review over 2 visits": the time, the column and the visits when more than one. */
-export function flowTime(f: Pick<IssueFlow, "seconds" | "column" | "visits">, where = f.column): string {
-  return `${formatElapsed(f.seconds)} in ${where}${f.visits > 1 ? ` over ${f.visits} visits` : ""}`;
+/** "6d 4h in Review over 2 visits": the time, the column and the visits when more than one. `daySeconds` as formatElapsed. */
+export function flowTime(
+  f: Pick<IssueFlow, "seconds" | "column" | "visits">,
+  where = f.column,
+  daySeconds?: number,
+): string {
+  return `${formatElapsed(f.seconds, daySeconds)} in ${where}${f.visits > 1 ? ` over ${f.visits} visits` : ""}`;
 }
 
 /** The slow_for_column message: "6d 4h in Review over 2 visits; usual 1d to 2d". */
-export function slowMessage(f: IssueFlow): string {
-  return `${flowTime(f)}; ${usualPhrase(f.usual)}`;
+export function slowMessage(f: IssueFlow, daySeconds?: number): string {
+  return `${flowTime(f, f.column, daySeconds)}; ${usualPhrase(f.usual, daySeconds)}`;
 }
 
 /** A card that passed quickly, after its key: "Review in 3m; usual 1d to 2d". */
-export function fastPhrase(f: IssueFlow): string {
-  return `${f.column} in ${formatElapsed(f.seconds)}${f.visits > 1 ? ` over ${f.visits} visits` : ""}; ${usualPhrase(f.usual)}`;
+export function fastPhrase(f: IssueFlow, daySeconds?: number): string {
+  return `${f.column} in ${formatElapsed(f.seconds, daySeconds)}${f.visits > 1 ? ` over ${f.visits} visits` : ""}; ${usualPhrase(f.usual, daySeconds)}`;
 }
 
 export interface ScopeFlowOptions {
   /** Start of the diff's window: a fast pass must end after it. */
   windowSince: number;
   statuses: Map<string, StatusInfo>;
+  /** The clock for every duration (the baseline's and the cards'); calendar time by default. */
+  clock?: Clock;
 }
 
 /**
@@ -203,7 +210,12 @@ export function scopeFlow(
   scope: Scope,
   o: ScopeFlowOptions,
 ): { flow: ScopeFlow; slow: Judged[]; fast: Judged[]; usual: Judged[]; baseline: Baseline } {
-  const b = baseline(h.issues, scope, h.until, { statuses: o.statuses, since: h.since, truncated: h.truncated });
+  const b = baseline(h.issues, scope, h.until, {
+    statuses: o.statuses,
+    since: h.since,
+    truncated: h.truncated,
+    ...(o.clock ? { clock: o.clock } : {}),
+  });
   const slow: Judged[] = [];
   const fast: Judged[] = [];
   const usual: Judged[] = [];
@@ -212,7 +224,7 @@ export function scopeFlow(
   for (const issue of h.issues) {
     if (!issue.inScopeIds.includes(scope.id)) continue;
     const progress = inProgressColumns(flowColumns(issue, scope.columns, o.statuses), o.statuses);
-    const times = cardColumnTimes(issue, scope.columns, h.until, o.statuses);
+    const times = cardColumnTimes(issue, scope.columns, h.until, o.statuses, o.clock);
     times.forEach((t, i) => {
       const p = place.get(t.column) ?? { sum: 0, n: 0 };
       place.set(t.column, { sum: p.sum + i, n: p.n + 1 });

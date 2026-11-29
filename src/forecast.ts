@@ -16,6 +16,7 @@ import { sanitize } from "./render/ansi.ts";
 import { formatElapsed, zonedParts, zonedToInstant } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
 import type { BoardColumn, IssueRecord, StatusInfo } from "./types.ts";
+import { CALENDAR } from "./workingtime.ts";
 
 export type ForecastMethod = "look_alike" | "rough" | "none";
 
@@ -70,6 +71,11 @@ export interface Forecast {
   asof: number;
   /** What the numbers rest on, in plain words. */
   note: string;
+  /**
+   * Only in working time: the times were found by adding working time, so one exactly at
+   * midnight is the end of the working day before, and shows as that day (see `shortDay`).
+   */
+  working?: true;
 }
 
 export interface ForecastOptions {
@@ -142,6 +148,11 @@ function percentileOrLater(sorted: number[], p: number): number | null {
  *   history, timed from their start of work (`startToDone`), as if this card started now. Sets
  *   `notStarted`, or `backInToDo` when the card was in an in-progress column earlier in the cycle.
  *   Still-open cards count as above.
+ *
+ * Clock: every duration (elapsed, the look-alikes' times, what is left) is measured with the
+ * baseline's clock (`b.clock`, calendar time when absent), and the finish times are that much
+ * working time after `now`, converted back to instants: with Mon to Fri, 3 working days after a
+ * Friday noon is Wednesday noon.
  */
 export function forecastCard(
   issue: IssueRecord,
@@ -151,7 +162,22 @@ export function forecastCard(
   statuses: Map<string, StatusInfo>,
   o: ForecastOptions = {},
 ): Forecast | null {
+  const f = forecastOn(issue, b, columns, now, statuses, o);
+  return f && b.clock?.working ? { ...f, working: true } : f;
+}
+
+function forecastOn(
+  issue: IssueRecord,
+  b: Baseline,
+  columns: BoardColumn[] | undefined,
+  now: number,
+  statuses: Map<string, StatusInfo>,
+  o: ForecastOptions,
+): Forecast | null {
   const minCards = o.minCards ?? b.minCards;
+  const clock = b.clock ?? CALENDAR;
+  /** The instant `s` seconds of the clock's time after now. */
+  const after = (s: number): number => clock.add(now, s * 1000);
   const status = statusAt(issue, now);
   const category = status ? statuses.get(status)?.category : undefined;
   if (category === "done") return null;
@@ -161,7 +187,7 @@ export function forecastCard(
   const progress = inProgressColumns(cols, statuses);
   const toDo = !progress.has(colName);
   if (toDo && category !== "new") return null;
-  const times = cardColumnTimes(issue, columns, now, statuses);
+  const times = cardColumnTimes(issue, columns, now, statuses, clock);
   const flag = !toDo
     ? {}
     : times.some((t) => progress.has(t.column))
@@ -169,13 +195,17 @@ export function forecastCard(
       : { notStarted: true as const };
   // The open stay; none when a gap or an unknown creation time hides when the card entered the column.
   const open = times.find((t) => t.open && t.column === colName);
-  const elapsedSeconds = open?.complete ? Math.max(0, Math.floor((now - open.firstEnteredAt) / 1000)) : 0;
-  /** Other cards' entries; open ones only when they reached `elapsed` after the history's start. */
+  const elapsedSeconds = open?.complete ? Math.max(0, Math.floor(clock.between(open.firstEnteredAt, now) / 1000)) : 0;
+  /**
+   * Other cards' entries; open ones only when they reached `elapsed` after the history's start:
+   * entered + elapsed > since, on the clock's time line, where entered = until - openSeconds.
+   */
+  const historyMs = clock.between(b.since, b.until);
   const others = (entries: ToDone[] | undefined, elapsed: number): ToDone[] =>
     (entries ?? []).filter(
       (e) =>
         e.issueId !== issue.id &&
-        (e.toDoneSeconds !== null || b.until - (e.openSeconds ?? 0) * 1000 + elapsed * 1000 > b.since),
+        (e.toDoneSeconds !== null || historyMs - (e.openSeconds ?? 0) * 1000 + elapsed * 1000 > 0),
     );
   const empty = {
     lookAlikes: 0,
@@ -203,7 +233,7 @@ export function forecastCard(
   const fromLookAlikes = (entries: ToDone[], elapsed: number, what: string): Forecast => {
     const l = lookAlikes(entries, elapsed);
     const sorted = [...l.remaining, ...Array<number>(l.stillOpen).fill(Number.POSITIVE_INFINITY)];
-    const at = (s: number | null): number | null => (s === null ? null : now + s * 1000);
+    const at = (s: number | null): number | null => (s === null ? null : after(s));
     const p50At = at(percentileOrLater(sorted, 50));
     const p85At = at(percentileOrLater(sorted, 85));
     const last = l.remaining.length ? l.remaining[l.remaining.length - 1]! : 0;
@@ -212,9 +242,9 @@ export function forecastCard(
       e.toDoneSeconds === null && (e.openSeconds ?? 0) >= elapsed ? [(e.openSeconds ?? 0) - elapsed] : [],
     );
     const low = [...l.remaining, ...openFor].sort((a, b) => a - b);
-    const lowAt = (p: number): number => now + percentile(low, p) * 1000;
+    const lowAt = (p: number): number => after(percentile(low, p));
     const unknown = p50At === null || p85At === null;
-    const laterThanAt = unknown ? now + last * 1000 : null;
+    const laterThanAt = unknown ? after(last) : null;
     const openNote = l.stillOpen
       ? `; ${l.stillOpen} still open, counted as later than every done one`
       : "; none still open";
@@ -250,7 +280,7 @@ export function forecastCard(
     return fromLookAlikes(
       entries,
       elapsedSeconds,
-      `from ${l.remaining.length + l.stillOpen} cards still open ${formatElapsed(elapsedSeconds)} after entering ${colName}`,
+      `from ${l.remaining.length + l.stillOpen} cards still open ${formatElapsed(elapsedSeconds, clock.dayMs / 1000)} after entering ${colName}`,
     );
 
   // Rough: medians of what is left of this column and of the later in-progress columns.
@@ -278,11 +308,11 @@ export function forecastCard(
     lookAlikes: l.remaining.length,
     stillOpen: l.stillOpen,
     censored: l.censored,
-    p50At: now + left * 1000,
-    p85At: now + 2 * left * 1000,
+    p50At: after(left),
+    p85At: after(2 * left),
     laterThanAt: null,
-    p50LowAt: now + left * 1000,
-    p85LowAt: now + 2 * left * 1000,
+    p50LowAt: after(left),
+    p85LowAt: after(2 * left),
     rough,
     asof: now,
     note: `rough: only ${l.remaining.length + l.stillOpen} look-alike cards; sum of medians: ${rough
@@ -391,9 +421,13 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** "30 Nov" in the zone. */
-function shortDay(t: number, timeZone: string): string {
-  const p = zonedParts(t, timeZone);
+/**
+ * "30 Nov" in the zone. In working time (`working`), a time exactly at midnight closes the day
+ * before: done by the end of Monday is "by 30 Nov" (the Monday), not the Tuesday.
+ */
+function shortDay(t: number, timeZone: string, working?: true): string {
+  let p = zonedParts(t, timeZone);
+  if (working && p.hour === 0 && p.minute === 0 && p.second === 0 && t % 1000 === 0) p = zonedParts(t - 1, timeZone);
   return `${p.day} ${MONTHS[p.month - 1]}`;
 }
 
@@ -408,34 +442,34 @@ const clean = (s: string): string => sanitize(s, true).replace(/\s+/g, " ").trim
  * unknown it gives counts, which are always true: "only 5 of 10 were done by 30 Nov (5 still
  * open)". Never "will". Column names are sanitised here.
  */
-export function forecastPhrase(f: Forecast, timeZone: string): string {
+export function forecastPhrase(f: Forecast, timeZone: string, daySeconds?: number): string {
   if (f.method === "none")
     return f.note === NO_HISTORY_NOTE ? "Not enough history to forecast" : `No forecast: ${clean(f.note)}`;
   if (f.method === "rough") {
-    const [a, b] = [shortDay(f.p50At!, timeZone), shortDay(f.p85At!, timeZone)];
+    const [a, b] = [shortDay(f.p50At!, timeZone, f.working), shortDay(f.p85At!, timeZone, f.working)];
     return `Rough estimate from usual times, too few look-alike cards (${f.lookAlikes + f.stillOpen}): about ${a}${a === b ? "" : `, allow until ${b}`}`;
   }
   const n = f.lookAlikes + f.stillOpen;
   const open = f.stillOpen ? ` (${f.stillOpen} still open)` : "";
   // An unknown percentile: every done look-alike was done by laterThanAt, the open ones not.
   const counts = f.lookAlikes
-    ? `only ${f.lookAlikes} of ${n} were done by ${shortDay(f.laterThanAt ?? f.asof, timeZone)}`
+    ? `only ${f.lookAlikes} of ${n} were done by ${f.laterThanAt === null ? shortDay(f.asof, timeZone) : shortDay(f.laterThanAt, timeZone, f.working)}`
     : `none of ${n} is done yet`;
-  if (!f.lookAlikes) return `${ofPhrase(f, n)}, ${counts} (all still open)`;
+  if (!f.lookAlikes) return `${ofPhrase(f, n, daySeconds)}, ${counts} (all still open)`;
   const said =
     f.p50At === null
       ? counts
-      : `half were done by ${shortDay(f.p50At, timeZone)}${f.p85At === null ? `, and ${counts}` : ` and about 85% by ${shortDay(f.p85At, timeZone)}`}`;
-  return `${ofPhrase(f, n)}, ${said}${open}`;
+      : `half were done by ${shortDay(f.p50At, timeZone, f.working)}${f.p85At === null ? `, and ${counts}` : ` and about 85% by ${shortDay(f.p85At, timeZone, f.working)}`}`;
+  return `${ofPhrase(f, n, daySeconds)}, ${said}${open}`;
 }
 
-function ofPhrase(f: Forecast, n: number): string {
+function ofPhrase(f: Forecast, n: number, daySeconds?: number): string {
   const column = clean(f.column);
   return f.notStarted
     ? `Not started. If it starts now: of ${n} cards that started`
     : f.backInToDo
       ? `Back in ${column}. If it starts again now: of ${n} cards that started`
-      : `Of ${n} cards still open ${formatElapsed(f.elapsedSeconds)} after entering ${column}`;
+      : `Of ${n} cards still open ${formatElapsed(f.elapsedSeconds, daySeconds)} after entering ${column}`;
 }
 
 /**
@@ -461,7 +495,11 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
   };
   if (risk.risk === "overdue") return `${due}; overdue`;
   const day = (t: number | null): string =>
-    t === null ? "-" : t === risk.dueAt && mo && d && MONTHS[mo - 1] ? `${d} ${MONTHS[mo - 1]}` : shortDay(t, timeZone);
+    t === null
+      ? "-"
+      : t === risk.dueAt && mo && d && MONTHS[mo - 1]
+        ? `${d} ${MONTHS[mo - 1]}`
+        : shortDay(t, timeZone, f.working);
   if (f.method === "none" || risk.dueAt === null) {
     const why =
       f.method !== "none"

@@ -3,6 +3,7 @@ import { diffIssue } from "../src/diff.ts";
 import { describeChange } from "../src/render/common.ts";
 import { stateFromFields } from "../src/jql.ts";
 import { BOARD, H, T0, bot, context, hist, human, issue, item, statusItem } from "./helpers.ts";
+import { parseWorkingDays } from "../src/workingtime.ts";
 
 const inWindow = (h: number): number => T0 + h * H;
 
@@ -253,6 +254,13 @@ describe("time in status and column", () => {
     const s = d!.changes[0]!.steps!;
     expect(s[0]).toMatchObject({ at: inWindow(2), enteredAt: inWindow(-50), column: "In Progress" });
     expect(s[1]).toMatchObject({ columnEnteredAt: inWindow(-50) });
+    // Working hours, 09:00 to 17:00 Mon to Fri: Monday 10:00 to Wednesday 14:00 is 7 + 8 + 5 hours.
+    const working = { days: parseWorkingDays("mon-fri"), hours: { start: "09:00", end: "17:00" }, timezone: "UTC" };
+    expect(steps(diffIssue(rec, context({ working })))).toEqual([
+      ["In Progress", S(20), undefined],
+      ["Blocked", S(1), S(21)],
+      ["Review", S(2), S(2)],
+    ]);
     // Without a board there are no column times.
     expect(steps(diffIssue(rec, context({ scopes: [{ ...BOARD, columns: undefined }] })))).toEqual([
       ["In Progress", S(52), undefined],

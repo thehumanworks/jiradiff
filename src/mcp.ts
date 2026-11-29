@@ -72,6 +72,18 @@ const WINDOW: Json = {
   timezone: str("IANA time zone for reading and showing times. Default: the config file's, else the Jira user's."),
 };
 
+const WORKING: Json = {
+  working_days: str(
+    'Count durations in working time on these days only, e.g. "mon-fri", "sun-thu" or "mon,tue,thu" ("off": calendar time). Default: calendar time (every hour counts). The output then says which clock it uses (`clock` in JSON).',
+  ),
+  working_hours: str(
+    'With working_days (alone: mon-fri), only these hours count, e.g. "09:00-17:00"; a day "d" in durations is then one working day (8h here).',
+  ),
+  working_tz: str(
+    "The team's IANA zone for the working days and hours. Default: the config file's workingTimezone, else the Jira user's profile zone (not `timezone`).",
+  ),
+};
+
 const FIELDS: Json = {
   fields: strs(
     'Only these fields: names, ids, globs ("Date-In*") or groups (@workflow, @people, @dates, @content, @planning, @links, @time, @other). See list_fields.',
@@ -125,6 +137,7 @@ export const TOOLS: Tool[] = [
       properties: {
         ...SCOPE,
         ...WINDOW,
+        ...WORKING,
         ...FIELDS,
         mode: {
           type: "string",
@@ -174,6 +187,7 @@ export const TOOLS: Tool[] = [
         ...SCOPE,
         until: str("Explain the card as it was at this time. Same formats as jira_diff's until. Default: now."),
         timezone: WINDOW.timezone,
+        ...WORKING,
         format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
         history: str("How far back the usual times go, e.g. 12w (default) or 84d; 0 turns it off."),
         history_max: {
@@ -321,6 +335,9 @@ export function diffArgsFrom(a: Json): DiffArgs {
     since: text(a.since),
     until: text(a.until),
     tz: text(a.timezone),
+    "working-days": text(a.working_days),
+    "working-hours": text(a.working_hours),
+    "working-tz": text(a.working_tz),
     fields: list(a.fields),
     exclude: list(a.exclude),
     "all-fields": flag(a.all_fields),

@@ -23,6 +23,12 @@ export interface ViewConfig {
   stalledDays?: number;
   /** How far back the history read goes, e.g. "12w" (see --history); 0 turns it off. */
   history?: string | number;
+  /** Working days for durations, e.g. "mon-fri" (see --working-days); "off" for calendar time. */
+  workingDays?: string;
+  /** Daily working hours, e.g. "09:00-17:00" (see --working-hours). */
+  workingHours?: string;
+  /** The team's zone for the working days and hours (see --working-tz). */
+  workingTimezone?: string;
 }
 
 export interface FileConfig {
@@ -39,6 +45,10 @@ export interface FileConfig {
   stalledDays?: number;
   /** Default for --history. */
   history?: string | number;
+  /** Defaults for --working-days, --working-hours and --working-tz. */
+  workingDays?: string;
+  workingHours?: string;
+  workingTimezone?: string;
   /** View used when no --board, --project, --jql or --view is given. */
   defaultView?: string;
   views?: Record<string, ViewConfig>;
