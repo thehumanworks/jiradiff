@@ -1,6 +1,7 @@
 // Fetch the issues that may have changed in the window, with their changelog and comments.
 
 import { isBlockedByLink } from "./attention.ts";
+import { type EpicInfo, type OpenCard, openBlockers } from "./epics.ts";
 import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
 import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
 import { andJql, jqlValue, quoteJql } from "./scope.ts";
@@ -570,6 +571,99 @@ export async function collectByKey(client: JiraClient, keys: string[]): Promise<
   }));
 }
 
+// ---------------------------------------------------------------------------------------------
+// The epics view's own reads (`jiradiff epics`): the daily report does not send them.
+
+/** What the open-card read asks for, beyond the Flagged field when the site has one. */
+export const OPEN_CARD_FIELDS = ["summary", "status", "issuetype", "parent", "issuelinks"];
+/** What the epics' own read asks for. */
+export const EPIC_FIELDS = ["summary", "status", "issuetype", "duedate"];
+
+/** The scope's open cards now (status category not Done). */
+export const openCardsJql = (scope: Scope): string => andJql(scope.jql, `statusCategory != "Done"`);
+
+/** The children of `epics` that the scope's JQL does not match now. */
+export const outsideJql = (scope: Scope, epics: string[]): string =>
+  andJql(`parent in (${epics.map(jqlValue).join(", ")})`, `NOT (${scope.jql})`);
+
+/**
+ * The scope's open cards now: one search (paged), at most `max` cards, with the Flagged fields
+ * when given (`flagged` is then whether one is set, else null).
+ */
+export async function collectOpenCards(
+  client: JiraClient,
+  scope: Scope,
+  max: number,
+  flaggedIds: string[],
+): Promise<{ cards: OpenCard[]; truncated: boolean }> {
+  const res = await client.search(openCardsJql(scope), [...OPEN_CARD_FIELDS, ...flaggedIds], max);
+  const set = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 : v !== null && v !== undefined && v !== "");
+  return {
+    truncated: res.truncated,
+    cards: res.issues.map((raw) => {
+      const f = raw.fields;
+      return {
+        key: raw.key.toUpperCase(),
+        summary: String(f.summary ?? ""),
+        url: client.issueUrl(raw.key),
+        status: toStatus(f.status),
+        parentKey: typeof f.parent?.key === "string" ? f.parent.key.toUpperCase() : null,
+        level: hierarchyLevel(f.issuetype) ?? 0,
+        flagged: flaggedIds.length ? flaggedIds.some((id) => set(f[id])) : null,
+        blockers: openBlockers(f.issuelinks),
+      };
+    }),
+  };
+}
+
+/**
+ * The epics' children outside the scope, by epic key: one search (paged) per 100 epics, at most
+ * `max` cards in all. Null when cut at `max`, since an epic left out would look complete.
+ */
+export async function collectOutside(
+  client: JiraClient,
+  scope: Scope,
+  epics: string[],
+  max: number,
+): Promise<Map<string, { open: string[]; done: number }> | null> {
+  const out = new Map<string, { open: string[]; done: number }>();
+  let read = 0;
+  for (let i = 0; i < epics.length; i += 100) {
+    if (read >= max) return null;
+    const res = await client.search(outsideJql(scope, epics.slice(i, i + 100)), ["parent", "status"], max - read);
+    if (res.truncated) return null;
+    read += res.issues.length;
+    for (const raw of res.issues) {
+      const key = typeof raw.fields.parent?.key === "string" ? raw.fields.parent.key.toUpperCase() : null;
+      if (!key) continue;
+      const e = out.get(key) ?? { open: [], done: 0 };
+      if (toStatus(raw.fields.status)?.category === "done") e.done++;
+      else e.open.push(raw.key.toUpperCase());
+      out.set(key, e);
+    }
+  }
+  return out;
+}
+
+/** The epics' own fields: one bulk read per 100 keys. Keys Jira does not return are left out. */
+export async function collectEpics(client: JiraClient, keys: string[]): Promise<EpicInfo[]> {
+  if (!keys.length) return [];
+  return (await client.bulkIssues(keys, EPIC_FIELDS)).map((raw) => epicInfo(client, raw));
+}
+
+/** An epic's own fields from a read of it. */
+export function epicInfo(client: JiraClient, raw: RawIssue): EpicInfo {
+  const st = toStatus(raw.fields.status);
+  return {
+    key: raw.key.toUpperCase(),
+    summary: String(raw.fields.summary ?? ""),
+    url: client.issueUrl(raw.key),
+    status: st?.name ?? null,
+    statusCategory: st?.category ?? null,
+    dueDate: typeof raw.fields.duedate === "string" ? raw.fields.duedate : null,
+  };
+}
+
 function toRecord(
   client: JiraClient,
   raw: RawIssue,
@@ -592,8 +686,27 @@ function toRecord(
     comments,
     stateNow: stateFromFields(raw.id, raw.key, f),
     dueDate: typeof f.duedate === "string" ? f.duedate : null,
+    parentKey: typeof f.parent?.key === "string" ? f.parent.key.toUpperCase() : null,
+    ...withLevel(f.issuetype),
   };
 }
+
+/**
+ * An issue type's hierarchy level, as Jira Cloud gives it (`hierarchyLevel`): -1 for a sub-task, 0
+ * for a standard type, 1 for an epic. Without it: a sub-task type is -1, a type named Epic is 1.
+ */
+export function hierarchyLevel(issuetype: any): number | undefined {
+  if (!issuetype) return undefined;
+  if (typeof issuetype.hierarchyLevel === "number") return issuetype.hierarchyLevel;
+  if (issuetype.subtask === true) return -1;
+  if (typeof issuetype.name === "string") return /^epic$/i.test(issuetype.name.trim()) ? 1 : 0;
+  return undefined;
+}
+
+const withLevel = (issuetype: any): { hierarchyLevel?: number } => {
+  const l = hierarchyLevel(issuetype);
+  return l === undefined ? {} : { hierarchyLevel: l };
+};
 
 /** A card on the board that did not change in the window (only fetched with --all-cards). */
 export interface PlainCard {

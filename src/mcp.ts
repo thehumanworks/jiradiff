@@ -14,6 +14,7 @@ import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
 import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
+import { EPICS_SHOWN, epicsJson, epicsText, KEYS_SHOWN as EPIC_KEYS_SHOWN, MIN_DONE, MIN_WEEKS } from "./epics.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
@@ -22,6 +23,7 @@ import {
   envClient,
   hasScopeArgs,
   loadBlocked,
+  loadEpics,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -266,6 +268,43 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "jira_epics",
+    title: "Risk per epic",
+    description:
+      "For each epic with cards in the scope (a card's epic is its parent field; sub-tasks are counted apart): its open cards now and cards done in the history (default 12 weeks), its cards outside the scope, " +
+      "the open cards with a finding (slow for their column, stalled, blocked or flagged now, due date at risk), a range for when its open cards are done, and its own due date against that range (overdue, likely late, at risk, or no finding). " +
+      "The range is the epic's own pace: its cards done per week in the history, each week ahead finishing as many as one of those weeks did (exact, no sampling), from the week half of those futures finished to the week 85% did. " +
+      `It is 'unknown' with the reason under ${MIN_DONE} done cards or ${MIN_WEEKS} weeks, when a read failed or was cut, or when the epic has open cards outside the scope. Most serious first; cards with no epic get one line of counts. Read-only. ` +
+      "Beyond what jira_diff reads with its history: one search for the scope's open cards, one search per 100 epics for their cards outside the scope, and one bulk read per 100 epics for their own fields. " +
+      `format=text (default) is compact text for agents: a fixed line order, the ${EPICS_SHOWN} most serious epics, ${EPIC_KEYS_SHOWN} card keys per kind. format=json has every epic, card and finding.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        until: str(
+          "Judge at this time. Same formats as jira_diff's until. Default: now (an earlier time gives no range).",
+        ),
+        timezone: WINDOW.timezone,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "The stalled finding: in-progress cards with no change or comment for this many days (default 5, 0 turns it off).",
+        },
+        history: str("How far back the pace and the usual times go, e.g. 12w (default) or 84d."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history and the open cards (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "list_boards",
     title: "List boards",
     description:
@@ -476,7 +515,7 @@ export class McpServer {
             instructions:
               "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
-              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause.",
+              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause; jira_epics rolls risk up per epic.",
           });
         }
         case "ping":
@@ -599,6 +638,15 @@ export class McpServer {
         });
         if (format === "json") return blockedJson(scopes, tz, warnings);
         return explainToolText(blockedText(scopes), warnings);
+      }
+      case "jira_epics": {
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const { scopes, tz, dueTz, warnings } = await loadEpics(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        if (format === "json") return epicsJson(scopes, tz, dueTz, warnings);
+        return explainToolText(epicsText(scopes, dueTz), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

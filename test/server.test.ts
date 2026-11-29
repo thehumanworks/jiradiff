@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   argsFromQuery,
   blockedHref,
+  epicsHref,
   controlsHtml,
   downloadName,
   explainForm,
@@ -16,11 +17,13 @@ import {
   type Running,
 } from "../src/server.ts";
 import { blockedText } from "../src/blocked.ts";
+import { epicsText } from "../src/epics.ts";
 import { columnFlowText } from "../src/columnflow.ts";
 import { explainText } from "../src/explain.ts";
 import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleExplanation } from "./explain-sample.ts";
 import { blockedSample } from "./blocked-sample.ts";
+import { epicsSample } from "./epics-sample.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
@@ -33,12 +36,19 @@ const calls: DiffArgs[] = [];
 const explainCalls: Array<[string, DiffArgs]> = [];
 const flowCalls: DiffArgs[] = [];
 const blockedCalls: DiffArgs[] = [];
+const epicsCalls: DiffArgs[] = [];
 /** The blocked sample with Jira text that must be escaped on the page. */
 function evilBlocked() {
   const b = blockedSample();
   b.lines[0]!.blocker!.summary = '<img src=x onerror=alert(1)> "SDK"';
   b.lines[0]!.cause = "PLAT-88";
   return b;
+}
+/** The epics sample with Jira text that must be escaped on the page. */
+function evilEpics() {
+  const s = epicsSample();
+  s.epics[0]!.summary = '<img src=x onerror=alert(1)> "SDK"';
+  return s;
 }
 const backend: Backend = {
   async report(args) {
@@ -91,6 +101,11 @@ const backend: Backend = {
     blockedCalls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
     return { scopes: [evilBlocked()], tz: "UTC", warnings: ["cut <b>"] };
+  },
+  async epics(args) {
+    epicsCalls.push(args);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return { scopes: [evilEpics()], tz: "UTC", dueTz: "UTC", warnings: ["cut <b>"] };
   },
   async pickers() {
     return {
@@ -826,5 +841,40 @@ describe("blocked", () => {
     expect(blockedHref({ board: ["42"], since: "7d", "working-days": "mon-fri" })).toBe(
       "/blocked?board=42&workingDays=mon-fri",
     );
+  });
+});
+
+describe("epics", () => {
+  test("the page, the JSON and the agent text, escaped, with the error shapes", async () => {
+    const page = await get("/epics?board=42&history=8w&since=7d&stalledDays=3", cookie);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    // The stalled days are passed on; the window's start does not matter.
+    expect(epicsCalls.at(-1)).toMatchObject({ board: ["42"], history: "8w", "stalled-days": "3" });
+    expect(epicsCalls.at(-1)).not.toHaveProperty("since");
+    expect(html).toContain("<h1>Risk per epic</h1>");
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt; &quot;SDK&quot;");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<script");
+    expect(html).toContain(
+      '<span class="pd">2 open</span><span class="pt"><b>overdue · 1 card with findings</b></span>',
+    );
+    expect(html).toContain('Slow: <a href="/explain?key=PAY-21&amp;board=42&amp;history=8w"><code>PAY-21</code></a>');
+    expect(html).toContain('href="/api/epics?board=42&amp;stalledDays=3&amp;history=8w&amp;format=text"');
+    expect(html).toContain("And 1 more epic (0 with a finding; JSON has all).");
+    expect(html).toContain("cut &lt;b&gt;");
+    const j = await get("/api/epics?board=42", bearer);
+    const body = await j.json();
+    expect(body).toMatchObject({ schemaVersion: 1, timezone: "UTC", dueTimeZone: "UTC", warnings: ["cut <b>"] });
+    expect(body.scopes[0].epics).toHaveLength(11);
+    expect(body.scopes[0].epics[0].summary).toBe('<img src=x onerror=alert(1)> "SDK"');
+    const text = await get("/api/epics?board=42&format=text", bearer);
+    expect(await text.text()).toBe(`${epicsText([evilEpics()], "UTC")}warning cut <b>\n`);
+    const bad = await get("/api/epics?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/epics?board=42&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/epics?board=42")).status).toBe(401);
+    expect((await get("/epics?board=bad", cookie)).status).toBe(400);
+    expect(epicsHref({ board: ["42"], since: "7d", "stalled-days": "3" })).toBe("/epics?board=42&stalledDays=3");
   });
 });

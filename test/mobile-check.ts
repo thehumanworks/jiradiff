@@ -12,18 +12,21 @@
 //
 // Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
 // and the report as served (issue keys link to the explain page) at every width, and the flow
-// chart page (/flow) of the flow sample, and the blocked time page (/blocked) of the blocked sample.
+// chart page (/flow) of the flow sample, the blocked time page (/blocked) of the blocked sample, and
+// the risk per epic page (/epics) of the epics sample.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderBlockedPage } from "../src/render/blockedhtml.ts";
+import { renderEpicsPage } from "../src/render/epicshtml.ts";
 import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { argsFromQuery, controlsHtml, downloadControl, explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { blockedSample } from "./blocked-sample.ts";
+import { epicsSample } from "./epics-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
@@ -135,6 +138,16 @@ function blockedHtml(): string {
     warnings: ["History capped at 3000 cards: older cards are missing."],
     reportHref: "/?board=1",
     apiHref: "/api/blocked?board=1",
+    explainHref: (key) => `/explain?key=${key}&board=1`,
+  });
+}
+
+/** The risk per epic page of the epics sample (with a long summary). */
+function epicsHtml(): string {
+  return renderEpicsPage([epicsSample()], {
+    warnings: ["History capped at 3000 cards: older cards are missing."],
+    reportHref: "/?board=1",
+    apiHref: "/api/epics?board=1",
     explainHref: (key) => `/explain?key=${key}&board=1`,
   });
 }
@@ -417,6 +430,8 @@ async function main(): Promise<void> {
         { name: "flow", file: join(dir, "flow.html"), html: flowHtml() },
         // Blocked time by cause (/blocked), with a long status name.
         { name: "blocked", file: join(dir, "blocked.html"), html: blockedHtml() },
+        // Risk per epic (/epics), with a long summary.
+        { name: "epics", file: join(dir, "epics.html"), html: epicsHtml() },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
       for (const v of WIDTHS) {
@@ -464,7 +479,10 @@ async function main(): Promise<void> {
               const bars = await page.evaluate(() => document.querySelectorAll(".xp-path svg.xb rect").length);
               if (bars < 5) fail(`${v.name} ${scheme} blocked`, `only ${bars} bars drawn`);
             }
-            if (shots && (pg.name.startsWith("explain") || pg.name === "flow" || pg.name === "blocked"))
+            if (
+              shots &&
+              (pg.name.startsWith("explain") || pg.name === "flow" || pg.name === "blocked" || pg.name === "epics")
+            )
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
@@ -529,7 +547,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow and blocked pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow, blocked and epics pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }

@@ -97,6 +97,7 @@ jiradiff -b 42 --format json                               # for agents and scri
 jiradiff explain APP-311 -b 42                             # where one card's time went
 jiradiff flow -b 42                                        # cards per column per day: where work piles up
 jiradiff blocked -b 42                                     # blocked time by cause: blockers, flags, waiting statuses
+jiradiff epics -b 42                                       # risk per epic: findings, a range, the epic's due date
 ```
 
 Run `jiradiff --help` for all options.
@@ -644,6 +645,50 @@ unknown changelog gap, status unknown there, not counted: APP-360
 
 On `jiradiff serve` the page is `/blocked` (linked from the report's flow section; card keys link to `/explain`), the JSON `/api/blocked` (`format=text` for the text), and MCP has `jira_blocked`. They take the query parameters of `/explain` without `key`, working time included.
 
+## Risk per epic: `jiradiff epics`
+
+`jiradiff epics [scope] [--until <time>] [--history <d>] [-o visual|text|json]` rolls risk up per epic: for each epic with cards in the scope, its open and done cards, the open ones with a finding, a range for when its open cards are done, and its own due date against that range. Most serious first. It says what Jira recorded, "while", never "because".
+
+```text
+$ jiradiff epics -b 42 -o text
+epics board:42 Payments board | asof 2026-11-26T17:00Z | history 2026-09-03T17:00Z..2026-11-26T17:00Z (12w) | epics 11 | open cards 30 | dates in UTC
+method the epic's open cards at its own pace: its cards done per week over its whole weeks in the history (from the week its first card started), each week ahead finishing as many as one of those weeks did, any alike (computed exactly, no sampling); the range runs from the week by which half of those futures had finished the open cards to the week by which 85% had; unknown under 3 done cards or 4 weeks, when a read failed or was cut, or with open cards outside the scope
+note the range assumes the pace holds and no cards are added; it is not a promise
+note done counts are the history period's; cards done earlier are not counted
+note an epic is listed when it has open cards in the scope or cards done in the history period
+epics: key | open | done | outside | cards with findings: by kind | range | epic due | status | summary
+  PAY-2 | 2 | 5 | 0 | 1: slow PAY-21 | 17 Dec to 7 Jan 2027 (3w to 6w) at its pace of 5 cards done in 10w | due 20 Nov; over with 2 open cards: overdue | In Progress | Mobile login
+  PAY-1 | 6 | 9 | 0 | 4: due PAY-12; blocked PAY-13, PAY-14; flagged PAY-14; stalled PAY-12; slow PAY-11 | by 7 Jan 2027 (6w) at its pace of 9 cards done in 8w | due 18 Dec; before the range (from 7 Jan 2027): likely late | In Progress | Payments rework
+  PAY-60 | 2 | 4 | 1 (0 open) | 0: none | 24 Dec to 14 Jan 2027 (4w to 7w) at its pace of 4 cards done in 9w | due 4 Jan; inside the range (24 Dec to 14 Jan 2027): at risk | In Progress | Refunds
+  PAY-3 | 2 | 6 | 3 (1 open) | 0: none | unknown: 1 open card outside the scope, not read | due 15 Jan; no range: risk unknown | In Progress | Search revamp
+  PAY-4 | 3 | 2 | 0 | 0: none | unknown: only 2 of its cards done in its 4w in the history (needs 3) | none | In Progress | Reporting for the finance team's quarterly close, with exports to the data warehouse and audit trail
+  ...
+  and 1 more epic (0 with a finding; JSON has all)
+finding PAY-1 | blocked | PAY-14 | linked as blocked by OPS-7, not done
+finding PAY-1 | stalled | PAY-12 | No activity for 6d in In Progress
+...
+no-epic | 4 open, 3 done in 12w; 1 open sub-task not rolled up
+unknown slow not judged in QA: fewer than 10 done cards
+```
+
+- **Membership.** A card's epic is its parent (Jira's `parent` field, which the reads already ask for). A sub-task's parent is a story, so sub-tasks are counted apart (`1 open sub-task not rolled up`), not rolled up. The classic "Epic Link" custom field is not read: Jira Cloud's REST API v3, which jiradiff uses, holds an epic's children in `parent` for company-managed and team-managed projects alike, and the reads ask for a fixed list of fields. Cards with no epic get one line of counts.
+- **Counts.** *Open*: the epic's cards in the scope whose status is not Done now. *Done*: those whose last move into a Done status is in the history period (cards done earlier are not counted). *Outside*: its cards that the scope's JQL does not match now; when there are any, the line says the epic may have more cards than the scope shows, and open ones outside make the range unknown (they are not read).
+- **Findings** on open cards: *slow* for its column, *stalled* and *due* date at risk, exactly as the daily report finds them; *blocked*: now in a status named like blocked, on hold or impediment, or linked as "is blocked by" an issue that is not done (the links Jira holds now); *flagged*: the Flagged field set now. A site without a Flagged field says so under "not judged".
+- **The range.** The epic's own pace: its cards done per week over its whole 7-day weeks in the history, counted back from `--until`, from the week its first card started. Each week ahead is taken to finish as many cards as one of those weeks did, any of them alike; the weeks by which half and 85% of those futures had finished the open cards are the range (computed exactly by convolution, no random sampling, so the same input always gives the same range). It is a range, never a date, and it does not foresee new cards or a change of pace. **Unknown**, with the reason, under 3 done cards or 4 weeks, when the history, the open-card read or the outside read failed or was cut, when the epic has open cards outside the scope, and for a period that ends in the past (the open cards are read as they are now).
+- **The epic's due date** against the range, in the card forecast's words: *overdue* once its day is over with open cards, *likely late* when due before the range, *at risk* when inside it, *no finding* when at or after its end, *risk unknown* without a range. Due days are calendar days in the Jira profile's zone.
+- **Order and caps.** Most serious first: the epic's due-date risk, then more open cards with a finding, then an unknown range, then more open cards. The printed outputs show 10 epics and 5 card keys per kind, then `and N more`; JSON has all.
+- **Never an all-clear over what was not judged**: reads that failed or were cut, stalled not checked, columns with too few done cards for slow, an epic that could not be read, are listed under `unknown` (scope) or as the epic's range reason.
+
+How well the range holds, from a simulation (not part of the tests): epics whose cards are done at a steady random weekly rate (Poisson, 0.5 to 4 a week), 3 to 20 open cards, 4000 runs per case with the mulberry32 generator. With 12 weeks of history, the real finish fell by the range's start in 52–76% of runs and by its end in 71–95% (it errs early for long epics: 71–87% with 20 open cards). False alarms: with the due date at the real 85th percentile (an 85% chance to make it), the epic was called at risk or likely late in 1–49% of runs, and called so in the same share of the runs that then made the date; called likely late in 0–24% of the runs that made it. With the due date at the real 95th percentile, 1–34%. "At risk" means "due before the week by which 85% finished", so a date set right at the true 85% point is called at risk about as often as not. With only 2 weeks of history the range was far too early (its end held in 0–85% of runs), which is why it needs 4 weeks.
+
+- **`-o visual`** (the default on a terminal): per epic its key, summary and seriousness, then its cards, range, due date and the keys per finding. **`-o text`** (the default in a pipe): the text for agents above, Jira text cleaned. **`-o json`** (`schemaVersion: 1`): `timezone`, `dueTimeZone`, `rules`, per scope `until`, `historySince`, `openCards`, `epics` (`key`, `summary`, `url`, `status`, `statusCategory`, `read`, `open` keys, `done`, `outside` with `open` keys and `done`, `cardsWithFindings`, `findings` with `kind`, `issueKey`, `text` and `risk`, `forecast` with `method` `pace`/`none`, `reason`, `weeks`, `done`, `open`, `p50Weeks`, `p85Weeks`, `p50At`, `p85At`, `text`, and `due` with `dueDate`, `dueAt`, `risk` `overdue`/`likely_late`/`at_risk`/`none`/`unknown`, `text`), `noEpic`, `subtasks`, `unknown`, `notes`; Jira text raw.
+
+**Requests.** It reads what the daily report reads with its history (serve and MCP reuse the history in memory), and then: per scope one search for the open cards (`(<scope JQL>) AND (statusCategory != "Done")`, with `summary`, `status`, `issuetype`, `parent`, `issuelinks` and the Flagged field; paged, capped at `--history-max`), one bulk issue read per 100 epics that no other read holds (`POST /rest/api/3/issue/bulkfetch`, for their summary, status and due date), and per scope one search per 100 epics for their cards outside it (`(parent in (…)) AND (NOT (<scope JQL>))`, with `parent` and `status`; paged). In the tests' fake Jira, 3 more requests than `jiradiff -b …`, whose own requests are unchanged.
+
+**In the daily report** the flow section gets one line per scope when open cards that need attention have an epic, from the report's reads alone (no extra request): `Epics  open cards needing attention, by epic: PAY-1 3, PAY-2 1, PAY-7 1 and 2 more · risk per epic: jiradiff epics (MCP jira_epics)`. It counts the open cards listed as stalled, slow, due date at risk, blocked or flagged (the last two as the attention rules: in the window), so it can differ from the view, which judges blocked and flagged now. The JSON has it as `flow[].epics` (`key`, `cards`); the served HTML links to `/epics`. It is in the flow section, not the risk summary, so the viewer's first screen is unchanged.
+
+On `jiradiff serve` the page is `/epics` (linked from the report's flow section; card keys link to `/explain`), the JSON `/api/epics` (`format=text` for the text), and MCP has `jira_epics`. They take the query parameters of `/explain` without `key`, working time included, and `stalledDays`.
+
 ## Web view and API: `jiradiff serve`
 
 `jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
@@ -678,6 +723,8 @@ On `jiradiff serve` the page is `/blocked` (linked from the report's flow sectio
 | `GET /api/flow?…` | The same as JSON (the `flow -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /blocked?…` | Blocked time by cause over the history: the total, the costliest causes with a bar and their cards, what could not be counted. HTML, no script |
 | `GET /api/blocked?…` | The same as JSON (the `blocked -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
+| `GET /epics?…` | Risk per epic: counts, open cards with a finding, a range for the open cards, the epic's due date against it. HTML, no script |
+| `GET /api/epics?…` | The same as JSON (the `epics -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
@@ -696,6 +743,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `jira_flow` | Cards per column per day over the history: the scope, `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#cards-per-column-jiradiff-flow), with any warnings in a second text block) or `json` (the daily series) |
 | `jira_blocked` | Blocked time by cause over the history: the scope, `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#blocked-time-by-cause-jiradiff-blocked), with any warnings in a second text block) or `json` (every line and card) |
+| `jira_epics` | Risk per epic: the scope, `until`, `timezone`, `history`, `history_max`, `stalled_days`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#risk-per-epic-jiradiff-epics), with any warnings in a second text block) or `json` (every epic, card and finding) |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -955,7 +1003,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
-| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, of `flow` on the flow sample, or of `blocked` on the blocked sample (`bun run shot board\|diff\|explain\|flow\|blocked`) |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card, of `flow` on the flow sample, of `blocked` on the blocked sample, or of `epics` on the epics sample (`bun run shot board\|diff\|explain\|flow\|blocked\|epics`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
@@ -974,6 +1022,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
 | `src/blocked.ts` | Blocked time by cause (`jiradiff blocked`): work time, blocking links, flags and waiting statuses rebuilt from the changelogs, the overlap, the unknowns; their words, text and JSON |
 | `src/render/blockedview.ts`, `blockedhtml.ts` | The blocked table for a terminal, and its page on `jiradiff serve` (`/blocked`) |
+| `src/epics.ts` | Risk per epic (`jiradiff epics`): membership, counts, findings, the pace range and the epic's due date; their words, text and JSON |
+| `src/render/epicsview.ts`, `epicshtml.ts` | Risk per epic for a terminal, and its page on `jiradiff serve` (`/epics`) |
 | `src/columnflow.ts` | Cards per column per day (`jiradiff flow`): the daily counts, arrivals and departures rebuilt from the history, the unknown days, the findings; their text and JSON |
 | `src/render/flowchart.ts` | The flow chart for a terminal (`jiradiff flow -o visual`) |
 | `src/render/flowhtml.ts`, `flowcss.ts` | The flow chart page of `jiradiff serve` (`/flow`): inline SVG, and its stylesheet (hashed in the CSP) |

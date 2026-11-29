@@ -71,6 +71,10 @@ export interface IssueRecord {
   stalledScopeIds?: string[];
   /** Due date now (YYYY-MM-DD), or null when it has none. Set by the Jira reads; absent in some tests. */
   dueDate?: string | null;
+  /** The parent's key (upper case): an epic for a standard card, a story for a sub-task; null without one. Absent in some tests. */
+  parentKey?: string | null;
+  /** The issue type's hierarchy level: -1 a sub-task, 0 a standard card, 1 an epic, more above. Absent when unknown. */
+  hierarchyLevel?: number;
 }
 
 export interface BoardColumn {
