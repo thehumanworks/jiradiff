@@ -55,6 +55,9 @@ describe("weekly summary", () => {
     );
     expect(md).toContain("- ⚠ **Done:** 31 cards; previous 7d: 42; usual 38 to 57: fewer than usual");
     expect(md).toContain("  - ⚠ **Back from Review:** 8 of 37 that left (22%)");
+    const page = renderWeeklyPage(week());
+    expect(page).toContain("(2, and 1 more under Stalled)");
+    expect(page).toContain("<b>3</b><span>slow");
     // Evidence, never a reason or advice.
     for (const out of [md, weeklyText(week()), renderWeeklyPage(week())]) expect(out).not.toMatch(/because|should/i);
   });
@@ -129,6 +132,17 @@ describe("weekly summary", () => {
     const reads = (x: object) => weeklySummary({ ...clear, reads: [{ scopeId: "board:1", ...x }] }).watch.counts;
     expect(reads({ stalled: "failed" })).toEqual({ due: 0, slow: 0, stalled: null });
     expect(reads({ history: "truncated" })).toEqual({ due: 0, slow: null, stalled: 0 });
+    // Slow not judged for every card: a card behind a changelog gap, or a column with open cards and too little history.
+    const f0 = clear.flow![0]!;
+    expect(f0.columns.some((c) => c.openCards > 0)).toBe(true);
+    for (const flow of [
+      { ...f0, unjudged: [{ issueKey: "ABC-1", reason: "changelog_gap" as const, column: "In Progress" }] },
+      { ...f0, columns: f0.columns.map((c) => (c.openCards > 0 ? { ...c, enough: false } : c)) },
+    ]) {
+      const r = { ...clear, flow: [flow] };
+      expect(weeklySummary(r).watch.counts.slow).toBeNull();
+      expect(renderWeeklyPage(r)).toContain("<b>?</b><span>slow");
+    }
     // Found something, but not all judged: said under the list.
     const some = week();
     some.summary.risk[1] = { ...some.summary.risk[1]!, level: "unknown" };
@@ -167,6 +181,11 @@ describe("weekly summary", () => {
     expect(weeklyText(none)).toContain(`\nfinished ? | ${noneText} | note `);
     const nonePage = renderWeeklyPage(none);
     expect(nonePage).toContain("<b>?</b><span>finished");
+    expect(nonePage).toContain('Finished <span class="muted">?</span>');
+    // The window search cut alone is enough.
+    const onlyCut = renderWeeklyPage({ ...none, reads: [{ scopeId: "board:1", search: "truncated" }] });
+    expect(onlyCut).toContain('Finished <span class="muted">?</span>');
+    expect(onlyCut).toContain("<b>?</b><span>finished");
     expect(nonePage).toContain(`<p class="muted">${noneText}</p>`);
     for (const out of [weeklyMarkdown(none), weeklyText(none), nonePage]) {
       expect(out).not.toContain("No card moved to done");

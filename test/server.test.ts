@@ -823,7 +823,7 @@ describe("weekly", () => {
     const j = await get("/api/weekly?board=42&format=json", bearer);
     expect(j.headers.get("content-type")).toContain("application/json");
     expect(await j.text()).toBe(weeklyJson(report));
-    const md = await get("/api/weekly?board=42&format=md", bearer);
+    const md = await get("/api/weekly?board=42&format=MD", bearer);
     expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
     expect(await md.text()).toBe(weeklyMarkdown(report));
     // The start is fixed: since is refused, on the API and the page.
