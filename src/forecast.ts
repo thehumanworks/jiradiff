@@ -367,11 +367,26 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
   if (forecast.method === "none" || forecast.p50LowAt === null || forecast.p85LowAt === null)
     return r("unknown", "no forecast");
   const { p50At, p85At, p50LowAt, p85LowAt } = forecast;
+  const rough = forecast.method === "rough";
   if (dueAt < p50LowAt)
-    return r("likely_late", p50LowAt === p50At ? "due before p50" : "due before the earliest possible p50");
+    return r(
+      "likely_late",
+      rough
+        ? "due before the rough estimate"
+        : p50LowAt === p50At
+          ? "due before p50"
+          : "due before the earliest possible p50",
+    );
   if (dueAt < p85LowAt)
-    return r("at_risk", p85LowAt === p85At ? "due before p85" : "due before the earliest possible p85");
-  if (p85At !== null && dueAt >= p85At) return r("on_track", "due after p85");
+    return r(
+      "at_risk",
+      rough
+        ? "due before the rough allowance"
+        : p85LowAt === p85At
+          ? "due before p85"
+          : "due before the earliest possible p85",
+    );
+  if (p85At !== null && dueAt >= p85At) return r("on_track", rough ? "due after the rough allowance" : "due after p85");
   return r("unknown", "comparable cards still open: p85 could be before or after the due day");
 }
 
@@ -387,7 +402,9 @@ const clean = (s: string): string => sanitize(s, true).replace(/\s+/g, " ").trim
 
 /**
  * The forecast in one sentence, dates in `timeZone`: "Of 41 cards still open 10d after entering
- * Review, half were done by 30 Nov and 85% by 3 Dec (6 are still open)". When a percentile is
+ * Review, half were done by 30 Nov and about 85% by 3 Dec (6 still open)". "About": with the
+ * type-7 interpolation, at 10 cards "85%" means 8 of them (rank 7.65). "Half" is always true:
+ * at least half the cards lie on each side of the interpolated median. When a percentile is
  * unknown it gives counts, which are always true: "only 5 of 10 were done by 30 Nov (5 still
  * open)". Never "will". Column names are sanitised here.
  */
@@ -408,7 +425,7 @@ export function forecastPhrase(f: Forecast, timeZone: string): string {
   const said =
     f.p50At === null
       ? counts
-      : `half were done by ${shortDay(f.p50At, timeZone)}${f.p85At === null ? `, and ${counts}` : ` and 85% by ${shortDay(f.p85At, timeZone)}`}`;
+      : `half were done by ${shortDay(f.p50At, timeZone)}${f.p85At === null ? `, and ${counts}` : ` and about 85% by ${shortDay(f.p85At, timeZone)}`}`;
   return `${ofPhrase(f, n)}, ${said}${open}`;
 }
 
@@ -425,8 +442,10 @@ function ofPhrase(f: Forecast, n: number): string {
  * The due date and its risk in words, each part literally true for the interval rule of
  * `dueRisk`. With no still-open look-alike (both ends equal): "due 1 Dec; likely done 30 Nov to
  * 3 Dec: at risk", or "likely done 1 Dec" when both fall on one day. Otherwise it states the
- * bounds that decided: "half the comparable cards took until 27 Nov or later, the slowest 15%
- * until 3 Dec or later: at risk". Never "will miss". Sanitised here.
+ * bounds that decided: "half the comparable cards took until 27 Nov or later, the slowest of them
+ * until 3 Dec or later: at risk". "The slowest of them", not "the slowest 15%": at 14 cards the
+ * cards at or above the interpolated 85th percentile are 2, under 15%. Never "will miss".
+ * Sanitised here.
  */
 export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string {
   // The due day is a calendar day: shown as given, not moved by the zone.
@@ -450,9 +469,9 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
           : "no forecast";
     return `${due}; ${why}: ${words.unknown}`;
   }
-  const slowest = `the slowest 15% took until ${day(f.p85LowAt)} or later`;
+  const slowest = `the slowest comparable cards took until ${day(f.p85LowAt)} or later`;
   if (risk.risk === "unknown")
-    return `${due}; ${slowest}, too many comparable cards still open to tell: ${words.unknown}`;
+    return `${due}; ${slowest}; comparable cards are still open, so it could go either way: ${words.unknown}`;
   const exact = f.p50LowAt === f.p50At && f.p85LowAt === f.p85At;
   let said: string;
   if (exact) {
@@ -461,8 +480,8 @@ export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string 
     said = a === b ? `${verb} ${a}` : `${verb} ${a} to ${b}`;
   } else if (risk.risk === "likely_late") said = `half the comparable cards took until ${day(f.p50LowAt)} or later`;
   else if (risk.risk === "at_risk")
-    said = `half the comparable cards took until ${day(f.p50LowAt)} or later, the slowest 15% until ${day(f.p85LowAt)} or later`;
-  // on_track: the p85 is known with the open cards counted as not done, so 85% were done by it.
-  else said = `85% of the comparable cards were done by ${day(f.p85At)}`;
+    said = `half the comparable cards took until ${day(f.p50LowAt)} or later, the slowest of them until ${day(f.p85LowAt)} or later`;
+  // on_track: the p85 is known with the open cards counted as not done, so about 85% were done by it.
+  else said = `about 85% of the comparable cards were done by ${day(f.p85At)}`;
   return `${due}; ${said}: ${words[risk.risk]}`;
 }

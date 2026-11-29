@@ -93,7 +93,7 @@ describe("forecastCard", () => {
     });
     expect(f.notStarted).toBeUndefined();
     expect(forecastPhrase(f, "UTC")).toBe(
-      "Of 12 cards still open 10d after entering Review, half were done by 2 Dec and 85% by 5 Dec",
+      "Of 12 cards still open 10d after entering Review, half were done by 2 Dec and about 85% by 5 Dec",
     );
     // Moved into Review exactly at now: 0 elapsed, so every card that went through Review is a look-alike.
     expect(
@@ -138,8 +138,8 @@ describe("forecastCard", () => {
       "unknown",
     ]);
     expect([duePhrase(r3("2026-12-05"), three, "UTC"), duePhrase(r3("2026-12-31"), three, "UTC")]).toEqual([
-      "due 5 Dec; half the comparable cards took until 1 Dec or later, the slowest 15% until 6 Dec or later: at risk",
-      "due 31 Dec; the slowest 15% took until 6 Dec or later, too many comparable cards still open to tell: risk unknown",
+      "due 5 Dec; half the comparable cards took until 1 Dec or later, the slowest of them until 6 Dec or later: at risk",
+      "due 31 Dec; the slowest comparable cards took until 6 Dec or later; comparable cards are still open, so it could go either way: risk unknown",
     ]);
 
     // An open card that reached 10d in Review after the history's start counts, though it entered before it.
@@ -187,9 +187,9 @@ describe("forecastCard", () => {
     expect(risks.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
     expect(risks.map((r) => duePhrase(r, stuck, "UTC"))).toEqual([
       "due 6 Dec; half the comparable cards took until 8 Dec or later: likely late",
-      "due 7 Dec; half the comparable cards took until 8 Dec or later, the slowest 15% until 18 Dec or later: at risk",
-      "due 17 Dec; half the comparable cards took until 8 Dec or later, the slowest 15% until 18 Dec or later: at risk",
-      "due 18 Dec; the slowest 15% took until 18 Dec or later, too many comparable cards still open to tell: risk unknown",
+      "due 7 Dec; half the comparable cards took until 8 Dec or later, the slowest of them until 18 Dec or later: at risk",
+      "due 17 Dec; half the comparable cards took until 8 Dec or later, the slowest of them until 18 Dec or later: at risk",
+      "due 18 Dec; the slowest comparable cards took until 18 Dec or later; comparable cards are still open, so it could go either way: risk unknown",
     ]);
     // Reviewer's 85% case: done after 1d to 17d, open seen 20d to 22d past 10d: p50 10.5d = 6 Dec 00:00 at
     // both ends; earliest p85 at rank 16.15 = 17d + 0.15 x 3d = 17.45d = 12 Dec 22:48.
@@ -201,6 +201,10 @@ describe("forecastCard", () => {
       statuses,
     )!;
     expect([most.p50At, most.p85At, most.p50LowAt, most.p85LowAt]).toEqual([at(10.5), null, at(10.5), at(17.45)]);
+    // p50 ends equal, p85 ends not: the interval wording, not "likely done 6 Dec to ...".
+    expect(duePhrase(dueRisk(most, "2026-12-04", "UTC")!, most, "UTC")).toBe(
+      "due 4 Dec; half the comparable cards took until 6 Dec or later: likely late",
+    );
     expect(["2026-12-04", "2026-12-05", "2026-12-11", "2026-12-12"].map((d) => dueRisk(most, d, "UTC")!.risk)).toEqual([
       "likely_late",
       "at_risk",
@@ -220,7 +224,7 @@ describe("forecastCard", () => {
     const rm = ["2026-11-25", "2026-11-26", "2026-12-02", "2026-12-03"].map((d) => dueRisk(mixed, d, "UTC")!);
     expect(rm.map((r) => r.risk)).toEqual(["likely_late", "at_risk", "at_risk", "unknown"]);
     expect(duePhrase(rm[1]!, mixed, "UTC")).toBe(
-      "due 26 Nov; half the comparable cards took until 27 Nov or later, the slowest 15% until 3 Dec or later: at risk",
+      "due 26 Nov; half the comparable cards took until 27 Nov or later, the slowest of them until 3 Dec or later: at risk",
     );
     // None done yet.
     const allOpen = forecastCard(card(), base(range(10, (i) => open(10 + i))), BOARD.columns, NOW, statuses)!;
@@ -286,6 +290,12 @@ describe("forecastCard", () => {
         { column: "Review", seconds: 3 * DS },
       ],
     });
+    // The rough p85 is an allowance, and the reasons say so.
+    expect(["2026-11-28", "2026-12-03", "2026-12-04"].map((d) => dueRisk(f, d, "UTC")!.reason)).toEqual([
+      "due before the rough estimate",
+      "due before the rough allowance",
+      "due after the rough allowance",
+    ]);
     expect(forecastPhrase(f, "UTC")).toBe(
       "Rough estimate from usual times, too few look-alike cards (0): about 30 Nov, allow until 4 Dec",
     );
@@ -335,7 +345,7 @@ describe("forecastCard", () => {
       p85At: at(9.5),
     });
     expect(forecastPhrase(f, "UTC")).toBe(
-      "Not started. If it starts now: of 11 cards that started, half were done by 1 Dec and 85% by 5 Dec (1 still open)",
+      "Not started. If it starts now: of 11 cards that started, half were done by 1 Dec and about 85% by 5 Dec (1 still open)",
     );
     // Moved back to To Do after work started: not "not started".
     const back = card([
@@ -394,7 +404,7 @@ describe("dueRisk", () => {
     expect([at1("2026-11-30"), at1("2026-12-01"), at1("2026-12-02")]).toEqual(["at_risk", "unknown", "on_track"]);
     const w = wide();
     expect(duePhrase(dueRisk(w, "2026-12-02", TZ)!, w, TZ)).toBe(
-      "due 2 Dec; 85% of the comparable cards were done by 3 Dec: on track",
+      "due 2 Dec; about 85% of the comparable cards were done by 3 Dec: on track",
     );
     expect(dueRisk(f(end, end), null, TZ)).toBeNull();
     expect(dueRisk(null, "2026-12-01", TZ)).toBeNull();
