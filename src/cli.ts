@@ -28,6 +28,7 @@ import { runViewer } from "./tui.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
 import { newToken, queryFromArgs, serve, startLink } from "./server.ts";
 import { didYouMean, suggest } from "./suggest.ts";
+import { doctorMain } from "./doctor.ts";
 
 export { VERSION };
 
@@ -43,6 +44,9 @@ Usage
                                           desktops. Prints the link to open
                                           (see "Web view" below)
   jiradiff mcp                            MCP server on stdio, for AI agents
+  jiradiff doctor [scope] [-o json]       Check jiradiff's assumptions against
+                                          your Jira, read-only; prints PASS,
+                                          WARN, FAIL per check (exit 1 on FAIL)
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -358,7 +362,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -418,6 +422,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const { config, path } = loadConfig(args.config);
+    if (command === "doctor") return await doctorMain(args, config, out, log);
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "ui") await runUi(args, config, log);
     else if (command === "serve") await runServe(args, config, path, log);
