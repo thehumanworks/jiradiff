@@ -98,7 +98,8 @@ export function zonedToInstant(
   return guess - tzOffset(firstPass, tz);
 }
 
-function startOfDay(instant: number, tz: string, dayDelta = 0): number {
+/** Midnight in `tz` of the day of `instant`, `dayDelta` days later. */
+export function startOfDay(instant: number, tz: string, dayDelta = 0): number {
   const p = zonedParts(instant, tz);
   const d = new Date(Date.UTC(p.year, p.month - 1, p.day + dayDelta));
   return zonedToInstant(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), 0, 0, 0, tz);

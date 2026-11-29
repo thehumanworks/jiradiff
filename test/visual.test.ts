@@ -4,6 +4,8 @@ import { Painter, detectDepth, detectTheme, sanitize, strWidth, to256, wrapSegs 
 import { issueView, renderVisual, textRows } from "../src/render/visual.ts";
 import { lineOps, wordEmphasis } from "../src/textdiff.ts";
 import { Viewer, browserCommands, isWsl, openUrl, parseKeys } from "../src/tui.ts";
+import type { CardExplanation } from "../src/explain.ts";
+import { sampleExplanation } from "./explain-sample.ts";
 import { sampleReport } from "./sample.ts";
 
 const plain = new Painter("none");
@@ -189,6 +191,53 @@ describe("interactive viewer", () => {
     expect(v.frame(140, 30).join("\n")).toContain("Next issue");
     expect(v.handle({ name: "q" })).toBeNull();
     expect(v.handle({ name: "q" })).toBe("quit");
+  });
+
+  test("e explains the selected issue: a loading line, then the picture or the error; e returns", async () => {
+    let finish: (v: { explanation: CardExplanation; tz: string }) => void = () => {};
+    const asked: string[] = [];
+    let redraws = 0;
+    const v = new Viewer(sampleReport(), plain, {
+      split: null,
+      context: 3,
+      maxRows: 400,
+      redraw: () => redraws++,
+      explain: (key) => {
+        asked.push(key);
+        if (key === "ABC-102") return Promise.reject(new Error("ABC-102 is not in Team board"));
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    v.frame(100, 30);
+    v.handle({ name: "e" });
+    let f = v.frame(100, 30);
+    expect(f).toHaveLength(30);
+    for (const l of f) expect(visible(l)).toBe(100);
+    expect(f[0]).toContain("[Explain ABC-103]");
+    expect(f.join("\n")).toContain("Reading ABC-103 from Jira");
+    finish({ explanation: sampleExplanation(), tz: "UTC" });
+    await Bun.sleep(0);
+    expect(redraws).toBe(1);
+    f = v.frame(100, 30);
+    expect(f.join("\n")).toContain("Where the time went");
+    for (const l of f) expect(visible(l)).toBe(100);
+    v.handle({ name: "e" });
+    expect(v.frame(100, 30)[0]).not.toContain("Explain");
+    // A failed read says why, and is read again next time.
+    v.handle({ name: "n" });
+    v.handle({ name: "e" });
+    await Bun.sleep(0);
+    expect(v.frame(100, 30).join("\n")).toContain("Could not explain ABC-102: ABC-102 is not in Team board");
+    v.handle({ name: "escape" });
+    v.handle({ name: "e" });
+    expect(asked).toEqual(["ABC-103", "ABC-102", "ABC-102"]);
+    // Without a reader (a report from a file), e says so.
+    const plainViewer = viewer();
+    plainViewer.frame(100, 30);
+    plainViewer.handle({ name: "e" });
+    expect(plainViewer.frame(100, 30)[29]).toContain("Explain is not available here");
   });
 
   test("narrow terminals drop the issue list", () => {

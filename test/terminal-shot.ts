@@ -5,10 +5,13 @@
 //
 //   nix develop -c bun run shot board docs/board.png
 //   nix develop -c bun run shot diff out.png --width 120 --height 40 --select ABC-103 --theme light
+//   nix develop -c bun run shot explain out.png --width 100     # jiradiff explain on a terminal (APP-311)
 
 import { parseArgs } from "node:util";
-import { Painter } from "../src/render/ansi.ts";
+import { Painter, strWidth } from "../src/render/ansi.ts";
+import { explainView } from "../src/render/timeline.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
+import { sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue } from "./sample.ts";
 
@@ -22,9 +25,9 @@ const { values: o, positionals } = parseArgs({
   },
 });
 const [view, out] = positionals;
-if ((view !== "board" && view !== "diff") || !out) {
+if ((view !== "board" && view !== "diff" && view !== "explain") || !out) {
   console.error(
-    "usage: bun test/terminal-shot.ts board|diff <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
+    "usage: bun test/terminal-shot.ts board|diff|explain <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light]",
   );
   process.exit(2);
 }
@@ -58,17 +61,22 @@ const viewer = new Viewer(report, new Painter("truecolor", theme), {
   split: null,
   context: 3,
   maxRows: 400,
-  mode: view as ViewMode,
+  mode: (view === "explain" ? "diff" : view) as ViewMode,
   extras,
 });
 
 // Step to the selected issue: the status bar's right end names the current one.
 let frame = viewer.frame(width, height);
-for (let i = 0; i < 50 && !frame.at(-1)!.includes(`${o.select} `); i++) {
+for (let i = 0; i < 50 && view !== "explain" && !frame.at(-1)!.includes(`${o.select} `); i++) {
   viewer.handle({ name: "tab" });
   frame = viewer.frame(width, height);
 }
-if (!frame.at(-1)!.includes(`${o.select} `))
+if (view === "explain") {
+  // What `jiradiff explain APP-311` prints on a terminal, every line padded to the width.
+  frame = explainView(sampleExplanation(), new Painter("truecolor", theme), { width, tz: "UTC" }).map(
+    (l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`,
+  );
+} else if (!frame.at(-1)!.includes(`${o.select} `))
   console.error(`warning: ${o.select} is not in the sample report; nothing is selected`);
 
 // ANSI SGR (as the Painter writes it) to HTML spans.
@@ -128,7 +136,7 @@ const browser = await playwright.chromium.launch();
 try {
   const tab = await browser.newPage({
     deviceScaleFactor: 2,
-    viewport: { width: width * 10 + 80, height: height * 20 + 80 },
+    viewport: { width: width * 10 + 80, height: Math.max(height, frame.length) * 20 + 80 },
   });
   await tab.setContent(page);
   await tab.locator("pre").screenshot({ path: out });

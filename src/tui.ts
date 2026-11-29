@@ -20,6 +20,8 @@ import {
   type Part,
   type ViewOptions,
 } from "./render/visual.ts";
+import type { CardExplanation } from "./explain.ts";
+import { explainView } from "./render/timeline.ts";
 import { formatDateTime, formatDuration } from "./time.ts";
 
 export type Key = { name: string } | { mouse: "wheelup" | "wheeldown" | "click"; x: number; y: number };
@@ -106,6 +108,7 @@ const HELP: Array<[string, string]> = [
   ["s", "Side by side, or before above after"],
   ["a", "Only issues that need attention (again: all)"],
   ["o  Enter", "Open the issue in the browser"],
+  ["e", "Where the selected issue's time went (e or Esc returns)"],
   ["Mouse", "Wheel scrolls; click an issue in the list (or a card) to go to it"],
   ["Board view:", ""],
   ["  ← → / ↑ ↓", "Previous / next column, previous / next card"],
@@ -144,6 +147,22 @@ export interface ViewerOptions extends ViewOptions {
   split: boolean | null;
   /** Called to open an issue; may report failure later through `viewer.message`. */
   open?: (url: string) => void;
+  /** Reads one card's explanation (the `e` key). Without it, `e` says it is not available. */
+  explain?: (key: string) => Promise<{ explanation: CardExplanation; tz: string }>;
+  /** Called when something loaded in the background is ready to draw. */
+  redraw?: () => void;
+}
+
+/** The explain screen of one issue: loading, then the picture or the error. */
+interface ExplainScreen {
+  key: string;
+  state: "loading" | "ready" | "error";
+  explanation?: CardExplanation;
+  tz?: string;
+  error?: string;
+  top: number;
+  /** The view to return to. */
+  back: ViewMode;
 }
 
 export class Viewer {
@@ -163,6 +182,10 @@ export class Viewer {
   cardId: string | null = null;
   boardTop = 0;
   private boardCache: BoardStream | null = null;
+  /** The explain screen, while it is open. */
+  explaining: ExplainScreen | null = null;
+  /** Explanations read so far, by key, so that going back and forth does not ask Jira again. */
+  private readonly explained = new Map<string, Promise<{ explanation: CardExplanation; tz: string }>>();
   readonly report: Report;
   readonly p: Painter;
   readonly o: ViewerOptions;
@@ -344,6 +367,120 @@ export class Viewer {
     }
   }
 
+  /** Open the explain screen for `key`; it shows a loading line until the explanation is read. */
+  openExplain(key: string | undefined): void {
+    if (!key) return;
+    if (!this.o.explain) {
+      this.message = "Explain is not available here";
+      return;
+    }
+    const screen: ExplainScreen = { key, state: "loading", top: 0, back: this.mode };
+    this.explaining = screen;
+    let job = this.explained.get(key);
+    if (!job) {
+      job = this.o.explain(key);
+      this.explained.set(key, job);
+      // A failed read is tried again the next time.
+      job.catch(() => this.explained.delete(key));
+    }
+    job.then(
+      (x) => {
+        screen.state = "ready";
+        screen.explanation = x.explanation;
+        screen.tz = x.tz;
+        if (this.explaining === screen) this.o.redraw?.();
+      },
+      (err: unknown) => {
+        screen.state = "error";
+        screen.error = sanitize(String((err as Error)?.message ?? err), true);
+        if (this.explaining === screen) this.o.redraw?.();
+      },
+    );
+  }
+
+  /** The explain screen's lines at the current width. */
+  private explainLines(): string[] {
+    const x = this.explaining!;
+    if (x.state === "loading")
+      return [
+        "",
+        compose(
+          this.p,
+          [[`  Reading ${x.key} from Jira: its changelog and the scope's history…`, "muted"]],
+          this.width,
+        ),
+      ];
+    if (x.state === "error")
+      return [
+        "",
+        compose(this.p, [[`  Could not explain ${x.key}: ${x.error}`, "warn"]], this.width),
+        "",
+        compose(this.p, [["  Press e or Esc to go back, or e again later to retry.", "muted"]], this.width),
+      ];
+    return explainView(x.explanation!, this.p, { width: this.width - 2, tz: x.tz! }).map((l) => ` ${l}`);
+  }
+
+  private handleExplain(key: Key): void {
+    const x = this.explaining!;
+    const h = Math.max(1, this.height - 2);
+    const max = Math.max(0, this.explainLines().length - h);
+    const scroll = (n: number): void => {
+      x.top = Math.min(max, Math.max(0, x.top + n));
+    };
+    if ("mouse" in key) {
+      if (key.mouse === "wheelup") scroll(-3);
+      else if (key.mouse === "wheeldown") scroll(3);
+      return;
+    }
+    switch (key.name) {
+      case "e":
+      case "escape":
+      case "q":
+      case "backspace":
+      case "left":
+        this.explaining = null;
+        this.mode = x.back;
+        return;
+      case "down":
+      case "j":
+        scroll(1);
+        return;
+      case "up":
+      case "k":
+        scroll(-1);
+        return;
+      case "space":
+      case "pagedown":
+      case "ctrl-f":
+        scroll(h - 2);
+        return;
+      case "b":
+      case "pageup":
+      case "ctrl-b":
+        scroll(-(h - 2));
+        return;
+      case "g":
+      case "home":
+        x.top = 0;
+        return;
+      case "G":
+      case "end":
+        x.top = max;
+        return;
+      case "o":
+      case "enter": {
+        const url = this.report.issues.find((d) => d.key === x.key)?.url ?? x.explanation?.url;
+        if (url && this.o.open) {
+          this.o.open(url);
+          this.message = `Opening ${x.key} in the browser`;
+        } else if (url) this.message = url;
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
   visible(): IssueView[] {
     return this.attentionOnly ? this.all.filter((v) => v.diff.attention.length) : this.all;
   }
@@ -441,6 +578,18 @@ export class Viewer {
       return null;
     }
     this.message = "";
+    if (this.explaining) {
+      if ("name" in key && key.name === "ctrl-c") return "quit";
+      this.handleExplain(key);
+      return null;
+    }
+    if ("name" in key && key.name === "e") {
+      if (this.mode === "board") {
+        const c = this.boardStream().nav[this.cardIndex()];
+        this.openExplain(c?.key);
+      } else this.openExplain(this.visible()[this.index]?.diff.key);
+      return null;
+    }
     if ("name" in key && key.name === "v") {
       this.toggleMode();
       return null;
@@ -574,7 +723,8 @@ export class Viewer {
       const nav = this.boardStream().nav;
       const i = this.cardIndex();
       const pos = i >= 0 ? ` ${nav[i]!.key}  ${i + 1}/${nav.length} ` : " ";
-      const hint = " ←→ column  ↑↓ card  Enter changes  v diff view  j/k scroll  a attention  o open  ? help  q quit";
+      const hint =
+        " ←→ column  ↑↓ card  Enter changes  e explain  v diff view  j/k scroll  a attention  o open  ? help  q quit";
       const left: Part = this.message ? [` ${this.message}`, "warn"] : [hint, "muted"];
       return compose(this.p, [left], this.width - strWidth(pos)) + this.p.paint(pos, "bar");
     }
@@ -585,7 +735,7 @@ export class Viewer {
     const pct =
       s.lines.length <= g.streamH ? 100 : Math.min(100, Math.round(((this.top + g.streamH) / s.lines.length) * 100));
     const pos = v ? ` ${v.diff.key}  ${this.index + 1}/${views.length}  ${pct}% ` : " ";
-    const hint = " ↓↑ scroll  n/p issue  s layout  a attention  o open  ? help  q quit";
+    const hint = " ↓↑ scroll  n/p issue  e explain  s layout  a attention  o open  ? help  q quit";
     const left: Part = this.message ? [` ${this.message}`, "warn"] : [hint, "muted"];
     return compose(this.p, [left], this.width - strWidth(pos)) + this.p.paint(pos, "bar");
   }
@@ -680,6 +830,30 @@ export class Viewer {
   /** The whole screen: `height` lines of exactly `width` columns. */
   frame(width: number, height: number): string[] {
     this.resize(width, height);
+    if (this.explaining) {
+      const x = this.explaining;
+      const lines = this.explainLines();
+      const h = Math.max(1, height - 2);
+      x.top = Math.min(x.top, Math.max(0, lines.length - h));
+      const body = Array.from({ length: h }, (_, k) => fitPainted(lines[x.top + k] ?? "", width));
+      const title = compose(
+        this.p,
+        [
+          [" jiradiff ", "barBold"],
+          [`[Explain ${sanitize(x.key, true)}]`, "selKey"],
+          ["  where the time went in the current cycle", "bar"],
+        ],
+        width,
+        "bar",
+      );
+      const pct = lines.length <= h ? 100 : Math.min(100, Math.round(((x.top + h) / lines.length) * 100));
+      const pos = ` ${x.key}  ${pct}% `;
+      const left: Part = this.message
+        ? [` ${this.message}`, "warn"]
+        : [" e/Esc back  ↓↑ j/k scroll  Space/b page  o open  Ctrl-c quit", "muted"];
+      const foot = compose(this.p, [left], width - strWidth(pos)) + this.p.paint(pos, "bar");
+      return [title, ...body, foot];
+    }
     if (this.mode === "board") {
       if (this.cardIndex() < 0) this.selectCard(0);
       const s = this.boardStream();
@@ -707,6 +881,24 @@ export class Viewer {
     const body = main.map((l, k) => (g.sideW ? `${side[k]}${divider}${l}` : l));
     return [this.topBar(), ...body, this.footer()];
   }
+}
+
+/** A painted line cut or padded to exactly `width` columns, keeping its colour codes. */
+export function fitPainted(line: string, width: number): string {
+  let out = "";
+  let used = 0;
+  for (const m of line.matchAll(/\x1b\[[0-9;]*m|[^\x1b]/gu)) {
+    const t = m[0];
+    if (t.startsWith("\x1b")) {
+      out += t;
+      continue;
+    }
+    const w = strWidth(t);
+    if (used + w > width) break;
+    out += t;
+    used += w;
+  }
+  return `${out}\x1b[0m${" ".repeat(Math.max(0, width - used))}`;
 }
 
 /** True on Windows Subsystem for Linux: its kernel names Microsoft, and WSL sets WSL_DISTRO_NAME. */
@@ -749,7 +941,7 @@ export function openUrl(url: string, onError: () => void, commands: [string, str
 }
 
 /** Run the viewer until the user quits. Restores the terminal on exit, also after an error. */
-export async function runViewer(report: Report, p: Painter, o: Omit<ViewerOptions, "open">): Promise<void> {
+export async function runViewer(report: Report, p: Painter, o: Omit<ViewerOptions, "open" | "redraw">): Promise<void> {
   const stdin = process.stdin;
   const stdout = process.stdout;
   let viewer: Viewer;
@@ -759,6 +951,7 @@ export async function runViewer(report: Report, p: Painter, o: Omit<ViewerOption
   };
   viewer = new Viewer(report, p, {
     ...o,
+    redraw: () => draw(),
     open: (url) =>
       openUrl(url, () => {
         viewer.message = `No browser here. Link: ${url}`;

@@ -10,12 +10,15 @@ import {
   type Backend,
   type Running,
 } from "../src/server.ts";
-import { UsageError, type DiffArgs } from "../src/service.ts";
+import { explainText } from "../src/explain.ts";
+import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
+import { sampleExplanation } from "./explain-sample.ts";
 import { formatDateTime } from "../src/time.ts";
 import { sampleReport } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
+const explainCalls: Array<[string, DiffArgs]> = [];
 const backend: Backend = {
   async report(args) {
     calls.push(args);
@@ -27,6 +30,12 @@ const backend: Backend = {
   },
   async lookup(command) {
     return { command };
+  },
+  async explain(key, args) {
+    explainCalls.push([key, args]);
+    if (key === "APP-999") throw new NotFoundError("APP-999 does not exist, or the API user cannot see it.");
+    if (key === "OPS-1") throw new UsageError("OPS-1 is not in Team board (board 42).");
+    return { explanation: sampleExplanation(), tz: "UTC", warnings: ["capped <b>"] };
   },
   async pickers() {
     return {
@@ -179,6 +188,46 @@ describe("pages and API", () => {
     await get("/api/diff?board=cache-me", bearer);
     await get("/api/diff?board=cache-me", bearer);
     expect(calls.length - before).toBe(1);
+  });
+});
+
+describe("explain", () => {
+  test("report keys link to the explanation with the scope, not the window; the page is a heat map within the CSP", async () => {
+    const report = await (await get("/?board=42&since=last-visit&history=8w", cookie)).text();
+    expect(report).toContain('<a class="key" href="/explain?key=ABC-101&amp;board=42&amp;history=8w"');
+    const r = await get("/explain?key=app-311&board=42&history=8w", cookie);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-security-policy")).toContain("script-src");
+    const html = await r.text();
+    expect(explainCalls.at(-1)).toEqual(["APP-311", expect.objectContaining({ board: ["42"], history: "8w" })]);
+    expect(html).toContain("<h2>Where the time went</h2>");
+    expect(html).toMatch(/<rect [^>]*class="h4"><title>Review: Tue 17 Nov 14:02/);
+    expect(html).toContain('href="/?board=42&amp;history=8w">Back to the report</a>');
+    expect(html).toContain('<input type="hidden" name="board" value="42">');
+    expect(html).toContain("capped &lt;b&gt;");
+    expect(html).not.toContain("<script");
+  });
+
+  test("API: JSON by default, the agent text with format=text, and the error shapes", async () => {
+    const j = await get("/api/explain?key=APP-311&board=42", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    expect(await j.json()).toMatchObject({ schemaVersion: 1, key: "APP-311", warnings: ["capped <b>"] });
+    const text = await get("/api/explain?key=APP-311&board=42&format=text", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await text.text()).toBe(explainText(sampleExplanation()));
+    const missing = await get("/api/explain?key=APP-999&board=42", bearer);
+    expect([missing.status, await missing.json()]).toEqual([
+      404,
+      { error: "APP-999 does not exist, or the API user cannot see it." },
+    ]);
+    expect((await get("/api/explain?key=OPS-1&board=42", bearer)).status).toBe(400);
+    expect((await (await get("/api/explain?board=42", bearer)).json()).error).toContain("Give the issue key");
+    expect((await get("/api/explain?key=APP-311&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/explain?key=APP-311")).status).toBe(401);
+    const page = await get("/explain?key=APP-999&board=42", cookie);
+    expect(page.status).toBe(404);
+    expect(await page.text()).toContain("APP-999 does not exist");
+    expect((await get("/explain", cookie)).status).toBe(400);
   });
 });
 

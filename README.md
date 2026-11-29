@@ -176,10 +176,13 @@ Names also forgive small differences:
 | `s` | Side by side, or before above after |
 | `a` | Only issues that need attention (again: all) |
 | `o` `Enter` | Open the issue in the browser |
+| `e` | Where the selected issue's (or card's) time went: the [explain](#explain-a-card-jiradiff-explain) picture. `e`, `Esc` or `q` returns |
 | `?` | Help |
 | `q` `Esc` `Ctrl-c` | Quit |
 
 The list is hidden when the terminal is narrower than 100 columns.
+
+`e` reads the card's changelog and the scope's history in the background (the history once per viewer session): the screen says "Reading … from Jira" until it is ready, or why it failed; `e` again retries. The explanation is as of the window's end.
 
 `o` opens links with `open` on macOS, `start` on Windows and `xdg-open` on Linux. On WSL it uses the Windows browser instead, through `wslview` if it is installed, else `explorer.exe`, so `xdg-open` is not needed there. If no opener starts, the footer shows the link.
 
@@ -339,7 +342,7 @@ The message says how long, and since when the issue has been in its status, or o
 
 ## Explain a card: `jiradiff explain`
 
-`jiradiff explain KEY [scope] [--until <time>] [--history <d>] [-o text|json]` tells where one card's time went in its current cycle, from its full changelog, against the usual time per column on its scope (from the [flow history](#flow-history)). It says what Jira recorded, with when and who, and what it cannot tell; it does not say why.
+`jiradiff explain KEY [scope] [--until <time>] [--history <d>] [-o visual|text|json]` tells where one card's time went in its current cycle, from its full changelog, against the usual time per column on its scope (from the [flow history](#flow-history)). It says what Jira recorded, with when and who, and what it cannot tell; it does not say why.
 
 ```
 $ jiradiff explain APP-311 -b 42
@@ -362,6 +365,8 @@ moves_back 1: at | from->to | who
 last_activity 2026-11-26T15:00Z comment by Jo Park (1d 18h ago)
 unknown blocker APP-290 status not read; reasons outside Jira not recorded
 ```
+
+**Which format.** On a terminal, `jiradiff explain` draws the picture for people (`-o visual`, below). In a pipe, and with `-o text`, it prints the text for agents shown here, byte for byte the same in both cases; scripts and agents should pass `-o text` (or `-o json`) so a pseudo-terminal does not change the output. `-o visual` in a pipe draws without colour.
 
 The text is the format for agents (and readable in a terminal): the lines always come in this order, as `key value` pairs and `|` columns, times in UTC to the minute, durations in `d` and `h` (minutes only under an hour: `0d 0h 3m`), shares in whole percent rounded down (so a printed 40% always meets the 40% rule). Each "who" names the person who made the change: `set by`, `cleared by`, `added by`, `removed by`, `moved by`, `assigned by` (who assigned the card, not to whom); the people of one period are separated by `; `, and several periods of one condition by ` + ` in its `from-to` and `who` columns. `created` is a period that held from the card's creation, `now` one that still holds. A total that a changelog gap makes a lower bound reads `>=`. When the card entered its status later than its column (a move between statuses of one column), the `now` line gives both: `now Blocked since … (1d 0h) moved by Jo Park | column In Progress since … (5d 0h) moved by Sam Lee`. Text from Jira (summaries, names, statuses) is cleaned of escape sequences, control characters, `|` and line breaks, so it cannot add or break lines.
 
@@ -403,6 +408,41 @@ Finding the card: the window read and the history read (`--history`, default `12
 }
 ```
 
+### The picture: where the time went
+
+`-o visual` (the default on a terminal; `--width`, `--color`, `--theme light` and `NO_COLOR` apply) draws the same explanation, in times of your time zone:
+
+```
+Where the time went  Fri 13 Nov → Sat 28 Nov 09:00 · 1 cell = 12h
+                    14 Nov        21 Nov
+To Do              ·                                            2h 50m
+In Progress        ▓▓▓▓▓▓▓▓         ◀▓▓                         5d 18h  38%
+Review                     █████████   ██████████                9d 2h  61% slow
+Flagged                      ━━━━━━━━━━━━━━━━                    8d 4h  54%
+Blocked by APP-290                   ━━━━━━━━━━━━                   6d  40%
+Unassigned         ━                                               13h   3%
+                   ◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex Kim
+Heat = share of the elapsed time: ░ <10% ▒ <25% ▓ <50% █ 50%+ · not in progress
+
+Path
+  To Do 2h 50m → In Progress 4d 2h → Review 4d 2h ◀ In Progress 1d 16h
+  → Review 5d (now)
+
+Total per column against the usual  [ ] middle half of done cards
+In Progress        ▓▓▓▓▓▓▓▓▓▓▓▓▓[▓▓▓▓▓▓▓]▓▓▓▓                   5d 18h 1.5×
+                   2 visits · usual 2d 22h–4d 18h, 85% within 5d 2h (12 cards)
+Review             ██████[█]████████████████████████████████     9d 2h 6.2× slow
+```
+
+- **Timeline.** One row per column (board order), one time axis from the start of the cycle to `--until`, in cells of a round span (`1 cell = 12h`) chosen to fit the width. Each visit is a bar where it happened, so a step up is a move back (`◀`, listed below the rows with who moved it). A visit shorter than a cell still gets one cell. Time in no known column (a changelog gap, or a status on no board column) is a row `Not recorded` of `?`.
+- **Heat.** A column's colour (or, without 256 colours, its glyph `░ ▒ ▓ █`) is its share of the elapsed time: below 10%, 25%, 50%, and 50% or more. Columns that are not in progress (To Do, Done) are grey (`·`). `slow` and `fast` are the verdicts of the text.
+- **Conditions** are bands `━` on the same axis, with their total and share; they overlap.
+- **Path** lists the visits in time order with their lengths.
+- **Against the usual.** Each judged column's total on a duration scale, with the usual range (25th to 75th percentile of done cards) in brackets and the total as a multiple of the median (`6.2×`).
+- Below: the main condition ("8d 4h of the 14d 21h elapsed were while flagged (54%)"), never a cause; the last activity; what Jira cannot tell. A card with no column moves, or no stay in a column, says so.
+
+It is drawn for 60 to 160 columns.
+
 Limits: Flagged, blocked links and the assignee are known only from their changes. A flag or link set when the card was created, without a changelog entry, is not seen. The link text "is blocked by" is Jira's default; a site with other link names finds no `blocked_link`. Without a board, columns are statuses and a move back is a move to an earlier status category.
 
 ## Web view and API: `jiradiff serve`
@@ -432,9 +472,13 @@ Limits: Flagged, blocked links and the assignee are known only from their change
 |---|---|
 | `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below |
+| `GET /explain?key=KEY&…` | Where one card's time went: the timeline as a heat map, the conditions as bands, the path, each column against the usual. HTML and CSS with inline SVG, no script. A form asks for another key |
+| `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`). Warnings are only in the JSON |
 | `GET /api/boards`, `filters`, `projects`, `versions`, `statuses`, `users`, `fields`, `views`, `rules` | The lookup lists as JSON. Query: `name`, `project`, `details=1`, `all=1`. `fields` is always every Jira field, not only the changed ones |
 | `POST /mcp` | MCP (Streamable HTTP, JSON responses) |
 | `GET /healthz` | `ok` (no token needed) |
+
+In a served report, each issue's key links to its `/explain` page with the report's scope, `until`, `tz` and `history` (the window's start does not matter to it), and a "Jira ↗" link opens the issue in Jira. Query parameters for `/explain` and `/api/explain`: `key`, `board`, `filter`, `project`, `jql`, `where`, `view`, `until`, `tz`, `history`, `historyMax`. Errors are JSON `{ "error": "…" }` (HTML on the page) with status 400 for bad input (no key, a card outside the scope), 404 for a key that does not exist or that the API user cannot see, 502 for a Jira failure.
 
 Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat them or separate with commas), `jql` (repeat for several), `where`, `view`, `since` (also `last-visit`, page only), `until`, `tz`, `fields`, `exclude`, `ignoreBots=1`, `allCards=1`, `showReverted=1`, `allFields=1`, `mode=log`, `maxIssues`, `stalledDays`, `history`, `historyMax`, and `textLines` (HTML only, default 60). `allCards` changes only the HTML page.
 
@@ -445,6 +489,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | Tool | Does |
 |---|---|
 | `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
+| `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -670,13 +715,13 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/service.ts` | Shared by the CLI, the server and MCP: options to a report, and the lookups |
 | `src/server.ts` | `jiradiff serve`: web view, JSON API, MCP over HTTP, access token |
 | `src/mcp.ts` | MCP tools and the JSON-RPC handler; the stdio transport |
-| `src/errors.ts`, `src/version.ts` | The usage error type; the version |
+| `src/errors.ts`, `src/version.ts` | The error types (bad input, not found); the version |
 | `src/tui.ts` | The interactive viewer (`jiradiff ui`) |
 | `src/render/visual.ts` | Split and unified views: issues as files, fields as hunks |
 | `src/render/board.ts` | Board view: columns and cards, with new, moved, changed and ghost cards |
 | `src/render/html.ts` | The responsive HTML report (`--format html`) |
 | `test/mobile-check.ts` | Browser check of the HTML report at phone, tablet and desktop widths |
-| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report (`bun run shot`) |
+| `test/terminal-shot.ts` | Screenshot of the interactive viewer on the sample report, or of `explain` on the sample card (`bun run shot board\|diff\|explain`) |
 | `flake.nix`, `nix/` | Nix package (`nix run`), dev shell, fonts for screenshots, Doppler secrets |
 | `biome.jsonc`, `.githooks/` | Formatter and lint settings; the git hooks |
 | `src/render/ansi.ts` | Colour depth, themes, display width, wrapping, control-character removal |
@@ -692,6 +737,8 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
+| `src/render/timeline.ts` | The explanation drawn: the timeline model (visits and gaps in time order, heat steps) and the terminal picture (`-o visual`, the viewer's `e`) |
+| `src/render/explainhtml.ts` | The explain page of `jiradiff serve` (`/explain`): heat map in HTML and inline SVG |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |

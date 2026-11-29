@@ -12,7 +12,7 @@ import {
   type HistoryCache,
   type ScopeHistory,
 } from "./collect.ts";
-import { UsageError } from "./errors.ts";
+import { NotFoundError, UsageError } from "./errors.ts";
 import { credentialsFromEnv, type FileConfig, type ViewConfig } from "./config.ts";
 import type { DiffContext } from "./diff.ts";
 import {
@@ -98,7 +98,7 @@ export const LOOKUP_COMMANDS = [
   "rules",
 ];
 
-export { UsageError };
+export { NotFoundError, UsageError };
 
 export function parseDisplay(v: string | undefined): Display {
   const d = (v ?? "auto").toLowerCase();
@@ -501,7 +501,7 @@ export async function loadExplanation(
     await l.client.request("GET", `/rest/api/3/issue/${encodeURIComponent(k)}?fields=summary`);
   } catch (err) {
     if (err instanceof JiraError && err.status === 404)
-      throw new Error(`${k} does not exist, or the API user cannot see it.`);
+      throw new NotFoundError(`${k} does not exist, or the API user cannot see it.`);
     throw err;
   }
   throw new UsageError(
