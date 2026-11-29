@@ -5,6 +5,7 @@ import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
 import { explainCard, MAIN_SHARE, type Span } from "../../src/explain.ts";
 import { baseline } from "../../src/flow.ts";
+import { cardTimeline } from "../../src/render/timeline.ts";
 import type { ChangeHistory, ChangeItem } from "../../src/types.ts";
 import { BOARD, H, hist, human, issue, item, STATUSES, statusItem, T0 } from "../helpers.ts";
 import { settings } from "./settings.ts";
@@ -91,6 +92,19 @@ test("explanation: spans never overlap and lie in the cycle; condition totals fi
       if (e.cycle.elapsedSeconds === 0) expect(c.share).toBeNull();
       else expect(c.share! * e.cycle.elapsedSeconds).toBeCloseTo(c.seconds, 6);
     }
+    // The drawn timeline: visits and gaps in time order cover the axis exactly once.
+    const tl = cardTimeline(e);
+    if (tl) {
+      const parts = [...tl.visits, ...tl.gaps].sort((x, y) => x.start - y.start);
+      let cursor = tl.from;
+      for (const part of parts) {
+        expect(part.start).toBe(cursor);
+        expect(part.end).toBeGreaterThanOrEqual(part.start);
+        cursor = part.end;
+      }
+      expect(cursor).toBe(tl.to);
+    } else expect(spans).toEqual([]);
+
     // The main condition covers at least 40% and is the largest; without one, none does.
     const top = Math.max(0, ...e.conditions.map((c) => c.seconds));
     if (e.main?.kind === "condition") {

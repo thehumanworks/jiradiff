@@ -63,7 +63,13 @@ export type Role =
   | "before"
   | "after"
   | "warn"
-  | "selKey";
+  | "selKey"
+  | "heat0"
+  | "heat1"
+  | "heat2"
+  | "heat3"
+  | "heat4"
+  | "cond";
 
 interface Style {
   fg?: string;
@@ -108,6 +114,13 @@ const DARK: Record<Role, Style> = {
   after: { fg: "#3fb950", bold: true },
   warn: { fg: "#d29922" },
   selKey: { fg: "#0d1117", bg: "#f0b429", bold: true },
+  // Heat (explain timeline): grey for columns that are not in progress, then share of the elapsed time.
+  heat0: { fg: "#545d68" },
+  heat1: { fg: "#6b4423" },
+  heat2: { fg: "#a85a24" },
+  heat3: { fg: "#e8742c" },
+  heat4: { fg: "#ffa657" },
+  cond: { fg: "#bc8cff" },
 };
 
 const LIGHT: Record<Role, Style> = {
@@ -144,6 +157,12 @@ const LIGHT: Record<Role, Style> = {
   after: { fg: "#1a7f37", bold: true },
   warn: { fg: "#9a6700" },
   selKey: { fg: "#ffffff", bg: "#bc4c00", bold: true },
+  heat0: { fg: "#b8bfc7" },
+  heat1: { fg: "#f8cfa6" },
+  heat2: { fg: "#f0a060" },
+  heat3: { fg: "#d9622b" },
+  heat4: { fg: "#9c2f00" },
+  cond: { fg: "#8250df" },
 };
 
 /** Terminals with 8/16 colours: no backgrounds except reverse video for changed words. */
@@ -180,6 +199,12 @@ const BASIC: Partial<Record<Role, string>> = {
   after: "32;1",
   warn: "33",
   selKey: "30;43;1",
+  heat0: "90",
+  heat1: "33",
+  heat2: "33;1",
+  heat3: "31",
+  heat4: "31;1",
+  cond: "35",
 };
 
 function rgb(hex: string): [number, number, number] {

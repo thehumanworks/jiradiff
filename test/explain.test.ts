@@ -1,84 +1,42 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { main } from "../src/cli.ts";
 import { explainCard, explainJson, explainText, MAIN_SHARE } from "../src/explain.ts";
+import { Painter, strWidth } from "../src/render/ansi.ts";
+import { renderExplainPage } from "../src/render/explainhtml.ts";
+import {
+  type CardTimeline,
+  cardTimeline,
+  cellSize,
+  cellsOf,
+  DONE_TAIL,
+  dueTone,
+  emptyNote,
+  explainView,
+  forecastLines,
+  heatOf,
+  heatOfColumn,
+  mainSentence,
+} from "../src/render/timeline.ts";
 import { baseline } from "../src/flow.ts";
-import type { ChangeItem, IssueRecord } from "../src/types.ts";
+import type { IssueRecord } from "../src/types.ts";
+import {
+  alex,
+  app311,
+  assign,
+  base,
+  D,
+  dueSample,
+  flag,
+  history,
+  jo,
+  link,
+  sam,
+  sampleExplanation,
+  statuses,
+  t,
+  UNTIL,
+} from "./explain-sample.ts";
 import { BOARD, H, hist, human, issue, item, STATUSES, statusItem } from "./helpers.ts";
-
-const statuses = new Map(STATUSES.map((s) => [s.id, s]));
-const D = 24 * H;
-const t = (iso: string): number => Date.parse(iso);
-const UNTIL = t("2026-11-28T09:00:00Z");
-const [sam, jo, alex] = [human("Sam Lee"), human("Jo Park"), human("Alex Kim")];
-const flag = (on: boolean): ChangeItem =>
-  item("Flagged", on ? null : "Impediment", on ? "Impediment" : null, { fieldId: "customfield_10003" });
-const link = (key: string, added: boolean): ChangeItem => {
-  const text = `This issue is blocked by ${key}`;
-  return added
-    ? { field: "Link", from: null, fromText: null, to: key, toText: text }
-    : { field: "Link", from: key, fromText: text, to: null, toText: null };
-};
-const assign = (from: string | null, to: string | null): ChangeItem =>
-  item("assignee", from?.toLowerCase() ?? null, to?.toLowerCase() ?? null, { fromText: from, toText: to });
-
-/** 12 done cards in the history: In Progress 2d to 6d, Review 1d to 2d. */
-function history(): IssueRecord[] {
-  return Array.from({ length: 12 }, (_, i) => {
-    const start = t("2026-11-01T09:00:00Z") + i * D;
-    const ip = start + H;
-    const rv = ip + (48 + i * 8) * H;
-    const done = rv + (24 + i * 2) * H;
-    return issue({
-      id: `h${i}`,
-      key: `APP-${200 + i}`,
-      created: start,
-      status: statuses.get("4")!,
-      histories: [
-        hist(ip, [statusItem("1", "2")]),
-        hist(rv, [statusItem("2", "3")]),
-        hist(done, [statusItem("3", "4")]),
-      ],
-    });
-  });
-}
-const base = () => baseline(history(), BOARD, UNTIL, { statuses, since: UNTIL - 12 * 7 * D });
-
-/**
- * The design's example card: started unassigned, flagged and then blocked by APP-290 in Review,
- * moved back once, and still in Review.
- */
-function app311(): IssueRecord {
-  return issue({
-    id: "311",
-    key: "APP-311",
-    summary: "Checkout fails on retry",
-    issueType: "Bug",
-    priority: { id: "2", name: "High" },
-    status: statuses.get("3")!,
-    assignee: "Sam Lee",
-    created: t("2026-11-13T09:10:00Z"),
-    dueDate: "2026-12-01",
-    histories: [
-      hist(t("2026-11-13T12:00:00Z"), [statusItem("1", "2")], sam),
-      hist(t("2026-11-14T01:00:00Z"), [assign(null, "Sam Lee")], jo),
-      hist(t("2026-11-17T14:02:00Z"), [statusItem("2", "3")], sam),
-      hist(t("2026-11-18T10:00:00Z"), [flag(true)], jo),
-      hist(t("2026-11-21T16:30:00Z"), [statusItem("3", "2")], alex),
-      hist(t("2026-11-22T09:00:00Z"), [link("APP-290", true)], sam),
-      hist(t("2026-11-23T09:00:00Z"), [statusItem("2", "3")], sam),
-      hist(t("2026-11-26T14:00:00Z"), [flag(false)], jo),
-    ],
-    comments: [
-      {
-        id: "c1",
-        author: jo,
-        created: t("2026-11-26T15:00:00Z"),
-        updated: t("2026-11-26T15:00:00Z"),
-        body: "Waiting on payments",
-      },
-    ],
-  });
-}
 
 const explain = (card: IssueRecord, until = UNTIL) =>
   explainCard(card, base(), BOARD.columns, until, statuses, { scopeLabel: "Team board" });
@@ -352,6 +310,302 @@ describe("explainCard", () => {
   });
 });
 
+describe("the picture: timeline, terminal and HTML", () => {
+  const plain = new Painter("none");
+  const lengths = (tl: CardTimeline): number =>
+    [...tl.visits, ...tl.gaps].reduce((sum, x) => sum + (x.end - x.start), 0);
+
+  test("visits in time order with the move back; visits and gaps add up to the axis, also with a gap", () => {
+    const tl = cardTimeline(sampleExplanation())!;
+    expect(tl.visits.map((v) => [v.column, v.back, v.heat])).toEqual([
+      ["To Do", false, 0],
+      ["In Progress", false, 3],
+      ["Review", false, 4],
+      ["In Progress", true, 3],
+      ["Review", false, 4],
+    ]);
+    expect(tl.visits[3]).toMatchObject({ backFrom: "Review", backBy: "Alex Kim" });
+    expect(tl.visits[4]!.open).toBe(true);
+    expect(tl.gaps).toEqual([]);
+    expect(lengths(tl)).toBe(tl.to - tl.from);
+    // A gap in the changelog: the time before the move into Review is in no known column.
+    const c0 = UNTIL - 10 * D;
+    const gapped = explain(
+      issue({
+        key: "APP-4",
+        created: c0,
+        status: statuses.get("3")!,
+        histories: [hist(c0 + D, [statusItem("1", "2")]), hist(c0 + 3 * D, [statusItem("5", "3")])],
+      }),
+    );
+    const g = cardTimeline(gapped)!;
+    expect(g.gaps).toEqual([{ start: c0 + D, end: c0 + 3 * D }]);
+    expect(lengths(g)).toBe(g.to - g.from);
+    expect(explainView(gapped, plain, { width: 80, tz: "UTC" }).join("\n")).toContain("Not recorded");
+  });
+
+  test("terminal: fits 60 to 160 columns, no colour codes without colour, heat glyphs and the slow mark", () => {
+    const e = sampleExplanation();
+    for (const width of [60, 80, 100, 160]) {
+      const lines = explainView(e, plain, { width, tz: "UTC" });
+      for (const l of lines) expect(strWidth(l)).toBeLessThanOrEqual(width);
+      const text = lines.join("\n");
+      expect(text).not.toContain("\x1b");
+      expect(text).toContain("8d 4h of the 14d 21h elapsed were while flagged (54%).");
+      expect(text).toMatch(/^Review +[ █]+ +9d 2h +61% slow$/m);
+      expect(text).toMatch(/^In Progress +▓+ +◀▓+ +5d 18h +38%$/m);
+      if (width >= 100) expect(text).toContain("◀ moved back Sat 21 Nov 16:30: Review → In Progress by Alex Kim");
+    }
+    // The forecast and the due risk: below the main sentence, only with a forecast, the risk toned.
+    expect(explainView(e, plain, { width: 80, tz: "UTC" }).join("\n")).not.toMatch(/cards still open|^Due /m);
+    const due = explainView(dueSample(), plain, { width: 120, tz: "UTC" });
+    const main = due.indexOf(mainSentence(dueSample()));
+    expect(due.slice(main + 1, main + 3)).toEqual([
+      "Of 12 cards still open 3d after entering In Progress, half were done by 30 Nov and about 85% by 2 Dec.",
+      "Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.",
+    ]);
+    const toned = explainView(dueSample(), new Painter("truecolor"), { width: 100, tz: "UTC" });
+    expect(toned.find((l) => l.includes("Due 30 Nov"))).toContain("\x1b[");
+    expect((["overdue", "likely_late", "at_risk", "on_track", "unknown"] as const).map(dueTone)).toEqual([
+      "strong",
+      "strong",
+      "medium",
+      "plain",
+      "plain",
+    ]);
+    const none = dueSample();
+    expect(
+      forecastLines(
+        {
+          ...none,
+          forecast: {
+            ...none.forecast!,
+            method: "none",
+            note: "too few",
+            due: { ...none.forecast!.due!, risk: "unknown" },
+          },
+        },
+        "UTC",
+      ),
+    ).toEqual({
+      forecast: "No forecast: too few.",
+      due: { text: "Due 30 Nov; no forecast: risk unknown.", label: "risk unknown", tone: "plain" },
+    });
+    // Jira text in a column name cannot reach the terminal as an escape sequence.
+    const evil = { ...e, columns: e.columns.map((c) => ({ ...c, column: `${c.column}\x1b[2J\x1b]0;x\x07` })) };
+    const shown = explainView(evil, plain, { width: 100, tz: "UTC" }).join("\n");
+    expect(shown).not.toMatch(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+    expect(shown).toContain("Review");
+    // With colour: blocks in the heat colours, in either theme.
+    const light = explainView(e, new Painter("truecolor", "light"), { width: 100, tz: "UTC" }).join("\n");
+    expect(light).toContain("\x1b[38;2;156;47;0m█");
+  });
+
+  test("heat steps at their bounds; columns that are not in progress are grey whatever their share", () => {
+    expect([0, 0.0999, 0.1, 0.2499, 0.25, 0.4999, 0.5, 1].map(heatOf)).toEqual([0, 1, 2, 2, 3, 3, 4, 4]);
+    expect(heatOf(null)).toBe(0);
+    expect(heatOfColumn({ verdict: null, share: 1 })).toBe(0);
+    expect(heatOfColumn({ verdict: "usual", share: 0.5 })).toBe(4);
+    // The smallest round cell that fits: 15 days in 30 cells is 12 hours; 10 hours in 20 cells is 30 minutes.
+    expect(cellSize(15 * D, 30)).toBe(12 * H);
+    expect(cellSize(15 * D, 29)).toBe(16 * H);
+    expect(cellSize(10 * H, 20)).toBe(H / 2);
+    expect(cellsOf(0, 0, 0, H, 5)).toEqual([0, 1]); // at least one cell
+    expect(cellsOf(9 * H, 12 * H, 0, H, 5)).toEqual([4, 5]); // within the axis
+  });
+
+  test("exact cells: one bar and one condition band; the zone is named", () => {
+    // To Do for 1h, In Progress for 10h10m (a third of a cell past 20 cells: rounded down, not up), then
+    // Review for 50m; flagged from 5h20m to 9h on the axis: 24 cells of 30 minutes.
+    const start = UNTIL - 11 * H;
+    const e = explain(
+      issue({
+        key: "APP-40",
+        created: start - H,
+        status: statuses.get("3")!,
+        histories: [
+          hist(start, [statusItem("1", "2")], sam),
+          hist(start + 4 * H + 20 * 60_000, [flag(true)], jo),
+          hist(start + 8 * H, [flag(false)], jo),
+          hist(start + 10 * H + 10 * 60_000, [statusItem("2", "3")], sam),
+        ],
+      }),
+    );
+    const lines = explainView(e, plain, { width: 60, tz: "Europe/Berlin" });
+    expect(lines).toContain("Where the time went");
+    expect(lines.join("\n")).toContain("· 1 cell = 30m · Europe/Berlin");
+    const strip = (label: string): string => lines.find((l) => l.startsWith(label))!.slice(12, 12 + 24);
+    expect(strip("To Do")).toBe(`··${" ".repeat(22)}`);
+    expect(strip("In Progress")).toBe(`  ${"█".repeat(20)}  `);
+    expect(strip("Review")).toBe(`${" ".repeat(22)}░░`);
+    // Flagged from 5h20m on the axis, two thirds into cell 10: the band starts at cell 11.
+    expect(strip("Flagged")).toBe(`${" ".repeat(11)}${"━".repeat(7)}${" ".repeat(6)}`);
+  });
+
+  test("a reopened card: the axis starts at the reopening, and says so; no known time is 'not recorded'", () => {
+    const c0 = UNTIL - 30 * D;
+    const reopened = UNTIL - 5 * D;
+    const e = explain(
+      issue({
+        key: "APP-3",
+        created: c0,
+        status: statuses.get("2")!,
+        histories: [
+          hist(c0 + D, [statusItem("1", "2")]),
+          hist(c0 + 4 * D, [statusItem("2", "4")]),
+          hist(reopened, [statusItem("4", "2")], alex),
+        ],
+      }),
+    );
+    const tl = cardTimeline(e)!;
+    expect([tl.from, tl.to, tl.reopenedAt, tl.gaps]).toEqual([reopened, UNTIL, reopened, []]);
+    const text = explainView(e, plain, { width: 100, tz: "UTC" }).join("\n");
+    expect(text).toContain("Reopened Mon 23 Nov 09:00: the axis starts there.");
+    expect(text).not.toContain("Not recorded");
+    expect(text).toContain("No column moves recorded since the reopening");
+  });
+
+  test("a done card: the axis ends shortly after the done; Done is grey", () => {
+    const d0 = UNTIL - 40 * D;
+    const e = explain(
+      issue({
+        key: "APP-9",
+        created: d0,
+        status: statuses.get("4")!,
+        histories: [hist(d0 + D, [statusItem("1", "2")]), hist(d0 + 5 * D, [statusItem("2", "4")])],
+      }),
+    );
+    const tl = cardTimeline(e)!;
+    expect(tl.doneAt).toBe(d0 + 5 * D);
+    expect(tl.to).toBe(d0 + 5 * D + 5 * D * DONE_TAIL);
+    expect(tl.visits.at(-1)).toMatchObject({ column: "Done", heat: 0, open: true, seconds: 35 * 24 * 3600 });
+    expect(lengths(tl)).toBe(tl.to - tl.from);
+    // Found by the property test: done from the creation, then a move after the tail; nothing past the axis.
+    const late = explainCard(
+      issue({
+        key: "APP-8",
+        created: UNTIL - 10 * D,
+        status: statuses.get("6")!,
+        histories: [hist(UNTIL - 10 * D + H + 1, [statusItem("4", "6")])],
+      }),
+      base(),
+      undefined,
+      UNTIL,
+      statuses,
+    );
+    const lt = cardTimeline(late)!;
+    expect([lt.to - lt.from, lt.gaps, lt.visits.map((v) => v.column)]).toEqual([H, [], ["Done"]]);
+  });
+
+  test("thirty short visits: one ◀ per run of cells, three moved-back lines, a shortened path", () => {
+    const s0 = UNTIL - 2 * D;
+    const hs = [hist(s0, [statusItem("1", "2")], sam)];
+    for (let i = 1; i <= 30; i++)
+      hs.push(hist(s0 + i * 600_000, [i % 2 ? statusItem("2", "3") : statusItem("3", "2")], alex));
+    const e = explain(issue({ key: "APP-30", created: s0 - H, status: statuses.get("2")!, histories: hs }));
+    for (const width of [60, 100]) {
+      const lines = explainView(e, plain, { width, tz: "UTC" });
+      for (const l of lines) expect(strWidth(l)).toBeLessThanOrEqual(width);
+      const text = lines.join("\n");
+      expect(text.match(/◀ moved back \w{3} /g)).toHaveLength(3);
+      expect(text).toContain("and 12 more moves back");
+      expect(text).toContain("… 20 more …");
+      // More visits than cells: one ◀ for the run, the rest a solid block.
+      expect(lines.find((l) => l.startsWith("In Progress"))).toMatch(/^In Progress +█?◀█{10,} /);
+    }
+    // Runs of cells: a move back in a cell an earlier visit drew gets no ◀ (the first run), and
+    // each later run after a Review stay gets its own.
+    const r0 = UNTIL - 11 * H;
+    const runs = explain(
+      issue({
+        key: "APP-31",
+        created: r0 - H,
+        status: statuses.get("2")!,
+        histories: [
+          hist(r0, [statusItem("1", "2")], sam),
+          hist(r0 + 5 * 60_000, [statusItem("2", "3")], sam),
+          hist(r0 + 10 * 60_000, [statusItem("3", "2")], alex),
+          hist(r0 + 3 * H, [statusItem("2", "3")], sam),
+          hist(r0 + 5 * H, [statusItem("3", "2")], alex),
+          hist(r0 + 7 * H, [statusItem("2", "3")], sam),
+          hist(r0 + 9 * H, [statusItem("3", "2")], alex),
+        ],
+      }),
+    );
+    const rl = explainView(runs, plain, { width: 60, tz: "UTC" });
+    expect(rl.join("\n")).toContain("· 1 cell = 30m ·");
+    expect(rl.find((l) => l.startsWith("In Progress"))!.slice(12, 36)).toBe("  ██████    ◀███    ◀███");
+  });
+
+  test("the main line: a gap with elapsed time is said, not 'no elapsed time'", () => {
+    const e = sampleExplanation();
+    expect(mainSentence({ ...e, main: null })).toBe(
+      "No column time recorded in the 14d 21h elapsed: the changelog has a gap.",
+    );
+    expect(mainSentence({ ...e, main: null, cycle: { ...e.cycle, elapsedSeconds: 0 } })).toBe(
+      "No elapsed time yet in this cycle.",
+    );
+  });
+
+  test("a card that never moved, and one with no stay, say so", () => {
+    const still = explain(issue({ key: "APP-20", created: UNTIL - 2 * D, status: statuses.get("1")!, histories: [] }));
+    expect(emptyNote(still, cardTimeline(still))).toBe(
+      "No column moves recorded in this cycle: APP-20 has been in To Do all along.",
+    );
+    const nowhere = explain(
+      issue({ key: "APP-21", created: UNTIL - 2 * D, status: statuses.get("6")!, histories: [] }),
+    );
+    const text = explainView(nowhere, plain, { width: 80, tz: "UTC" }).join("\n");
+    expect(text).toContain("No column stays recorded for APP-21 in this cycle");
+    expect(renderExplainPage(nowhere, { tz: "UTC" })).toContain("No column stays recorded for APP-21");
+  });
+
+  test("HTML: every Jira text is escaped, in text, titles and labels", () => {
+    const evil = `<img src=x onerror=alert(1)>"'&`;
+    const card = app311();
+    const e = explain({
+      ...card,
+      summary: evil,
+      histories: [...card.histories, hist(t("2026-11-27T09:00:00Z"), [flag(true)], human(evil))],
+    });
+    const page = renderExplainPage(
+      { ...e, scopeLabel: evil },
+      { tz: "UTC", warnings: [evil], reportHref: `/?x="><b>` },
+    );
+    expect(page).not.toContain("<img");
+    expect(page).not.toContain('"><b>');
+    expect(page).toContain("&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;");
+    expect(page).not.toMatch(/<script|style="/);
+    // The column name in the path list and the bars' titles; a javascript: link to Jira is no link.
+    const cols = renderExplainPage(
+      { ...e, url: "javascript:alert(1)", columns: e.columns.map((c) => ({ ...c, column: `<b>${c.column}</b>` })) },
+      { tz: "UTC" },
+    );
+    expect(cols).toContain('<span class="pn">&lt;b&gt;Review&lt;/b&gt;</span>');
+    expect(cols).not.toContain("<b>");
+    expect(cols).not.toContain("javascript:");
+    expect(cols).not.toContain("Open in Jira");
+    // A past until: the page names the time, not "now".
+    const past = renderExplainPage(sampleExplanation(), { tz: "UTC", asNow: false });
+    expect(past).not.toMatch(/→ now|to now|Now in/);
+    expect(past).toContain("At Sat 28 Nov 09:00 in Review for 5d");
+    expect(past).toContain("Times in UTC");
+    // The forecast: absent without one; with one, a hostile column name inside the phrase is escaped.
+    expect(renderExplainPage(sampleExplanation(), { tz: "UTC" })).not.toContain('class="xp-fc"');
+    const d = dueSample();
+    const fc = renderExplainPage({ ...d, forecast: { ...d.forecast!, column: "<b>Doing</b>" } }, { tz: "UTC" });
+    expect(fc).toContain("after entering &lt;b&gt;Doing&lt;/b&gt;, half were done by 30 Nov");
+    expect(fc).not.toContain("<b>");
+    expect(fc).toContain(
+      '<span class="badge due medium">at risk</span> Due 30 Nov; likely done 30 Nov to 2 Dec: at risk.',
+    );
+    // A hostile due date in the due line.
+    const hostile = renderExplainPage(dueSample(`<img src=x onerror=alert(1)>`), { tz: "UTC" });
+    expect(hostile).toContain('<p class="xp-due"><span class="badge due plain">risk unknown</span> Due &lt;img');
+    expect(hostile).not.toContain("<img");
+  });
+});
+
 describe("jiradiff explain", () => {
   const env = { ...process.env };
   afterEach(() => {
@@ -459,9 +713,12 @@ describe("jiradiff explain", () => {
     return calls;
   }
 
-  async function run(args: string[]): Promise<{ code: number; out: string; err: string }> {
+  /** Runs the CLI as in a pipe, or (tty) as on a terminal 100 columns wide. */
+  async function run(args: string[], tty = false): Promise<{ code: number; out: string; err: string }> {
     let out = "";
     let err = "";
+    const [isTTY, columns] = [process.stdout.isTTY, process.stdout.columns];
+    Object.assign(process.stdout, { isTTY: tty, columns: 100 });
     const o = spyOn(process.stdout, "write").mockImplementation((s) => {
       out += String(s);
       return true;
@@ -476,6 +733,7 @@ describe("jiradiff explain", () => {
     } finally {
       o.mockRestore();
       e.mockRestore();
+      Object.assign(process.stdout, { isTTY, columns });
     }
   }
 
@@ -513,6 +771,13 @@ describe("jiradiff explain", () => {
         "POST /rest/api/3/changelog/bulkfetch",
         'search (project = APP) AND (key = "APP-311")',
       ]);
+      // On a terminal, the picture by default (no colour with NO_COLOR); -o text is the same text as in a pipe.
+      process.env.NO_COLOR = "1";
+      const visual = await run(["explain", "APP-311", ...until], true);
+      expect(visual.out).toStartWith("APP-311  Checkout fails on retry\n");
+      expect(visual.out).toContain("Where the time went");
+      expect(visual.out).not.toContain("\x1b[");
+      expect((await run(["explain", "APP-311", ...until, "-o", "text"], true)).out).toBe(text.out);
       const json = await run(["explain", "APP-311", ...until, "-o", "json"]);
       expect(JSON.parse(json.out)).toMatchObject({ key: "APP-311", main: { condition: "flagged" }, warnings: [] });
 
@@ -540,6 +805,8 @@ describe("jiradiff explain", () => {
       );
       expect((await run(["explain", "APP-311", ...until, "-o", "md"])).code).toBe(2);
       expect((await run(["explain", "not a key", ...until])).err).toContain("explain needs an issue key");
+      expect((await run(["explain", "APP-311x", ...until])).err).toContain("explain needs an issue key");
+      expect((await run(["explain", "1APP-311", ...until])).err).toContain("explain needs an issue key");
     } finally {
       globalThis.fetch = fetch0;
     }

@@ -48,6 +48,8 @@ export interface HtmlOptions {
   extras?: BoardExtras;
   /** HTML placed under the page header: the web server's form for choosing board and window. */
   controls?: string;
+  /** Served pages: the address of an issue's explanation (`/explain?key=`); its key then links there. */
+  explainHref?: (key: string) => string;
 }
 
 /** Escape text for HTML, after removing control characters. */
@@ -122,7 +124,7 @@ function hunk(h: Hunk): string {
   ].join("");
 }
 
-function issue(v: IssueView, boardLink: string | null): string {
+function issue(v: IssueView, boardLink: string | null, explainHref?: (key: string) => string): string {
   const d = v.diff;
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"]
     .filter(Boolean)
@@ -135,10 +137,12 @@ function issue(v: IssueView, boardLink: string | null): string {
   return [
     `<article class="issue${d.attention.length ? " attn" : ""}" id="${issueId(d.key)}">`,
     `<header class="ih"><span class="letter ${v.letter}" title="${LETTER_TITLE[v.letter]}">${v.letter}</span>`,
-    ext(d.url, esc(d.key, true), "key"),
+    explainHref
+      ? `<a class="key" href="${esc(explainHref(d.key), true)}" title="Where the time went">${esc(d.key, true)}</a>`
+      : ext(d.url, esc(d.key, true), "key"),
     attn,
     `<h3>${esc(d.summary, true)}</h3>`,
-    `<p class="facts">${facts.join(" · ")}${boardLink ? ` · <a href="#${boardLink}">On the board</a>` : ""}</p>`,
+    `<p class="facts">${facts.join(" · ")}${boardLink ? ` · <a href="#${boardLink}">On the board</a>` : ""}${explainHref ? ` · ${ext(d.url, "Jira ↗")}` : ""}</p>`,
     v.flowNote ? `<p class="facts">${esc(v.flowNote, true)}</p>` : "",
     "</header>",
     v.notes.length ? `<div class="inotes">${notes(v.notes)}</div>` : "",
@@ -500,7 +504,9 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
     const blocks = r.summary.byScope.map((s) => {
       const own = views.filter((v) => v.diff.primaryScopeId === s.scopeId);
       const si = scopeIndex.get(s.scopeId) ?? 0;
-      const items = own.map((v) => issue(v, anchors[si]?.has(v.diff.key) ? cardId(si, v.diff.key) : null)).join("");
+      const items = own
+        .map((v) => issue(v, anchors[si]?.has(v.diff.key) ? cardId(si, v.diff.key) : null, o.explainHref))
+        .join("");
       return `<section class="scope-block"><h2>${scopeHeading(r, s.scopeId)}</h2>${items || `<p class="muted">No changes in this window.</p>`}</section>`;
     });
     body.push(
@@ -530,7 +536,11 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body, compare, due);
 }
 
-function htmlDocument(title: string, body: string[], compare = false, due = false): string {
+/**
+ * A whole page around `body`, with the report's stylesheet and, for a report with a comparison or
+ * due dates, the extra ones: the only styles the CSP allows (all are hashed in CSP).
+ */
+export function htmlDocument(title: string, body: string[], compare = false, due = false): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -569,11 +579,13 @@ export function renderPage(o: { title: string; lead?: string; controls?: string;
 const LIGHT_TOKENS = `--bg:#ffffff;--fg:#171717;--muted:#666666;--faint:#737373;--line:#eaeaea;--line-strong:#d4d4d4;--panel:#fafafa;--fill:#f4f4f4;--dot:#e2e2e2;
 --del-bg:#ffeff0;--del-em:#ffc9cc;--del-fg:#d8262f;--add-bg:#e9f9ee;--add-em:#b4ecc6;--add-fg:#18794e;
 --chg:#a45b00;--chg-bg:#fff5e0;--attn:#c2410c;--note-bg:#fff3ec;--note-line:#ffd3bd;--accent:#0070f3;--join:#0070f3;--left:#8e4ec6;
---grain:.05;--glow:rgb(245 79 132/.09);--glow-edge:rgb(245 79 132/.045);`;
+--grain:.05;--glow:rgb(245 79 132/.09);--glow-edge:rgb(245 79 132/.045);
+--h0:#d4d4d4;--h1:#fde3cc;--h2:#f7b07a;--h3:#e26b2b;--h4:#a33a06;--cd:#8250df;--us:rgb(0 112 243/.28);--gap:#a3a3a3;`;
 const DARK_TOKENS = `--bg:#0a0a0a;--fg:#ededed;--muted:#a1a1a1;--faint:#8f8f8f;--line:#262626;--line-strong:#3d3d3d;--panel:#111111;--fill:#161616;--dot:#222222;
 --del-bg:#2b1215;--del-em:#6b1f26;--del-fg:#ff6369;--add-bg:#0e2417;--add-em:#1d5530;--add-fg:#4cc38a;
 --chg:#f5a524;--chg-bg:#2a1f0a;--attn:#ff7a3d;--note-bg:#22140c;--note-line:#5c2c14;--accent:#52a8ff;--join:#52a8ff;--left:#bf7af0;
---grain:.07;--glow:rgb(245 79 132/.24);--glow-edge:rgb(245 79 132/.1);`;
+--grain:.07;--glow:rgb(245 79 132/.24);--glow-edge:rgb(245 79 132/.1);
+--h0:#3d3d3d;--h1:#4a2a14;--h2:#8a4317;--h3:#dd6a26;--h4:#ffb072;--cd:#bf7af0;--us:rgb(82 168 255/.4);--gap:#6b6b6b;`;
 
 // Paper grain: grey fractal noise, tiled over the whole page at low opacity (--grain).
 const GRAIN = `data:image/svg+xml,${encodeURIComponent(
@@ -795,6 +807,51 @@ details.controls>summary{min-height:44px;display:flex;align-items:center;gap:8px
 .ctl .actions a:hover{border-color:var(--line-strong)}
 .ctl .hint{font:12px var(--mono);color:var(--muted)}
 .error{border:1px solid var(--del-fg);background:var(--del-bg);border-radius:var(--r);padding:12px 14px;margin:16px 0}
+.xk{font-family:var(--mono);font-weight:500;color:var(--muted)}
+header.top .facts{margin:10px 0 0;color:var(--muted)}
+.xp-links{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
+.xp-links a{display:inline-flex;align-items:center;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:var(--fg);font-weight:500}
+.xp-links a:hover{border-color:var(--line-strong)}
+.xp-main{font-size:17px;font-weight:500;letter-spacing:-.01em;margin:24px 0 0;max-width:70ch}.xp-fc,.xp-due{margin:8px 0 0;max-width:70ch}.badge.due{margin-right:4px}.badge.due.strong{background:var(--del-bg);color:var(--del-fg);box-shadow:inset 0 0 0 1px var(--del-fg)}.badge.due.medium{background:transparent;box-shadow:inset 0 0 0 1px var(--attn)}.badge.due.plain{background:var(--fill);color:var(--muted)}
+.xp-empty{border:1px solid var(--note-line);background:var(--note-bg);border-radius:var(--r);padding:12px 14px;margin:16px 0 0}
+.xp-note{margin:0 0 12px;max-width:80ch;font-size:13px}
+.xp-axis{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;font:11px/1.4 var(--mono);color:var(--muted);margin:0 0 6px}
+.xp-axis span:last-child{text-align:right}
+.xp-tz{margin:-2px 0 8px;font:11px/1.4 var(--mono);color:var(--faint)}
+.xp-rows{display:grid;gap:10px}
+.xr{display:grid;gap:4px;min-width:0}
+.xl{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-width:0}
+.xn{font-weight:500}
+.xr.slow .xn{color:var(--attn)}
+.xv{font:12px var(--mono);color:var(--muted)}
+.xb{display:block;width:100%;height:22px;background:var(--fill);border-radius:3px}
+.xb.thin{height:10px;background:transparent;border-bottom:1px solid var(--line)}
+.xb .gl{stroke:var(--line-strong);stroke-width:1px;vector-effect:non-scaling-stroke}
+.xb .p85{stroke:var(--accent);stroke-width:2px;vector-effect:non-scaling-stroke}
+.xu{margin:0;font-size:12px;color:var(--muted)}
+.h0{fill:var(--h0);background:var(--h0)}.h1{fill:var(--h1);background:var(--h1)}.h2{fill:var(--h2);background:var(--h2)}.h3{fill:var(--h3);background:var(--h3)}.h4{fill:var(--h4);background:var(--h4)}
+.cd{fill:var(--cd);background:var(--cd)}.bk{fill:var(--fg);background:var(--fg)}.us{fill:var(--us);background:var(--us)}.gap{fill:var(--gap);background:repeating-linear-gradient(45deg,var(--gap) 0 2px,transparent 2px 4px)}
+rect.gap{fill:var(--gap);opacity:.5}
+.badge.fast{background:transparent;color:var(--add-fg);box-shadow:inset 0 0 0 1px var(--add-fg)}
+.badge.unk{background:var(--fill);color:var(--muted)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:2px;vertical-align:-1px;margin-right:4px;flex:none}
+.xp-legend{margin:14px 0 0;font-size:12px;color:var(--muted);line-height:2}
+.xp-legend .sw{margin-left:6px}
+.xp-path{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.xp-path li{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.xp-path .sw{grid-row:1;grid-column:1;align-self:center}
+.xp-path .pn{grid-row:1;grid-column:2;font-weight:500}
+.xp-path .pd{grid-row:1;grid-column:3;font:12px var(--mono);justify-self:end;white-space:nowrap}
+.xp-path .pt{grid-column:2/-1;font:12px var(--mono);color:var(--muted)}
+.xp-path .pb{grid-column:2/-1;font-size:12px;color:var(--chg)}
+.xp-path li.back{border-color:var(--chg)}
+.xp-list{margin:0;padding-left:20px;display:grid;gap:4px;max-width:80ch}
+.xp-list .warn{color:var(--chg)}
+.xp-key{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:16px 0 0}
+.xp-key label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+.xp-key input{min-height:44px;padding:0 12px;font:15px var(--mono);color:var(--fg);background:var(--bg);border:1px solid var(--line-strong);border-radius:6px;width:min(100%,14em)}
+.xp-key button{min-height:44px;padding:0 18px;font:500 14px var(--sans);color:var(--bg);background:var(--fg);border:1px solid var(--fg);border-radius:6px;cursor:pointer}
+@media (min-width:720px){.xr{grid-template-columns:minmax(10rem,15rem) minmax(0,1fr);align-items:center;column-gap:16px}.xr .xu{grid-column:2}.xl{flex-direction:column;gap:0}}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 @media print{nav.tabs{display:none}#v-board:checked~main .changes,#v-changes:checked~main .board{display:block}header.top::before,body::before,body::after{content:none}}

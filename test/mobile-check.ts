@@ -9,11 +9,17 @@
 //   bun run test:mobile -- --shots out/      # also save screenshots
 //   bun run test:mobile -- "http://127.0.0.1:8787/?board=42&token=..."   # a page from jiradiff serve
 //   ... --cookie "jiradiff_seen=<key>:<from>:<to>"   # with a cookie, e.g. a remembered visit
+//
+// Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
+// and the report as served (issue keys link to the explain page) at every width.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { renderExplainPage } from "../src/render/explainhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
+import { explainForm } from "../src/server.ts";
+import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
@@ -30,7 +36,7 @@ const WIDTHS = [
   { name: "desktop-1440", width: 1440, height: 900, mobile: false },
 ];
 
-function sampleHtml(): string {
+function sampleHtml(served = false): string {
   const r = sampleReport(
     [
       issue({
@@ -66,9 +72,36 @@ function sampleHtml(): string {
     [...trendCards(), ...dueCards()],
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
-  r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";
+  // On a copy: the scope is the shared test board, which the explain pages read too.
+  const scope = r.scopes[0]!;
+  r.scopes[0] = {
+    ...scope,
+    columns: scope.columns!.map((c, i) =>
+      i === 1 ? { ...c, name: "In Progress (waiting for the security and compliance review)" } : c,
+    ),
+  };
   const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
-  return renderHtml(r, { context: 2, maxRows: 60, brief: false, extras });
+  return renderHtml(r, {
+    context: 2,
+    maxRows: 60,
+    brief: false,
+    extras,
+    ...(served ? { explainHref: (key: string) => `/explain?key=${key}&board=1` } : {}),
+  });
+}
+
+/** The explain page of the sample card, with a long column name, summary and blocker key. */
+function explainHtml(): string {
+  const e = sampleExplanation();
+  e.summary = "Checkout fails on retry when the payment provider times out and the customer pays again";
+  e.columns[1]!.column = "In Progress (waiting for the security and compliance review)";
+  return renderExplainPage(e, {
+    tz: "Europe/London",
+    warnings: ["History capped at 3000 cards: older cards are missing from the usual times."],
+    reportHref: "/?board=1",
+    apiHref: "/api/explain?key=APP-311&board=1",
+    controls: explainForm("APP-311", new URLSearchParams("board=1")),
+  });
 }
 
 /** Problems on the current screen: horizontal scroll, elements outside the screen, overlaps, small tap targets. */
@@ -95,7 +128,7 @@ async function layoutProblems(page: Page, checkTargets: boolean): Promise<string
     // Parts of one card, issue header, hunk header, column header or tab bar must not overlap.
     for (const parent of Array.from(
       document.querySelectorAll(
-        ".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a, .ctl, .ctl .actions",
+        ".card, .ih, .hunk h4, .col header, .tabs-in, .attn-list a, .index a, .ctl, .ctl .actions, .xl, .xp-path li, .xp-links, .xp-axis",
       ),
     )) {
       if (!visible(parent)) continue;
@@ -333,6 +366,55 @@ async function main(): Promise<void> {
       await ctx.close();
     }
 
+    // The explain page and the report as served, at every width and in both schemes.
+    if (!args[0]) {
+      const dir = mkdtempSync(join(tmpdir(), "jiradiff-mobile-"));
+      const pages = [
+        { name: "explain", file: join(dir, "explain.html"), html: explainHtml() },
+        // A card with a forecast and a due date at risk.
+        {
+          name: "explain-due",
+          file: join(dir, "explain-due.html"),
+          html: renderExplainPage(dueSample(), { tz: "Europe/London", reportHref: "/?board=1" }),
+        },
+        { name: "served", file: join(dir, "served.html"), html: sampleHtml(true) },
+      ];
+      for (const pg of pages) writeFileSync(pg.file, pg.html);
+      for (const v of WIDTHS) {
+        for (const scheme of ["light", "dark"] as const) {
+          for (const pg of pages) {
+            const ctx = await browser.newContext({
+              viewport: { width: v.width, height: v.height },
+              isMobile: v.mobile,
+              hasTouch: v.mobile,
+              deviceScaleFactor: v.mobile ? 2 : 1,
+              colorScheme: scheme,
+            });
+            const page = await ctx.newPage();
+            await page.goto(`file://${pg.file}`);
+            for (const p of await layoutProblems(page, v.mobile)) fail(`${v.name} ${scheme} ${pg.name}`, p);
+            if (pg.name === "explain") {
+              const bars = await page.evaluate(() => document.querySelectorAll("svg.xb rect").length);
+              if (bars < 10) fail(`${v.name} ${scheme} explain`, `only ${bars} bars drawn`);
+            }
+            if (shots && pg.name.startsWith("explain"))
+              await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
+            await ctx.close();
+          }
+        }
+      }
+      const ctx = await browser.newContext({
+        viewport: { width: 360, height: 740 },
+        isMobile: true,
+        hasTouch: true,
+        javaScriptEnabled: false,
+      });
+      const page = await ctx.newPage();
+      await page.goto(`file://${pages[0]!.file}`);
+      for (const p of await layoutProblems(page, true)) fail("phone-360 no-js explain", p);
+      await ctx.close();
+    }
+
     // Without JavaScript the tabs and the filter still work (CSS only).
     const ctx = await browser.newContext({
       viewport: { width: 360, height: 740 },
@@ -380,7 +462,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }
