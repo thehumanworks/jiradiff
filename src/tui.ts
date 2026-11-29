@@ -636,7 +636,11 @@ export class Viewer {
   private flowRows(scopeId: string | undefined, width: number): string[] {
     return flowLines(this.report, scopeId).flatMap((l) =>
       wrapSegs([{ text: sanitize(`${l.label}  ${l.text}`, true) }], Math.max(1, width - 2)).map((segs) =>
-        compose(this.p, [[`  ${segs.map((x) => x.text).join("")}`, "muted"]], width),
+        compose(
+          this.p,
+          [[`  ${segs.map((x) => x.text).join("")}`, l.tone === "attention" ? "warn" : l.tone ? "text" : "muted"]],
+          width,
+        ),
       ),
     );
   }

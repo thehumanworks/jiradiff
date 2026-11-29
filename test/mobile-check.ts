@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHtml } from "../src/render/html.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue } from "./sample.ts";
+import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 type Page = any;
 
@@ -62,6 +62,7 @@ function sampleHtml(): string {
     ],
     { stalledDays: 5 },
     true,
+    trendCards(),
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";

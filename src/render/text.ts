@@ -5,6 +5,18 @@ import { usualPhrase } from "../flow.ts";
 import { fastPhrase } from "../flowreport.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
+import {
+  foldedNotEnough,
+  foldedUsual,
+  measureDetail,
+  type ScopeTrend,
+  sparkline,
+  spanLabel,
+  trendHeading,
+  trendLabel,
+  trendSeries,
+  trendValue,
+} from "../trend.ts";
 import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
 
 export interface TextOptions {
@@ -65,11 +77,12 @@ export const FAST_SHOWN = 5;
  * cards done in the history, and the cards that passed a column quickly in the window. Nothing
  * without a history read.
  */
-export function flowLines(r: Report, scopeId?: string): Array<{ label: string; text: string }> {
-  const out: Array<{ label: string; text: string }> = [];
+export function flowLines(r: Report, scopeId?: string): FlowLine[] {
+  const out: FlowLine[] = [];
   for (const f of r.flow ?? []) {
     if (scopeId !== undefined && f.scopeId !== scopeId) continue;
     const title = r.scopes.length > 1 ? ` · ${r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId}` : "";
+    if (f.compare) out.push(...compareLines(f.compare, title));
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
         ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }).replace(/^usual /, "")} (${plural(c.n, "card")})`
@@ -84,6 +97,50 @@ export function flowLines(r: Report, scopeId?: string): Array<{ label: string; t
     }
   }
   return out;
+}
+
+/** A line of the flow section. `tone`: a compared measure outside the usual range ("attention": in the direction that can delay work). */
+export interface FlowLine {
+  label: string;
+  text: string;
+  tone?: "attention" | "change";
+}
+
+/**
+ * "Compared with before": one line when nothing changed (or nothing can be judged); otherwise a
+ * heading, one line per measure outside the usual range (attention first) with its trend strip,
+ * and the rest folded into one line each.
+ */
+export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
+  const label = `Compared with before${title}`;
+  const len = spanLabel(t.windowMs);
+  if (t.limit) {
+    const now = t.measures
+      .filter((m) => m.value !== null)
+      .map((m) => `${trendLabel(m.measure).toLowerCase()} ${trendValue(m.measure, m.value)}`);
+    return [{ label, text: `not enough history: ${t.limit}. This ${len}: ${now.join(" · ")}` }];
+  }
+  const changed = t.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
+  const usual = foldedUsual(t);
+  const notEnough = foldedNotEnough(t);
+  if (!changed.length) {
+    return [
+      { label, text: `${trendHeading(t)}. No notable change: ${usual || "nothing to compare"}` },
+      ...(notEnough ? [{ label: "Not enough history", text: notEnough }] : []),
+    ];
+  }
+  return [
+    { label, text: trendHeading(t) },
+    ...changed.map(
+      (m): FlowLine => ({
+        label: trendLabel(m.measure),
+        text: `${sparkline(trendSeries(t, m.measure), m.value)}  ${measureDetail(m, len)}`,
+        tone: m.attention ? "attention" : "change",
+      }),
+    ),
+    ...(usual ? [{ label: "No notable change", text: usual }] : []),
+    ...(notEnough ? [{ label: "Not enough history", text: notEnough }] : []),
+  ];
 }
 
 /** "12w", "10d", "36h": the history length in its largest whole unit. */
@@ -202,7 +259,10 @@ export function renderText(report: Report, opts: TextOptions): string {
   }
   const flow = flowLines(r);
   if (flow.length) out.push("");
-  for (const l of flow) out.push(`${p.bold(l.label)}  ${p.dim(l.text)}`);
+  for (const l of flow)
+    out.push(
+      `${p.bold(l.label)}  ${l.tone === "attention" ? p.yellow(l.text) : l.tone === "change" ? l.text : p.dim(l.text)}`,
+    );
 
   if (opts.brief) return out.join("\n");
 

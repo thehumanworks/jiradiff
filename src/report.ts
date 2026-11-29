@@ -7,6 +7,7 @@ import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
 import { compareSlow, scopeFlow, slowMessage, type FlowCard, type Judged, type ScopeFlow } from "./flowreport.ts";
 import { scopeTitle } from "./scope.ts";
+import { scopeTrend } from "./trend.ts";
 import type { IssueRecord } from "./types.ts";
 
 export type Mode = "net" | "log";
@@ -213,13 +214,29 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   }
   // The section's cards with their values at the end of the window, as the issues show them.
   const byKey = new Map([...byIssueId.values()].map((d) => [d.key, d]));
-  return results.map(({ flow }) => {
+  // Compared with before: each card counts in its primary scope only.
+  const firstHistory = new Map<string, string>();
+  for (const r of results) for (const i of r.h.issues) if (!firstHistory.has(i.id)) firstHistory.set(i.id, r.scope.id);
+  const primary = (i: IssueRecord): string | undefined => byIssueId.get(i.id)?.primaryScopeId ?? firstHistory.get(i.id);
+  return results.map(({ flow, scope, h }) => {
+    const compare = scopeTrend(
+      h.issues.filter((i) => primary(i) === scope.id),
+      scope.columns?.length ? scope.columns : undefined,
+      {
+        since: ctx.since,
+        until: ctx.until,
+        historySince: h.since,
+        truncated: h.truncated,
+        ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
+        statuses: ctx.statuses,
+      },
+    );
     const named = (c: FlowCard): FlowCard => {
       const d = byKey.get(c.issueKey);
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
     };
     const mine = (c: FlowCard): boolean => own.get(flow.scopeId)!.has(c.issueKey);
-    return { ...flow, slow: flow.slow.filter(mine).map(named), fast: flow.fast.filter(mine).map(named) };
+    return { ...flow, slow: flow.slow.filter(mine).map(named), fast: flow.fast.filter(mine).map(named), compare };
   });
 }
 

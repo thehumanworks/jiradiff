@@ -9,7 +9,7 @@ import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue } from "./sample.ts";
+import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -239,6 +239,29 @@ describe("renderers", () => {
       ratio: 0,
       usual: { n: 13, p25Seconds: 86400, medianSeconds: 129600, p75Seconds: 172800, p85Seconds: 178560 },
     });
+    // Compared with before, in every output, from the history alone (with earlier cards done each day).
+    const c = sampleReport([stalledIssue()], { stalledDays: 5 }, true, trendCards());
+    const doneLine = "1 card; previous 24h: 4; usual 3 to 6: fewer than usual; the previous 24h was usual";
+    const ctext = renderText(c, { color: false, brief: true, textLines: 4, width: 160 });
+    expect(ctext).toMatch(
+      /Compared with before {2}the last 24h against 11 earlier 24h windows at the same time of the week/,
+    );
+    expect(ctext).toMatch(new RegExp(`\nDone  [▁-█]{11} [▁-█]  ${doneLine}\n`));
+    expect(ctext.indexOf("Compared with before")).toBeLessThan(ctext.indexOf("Flow  "));
+    expect(ctext).toContain("Not enough history  cycle time (1 done card with a known start; 5 needed)");
+    expect(renderMarkdown(c, { brief: true, textLines: 4 })).toContain(`**Done:** `);
+    const chtml = renderHtml(c, { context: 2, maxRows: 60, brief: false });
+    expect(chtml).toMatch(
+      /<h2>Compared with before<\/h2>.*<li class="attn"><svg class="spark"[^>]*>(<rect [^>]*\/>){12}<\/svg><span><b>Done<\/b> /,
+    );
+    expect(chtml).toContain(doneLine);
+    const cj = JSON.parse(renderJson(c)).flow[0].compare;
+    expect(cj.measures[0]).toMatchObject({ measure: "done", value: 1, verdict: "lower", attention: true });
+    expect(cj.current).toMatchObject({ since: "2026-11-25T12:00:00+00:00", done: 1 });
+    expect(cj.earlier).toHaveLength(11);
+    expect(new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 40).join("\n")).toContain(
+      `Done  `,
+    );
     // Without a history: no flow section and no change to the daily diff.
     const none = renderText(sampleReport(), { color: false, brief: false, textLines: 4, width: 160 });
     expect(none).not.toMatch(/Flow|Passed quickly|slow/);

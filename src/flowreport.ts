@@ -14,6 +14,7 @@ import {
   type ColumnStats,
 } from "./flow.ts";
 import { formatElapsed } from "./time.ts";
+import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
 
 const CATEGORY_RANK: Record<StatusCategory, number> = { new: 0, indeterminate: 1, done: 2, unknown: 3 };
@@ -83,6 +84,8 @@ export interface ScopeFlow {
   slow: FlowCard[];
   /** Cards that left an in-progress column for good in the window, much faster than usual ("passed quickly"). */
   fast: FlowCard[];
+  /** Compared with before: this window against earlier windows of the same length (see trend.ts). Set by the report. */
+  compare?: ScopeTrend;
 }
 
 /** A judged card, with the issue it is about (the history's copy). */

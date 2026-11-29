@@ -189,6 +189,11 @@ export interface ScopeHistory {
   issues: IssueRecord[];
   /** The cap (--history-max) cut the read: only the cards updated most recently are in. Newest update first. */
   truncated: boolean;
+  /**
+   * Only when truncated: the oldest Jira `updated` among the cards kept. Every card left out was
+   * last updated at or before it, so the history is complete for changes after it.
+   */
+  completeSince?: number;
   /** Cards Jira returned for this read; 0 when the history came from serve's cache unchanged. */
   issuesRead: number;
   /** Jira requests this read made: search pages and changelogs. */
@@ -275,6 +280,13 @@ export class HistoryCache {
     while (this.entries.size > this.maxScopes) this.entries.delete(this.entries.keys().next().value!);
     return { entry: await value, state: refresh ? "refreshed" : "read" };
   }
+}
+
+/** The oldest known update time, or the end of time when none is known (so nothing counts as complete). */
+function oldestUpdate(updated: Map<string, number>): number {
+  let min = Number.POSITIVE_INFINITY;
+  for (const t of updated.values()) if (t > 0 && t < min) min = t;
+  return min;
 }
 
 /**
@@ -384,6 +396,7 @@ export async function collectHistory(
         until: opts.until,
         issues,
         truncated: entry.truncated,
+        ...(entry.truncated ? { completeSince: oldestUpdate(entry.updated) } : {}),
         issuesRead,
         requests: client.requests - startRequests,
         ...(cached ? { cached } : {}),
