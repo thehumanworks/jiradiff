@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { settingsFrom } from "../src/service.ts";
+import { settingsFrom, workingFrom } from "../src/service.ts";
 import { formatIsoInZone, zonedToInstant } from "../src/time.ts";
 import {
   CALENDAR,
@@ -137,6 +137,11 @@ describe("working time", () => {
     const zoned = { workingTimezone: "Europe/Paris" };
     expect(s({ "working-days": "mon-fri", "working-tz": "Asia/Tokyo" }, zoned)?.timezone).toBe("Asia/Tokyo");
     expect(s({ "working-days": "mon-fri", tz: "Asia/Tokyo" }, zoned)?.timezone).toBe("Europe/Paris");
+    expect(
+      workingFrom({ "working-tz": "Asia/Tokyo" }, { workingTimezone: "UTC" }, { workingDays: "mon-fri" })?.timezone,
+    ).toBe("Asia/Tokyo");
+    // "off" on the command line wins over hours given with it.
+    expect(workingFrom({ "working-days": "off", "working-hours": "09:00-17:00" }, {}, {})).toBeUndefined();
     // Hours or days on the command line win over "off" in the config or the view.
     expect(s({ "working-hours": "9-17" }, { workingDays: "off" })).toEqual({
       days: parseWorkingDays("mon-fri"),

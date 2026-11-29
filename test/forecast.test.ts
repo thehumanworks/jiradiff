@@ -258,6 +258,11 @@ describe("forecastCard", () => {
       "Of 13 cards still open 7d 12h after entering Review, half were done by 7 Dec and about 85% by 14 Dec",
     );
     expect(forecastPhrase({ ...f, working: undefined }, "UTC")).toContain("half were done by 8 Dec");
+    // Only a time exactly at midnight moves to the day before; 30 seconds past it does not.
+    expect(forecastPhrase({ ...f, p85At: Date.parse("2026-12-15T00:00:00Z") }, "UTC")).toContain("about 85% by 14 Dec");
+    expect(forecastPhrase({ ...f, p50At: Date.parse("2026-12-14T00:00:30Z") }, "UTC")).toContain(
+      "half were done by 14 Dec",
+    );
     expect(duePhrase(dueRisk(f, "2026-12-10", "UTC")!, f, "UTC")).toBe(
       "due 10 Dec; likely done 7 Dec to 14 Dec: at risk",
     );
@@ -559,6 +564,21 @@ test("jiradiff explain: the forecast and the due-date risk, due day in the Jira 
   expect(col.seconds).toBe(Math.floor(clock.between(now - 48 * H, w.asof) / 1000));
   expect(w.forecast).toMatchObject({ working: true });
   expect(logged).toEqual([]);
+  // --working-tz moves the hours to that zone.
+  const tokyo = (
+    await loadExplanation(
+      "ABC-50",
+      { jql: ["project = ABC"], "working-hours": "09:00-17:00", "working-tz": "Asia/Tokyo" },
+      {},
+      () => {},
+      client,
+    )
+  ).explanation;
+  expect(tokyo.clock?.timezone).toBe("Asia/Tokyo");
+  const tokyoClock = clockOf(workingFromJson(tokyo.clock)!);
+  expect(tokyo.columns.find((c) => c.column === "In Progress")!.seconds).toBe(
+    Math.floor(tokyoClock.between(now - 48 * H, tokyo.asof) / 1000),
+  );
   // --working-tz alone changes nothing, and says so once.
   await loadExplanation("ABC-50", { jql: ["project = ABC"], "working-tz": "UTC" }, {}, (l) => logged.push(l), client);
   expect(logged).toEqual([

@@ -333,6 +333,9 @@ describe("MCP jira_diff with a history", () => {
     const until = Date.parse(working.window.until);
     expect(Math.abs(quiet - nineClock.between(now - 240 * H, until) / 1000)).toBeLessThan(2);
     expect(working.stalledDays).toBe(5);
+    // A window in the past: the stalled rule is not checked, and the warning counts working days.
+    const past = JSON.parse(await run({ ...nine, until: "1d" }));
+    expect(past.warnings.join(" ")).toContain("(no activity for 5 working days)");
     const tokyo = JSON.parse(await run({ ...nine, timezone: "Asia/Tokyo" }));
     expect(tokyo.window.timezone).toBe("Asia/Tokyo");
     expect(tokyo.flow[0].columns).toEqual(working.flow[0].columns);
