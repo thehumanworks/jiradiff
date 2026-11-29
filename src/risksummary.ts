@@ -13,11 +13,13 @@
 // - A line names at most RISK_KEYS_SHOWN cards, the worst first, then "and N more"; the JSON's
 //   issueKeys has every card the line counts.
 // - It says what happened and where (the column the slow cards are in), never why.
+// - Jira text (keys, column names, scope titles) goes in raw, as everywhere in the JSON. The
+//   printed outputs clean the whole report first (cleanReport), summary.risk included; HTML
+//   escapes each piece (riskSegments) through sanitize.
 
 import type { AttentionCode } from "./attention.ts";
 import { compareDue, compareSlow, dueAtRisk, type DueCard } from "./flowreport.ts";
 import type { DueRiskKind } from "./forecast.ts";
-import { sanitize } from "./render/ansi.ts";
 import type { Report } from "./report.ts";
 import { spanLabel, trendLabel, trendValue, verdictWords, type TrendMeasure } from "./trend.ts";
 
@@ -45,12 +47,11 @@ export const RISK_COLUMNS_SHOWN = 3;
 export type RiskInput = Pick<Report, "scopes" | "issues" | "attention" | "flow" | "stalledDays">;
 
 const NO_HISTORY = "no history read";
-const clean = (s: string): string => sanitize(s, true).replace(/\s+/g, " ").trim();
 const n = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
 /** "ABC-1, ABC-2, ABC-3 and 4 more": the first `shown` keys, then how many are not named. */
 export function keyList(keys: string[], shown = RISK_KEYS_SHOWN): string {
-  const named = keys.slice(0, shown).map(clean).join(", ");
+  const named = keys.slice(0, shown).join(", ");
   return keys.length > shown ? `${named} and ${keys.length - shown} more` : named;
 }
 
@@ -140,7 +141,7 @@ export function slowLine(r: RiskInput): RiskLine {
   const found = [
     ...(slow.length
       ? [
-          `${slow.length} slow for ${slow.length === 1 ? "its" : "their"} column (${columnsOf(slow.map((d) => clean(d.flow!.column)))})`,
+          `${slow.length} slow for ${slow.length === 1 ? "its" : "their"} column (${columnsOf(slow.map((d) => d.flow!.column))})`,
         ]
       : []),
     ...(stalled.length ? [`${stalled.length} stalled`] : []),
@@ -186,7 +187,7 @@ export function changedLine(r: RiskInput): RiskLine {
   const flow = (r.flow ?? []).filter((f) => f.compare);
   if (!flow.length) return line("unknown", `unknown (${NO_HISTORY})`);
   const many = r.scopes.length > 1;
-  const title = (id: string): string => clean(r.scopes.find((s) => s.id === id)?.title ?? id);
+  const title = (id: string): string => r.scopes.find((s) => s.id === id)?.title ?? id;
   const len = [...new Set(flow.map((f) => spanLabel(f.compare!.windowMs)))].join(", ");
   const changed: string[] = [];
   let attention = false;
@@ -230,7 +231,7 @@ export function riskSummary(r: RiskInput): RiskLine[] {
  * each as a whole word.
  */
 export function riskSegments(l: RiskLine): Array<{ text: string; key?: string }> {
-  const named = l.issueKeys.slice(0, RISK_KEYS_SHOWN).map(clean);
+  const named = l.issueKeys.slice(0, RISK_KEYS_SHOWN);
   if (!named.length) return [{ text: l.text }];
   const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`(?<![\\w-])(${named.map(esc).join("|")})(?![\\w-])`, "g");

@@ -5,6 +5,7 @@ import { dueLines, renderText } from "../src/render/text.ts";
 import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
+import { cleanReport } from "../src/render/clean.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
@@ -369,6 +370,8 @@ describe("renderers", () => {
     const j = JSON.parse(renderJson(r));
     expect(j.schemaVersion).toBe(1);
     expect(j.summary.dueAtRisk).toBe(3);
+    // Ordinary text: cleaning for print changes nothing (JSON keeps the raw text).
+    expect(cleanReport(r).summary.risk).toEqual(r.summary.risk);
     expect(j.summary.risk[0]).toEqual({
       question: "at_risk",
       level: "attention",

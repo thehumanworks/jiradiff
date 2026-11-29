@@ -122,9 +122,10 @@ describe("slow", () => {
     expect(l.issueKeys).toEqual(["A-3", "A-1", "A-2", "A-5", "A-4", "A-6"]);
   });
 
-  test("one column, one card, more than 3 columns; Jira text is cleaned", () => {
+  test("one column, one card, more than 3 columns; Jira text stays raw", () => {
     const text = (issues: IssueDiff[]): string => slowLine(input({ issues })).text;
-    expect(text([slowDiff("A-1", "Re\x1b[31mview", 2)])).toBe("1 slow for its column (in Review): A-1");
+    // Raw, as the rest of the JSON: the printed outputs clean it (cleanReport), HTML escapes it.
+    expect(text([slowDiff("A-1", "Re\x1b[31mview", 2)])).toBe("1 slow for its column (in Re\x1b[31mview): A-1");
     expect(text([slowDiff("A-1", "Review", 2), slowDiff("A-2", "Review", 3)])).toBe(
       "2 slow for their column (all in Review): A-2, A-1",
     );

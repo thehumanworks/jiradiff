@@ -794,7 +794,7 @@ export class Viewer {
     return out;
   }
 
-  /** The risk summary (see risksummary.ts), each line wrapped beside its label. */
+  /** The risk summary (see risksummary.ts), each line wrapped beside its label, wrapped parts behind a bar. */
   private riskRows(width: number): string[] {
     const lines = this.report.summary.risk;
     const w = Math.max(0, ...lines.map((l) => l.label.length));
@@ -804,7 +804,8 @@ export class Viewer {
         compose(
           this.p,
           [
-            [`  ${(k ? "" : sanitize(l.label, true)).padEnd(w)}  `, "bold"],
+            // A wrapped line starts at a bar, so that Jira text cannot start a line of its own.
+            k ? [`  ${"".padEnd(w)}│ `, "muted"] : [`  ${sanitize(l.label, true).padEnd(w)}  `, "bold"],
             [segs.map((x) => x.text).join(""), role],
           ],
           width,
