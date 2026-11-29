@@ -386,6 +386,40 @@ export async function collectHistory(
   return { histories, warnings };
 }
 
+/**
+ * One card of a scope, for `jiradiff explain`: its fields, full changelog and comments. Pass
+ * `histories` when the history read already has the changelog, so only the search is sent
+ * (it also tells whether the card is in the scope now). Null when the scope's JQL does not match
+ * the card, or no such issue exists (Jira answers a search for an unknown key with an error).
+ */
+export async function collectCard(
+  client: JiraClient,
+  scope: Scope,
+  key: string,
+  histories?: ChangeHistory[],
+): Promise<IssueRecord | null> {
+  let raw: RawIssue | undefined;
+  try {
+    raw = (await client.search(andJql(scope.jql, `key = ${quoteJql(key)}`), [...SEARCH_FIELDS, "duedate"], 1))
+      .issues[0];
+  } catch (err) {
+    if ((err as { status?: number }).status === 400) return null;
+    throw err;
+  }
+  if (!raw) return null;
+  const logs = histories ?? (await client.changelogs([raw.id])).get(raw.id) ?? [];
+  const commentField = raw.fields.comment ?? {};
+  let comments = (commentField.comments ?? []).map(toComment);
+  const total = Number(commentField.total ?? comments.length);
+  if (total > comments.length) comments = await client.latestComments(raw.id, total);
+  return {
+    ...toRecord(client, raw, logs, comments),
+    inScopeIds: [scope.id],
+    leftScopeCandidateIds: [],
+    dueDate: typeof raw.fields.duedate === "string" ? raw.fields.duedate : null,
+  };
+}
+
 function toRecord(
   client: JiraClient,
   raw: RawIssue,

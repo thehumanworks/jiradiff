@@ -90,6 +90,7 @@ jiradiff -b 42 --format html > today.html                  # one page for phone,
 jiradiff serve -b 42 --since monday                        # web view: open the link it prints
 jiradiff mcp                                               # MCP server on stdio, for AI agents
 jiradiff -b 42 --format json                               # for agents and scripts
+jiradiff explain APP-311 -b 42                             # where one card's time went
 ```
 
 Run `jiradiff --help` for all options.
@@ -317,6 +318,73 @@ The message says how long, and since when the issue has been in its status, or o
 | `stalledDays` | top level or in a view | `--stalled-days` |
 | `history` (e.g. `"12w"`, or `0`) | top level or in a view | `--history` |
 
+## Explain a card: `jiradiff explain`
+
+`jiradiff explain KEY [scope] [--until <time>] [--history <d>] [-o text|json]` tells where one card's time went in its current cycle, from its full changelog, against the usual time per column on its scope (from the [flow history](#flow-history)). It says what Jira recorded, with when and who, and what it cannot tell; it does not say why.
+
+```
+$ jiradiff explain APP-311 -b 42
+card APP-311 | Checkout fails on retry | Bug | High | assignee Sam Lee
+scope board:42 Team Board | asof 2026-11-28T09:00Z | baseline 12w, 418 cards
+now Review since 2026-11-23T09:00Z (5d 0h) | moved by Sam Lee
+started 2026-11-13T12:00Z by Sam Lee | elapsed 14d 21h | due 2026-12-01
+verdict slow | Review 9d 2h over 2 visits vs usual 1d 5h-1d 16h, p85 1d 18h, n=64
+main flagged 8d 4h = 55% of elapsed (conditions overlap; shares can exceed 100%)
+stays: column | visits | total | share | usual p25-p75 | verdict
+  To Do | 1 | 0d 2h | - | - | -
+  In Progress | 2 | 5d 18h | 39% | 2d 22h-4d 18h | usual
+  Review | 2 | 9d 2h | 61% | 1d 5h-1d 16h | slow
+conditions: kind | total | share | from-to | who (conditions overlap; shares can exceed 100%)
+  flagged | 8d 4h | 55% | 2026-11-18T10:00Z-2026-11-26T14:00Z | set Jo Park, cleared Jo Park
+  blocked_link APP-290 | 6d 0h | 40% | 2026-11-22T09:00Z-now | added Sam Lee
+  unassigned | 0d 13h | 4% | created-2026-11-14T01:00Z | assigned Sam Lee
+moves_back 1: at | from->to | who
+  2026-11-21T16:30Z | Review->In Progress | Alex Kim
+last_activity 2026-11-26T15:00Z comment Jo Park (1d 18h ago)
+unknown blocker APP-290 status not read; reasons outside Jira not recorded
+```
+
+The text is the format for agents (and readable in a terminal): the lines always come in this order, as `key value` pairs and `|` columns, times in UTC to the minute, durations in `d` and `h` (minutes only under an hour: `0d 0h 3m`). Several periods of one condition are separated by `;` in its `from-to` and `who` columns; `created` is a period that held from the card's creation, `now` one that still holds. A total that a changelog gap makes a lower bound reads `>=`.
+
+- **Cycle.** Only the card's current cycle counts: since its creation, or since the last done (of at least 24 hours) that a reopening followed. `started` is its first entry into an in-progress column in the cycle; `elapsed` runs from there to the done, or to `--until`. A card not started counts from the cycle's start.
+- **Columns.** Each column's total over all visits in the cycle, its share of the elapsed time, the usual range (25th to 75th percentile of the scope's done cards) and the verdict: `slow` (above the 85th percentile, at least twice the median and at least 4 hours), `fast`, `usual`, or `unknown` (fewer than 10 done cards, or a gap). Columns that are not in progress (To Do, Done) are not judged. The `verdict` line names the slowest judged column, else the current one.
+- **Conditions,** rebuilt from the changelog with the same rules as [needs attention](#needs-attention): `flagged` (the Flagged field set), `blocked_status` (a status whose name contains block, on hold or impediment), `blocked_link` with the blocking key (an "is blocked by" link present), `unassigned`. Totals count only the elapsed time. **Conditions overlap, so their shares can add up to more than 100%.**
+- **Main.** The largest condition is named only when it covers at least 40% of the elapsed time ("8d 4h of 14d 21h were while flagged"); otherwise `main none | no single condition; most time in <column>`.
+- **Unknown.** Always "reasons outside Jira not recorded"; the blocker's status (not read); changelog gaps; columns without enough history.
+
+Finding the card: the window read and the history read (`--history`, default `12w`; the stalled read is skipped) usually hold it, and then one search reads its comments and checks that it is in the scope. A card that neither read found costs one search and its changelog. A key that does not exist, or a card outside the scope, is an error that says which.
+
+`-o json` gives the same as JSON (`schemaVersion: 1`; times ISO 8601 with the offset of `timezone`, durations in whole seconds, shares as fractions to 3 decimals). The timeline fields (`spans`, `span`) are there for drawing:
+
+```jsonc
+{
+  "schemaVersion": 1, "timezone": "Europe/London",
+  "key": "APP-311", "id": "10311", "url": "...", "summary": "...", "issueType": "Bug", "priority": "High",
+  "assignee": "Sam Lee", "dueDate": "2026-12-01", "scopeId": "board:42", "scopeLabel": "Team Board", "asof": "...",
+  "baseline": { "since": "...", "until": "...", "cards": 418, "truncated": false, "minCards": 10 },
+  "now": { "status": "Review", "column": "Review", "since": "...", "seconds": 432000, "by": "Sam Lee" },
+  "cycle": { "from": "...", "reopenedAt": null, "reopenedBy": null, "startedAt": "...", "startedBy": "Sam Lee",
+             "doneAt": null, "elapsedFrom": "...", "elapsedSeconds": 1285200 },   // shares are of elapsedSeconds
+  "verdict": { "column": "Review", "kind": "slow" },                              // or null
+  "main": { "kind": "condition", "condition": "flagged", "seconds": 705600, "share": 0.549 },
+       // or { "kind": "column", "column": "Review", "seconds": ..., "share": ... }, or null
+  "columns": [{ "column": "Review", "visits": 2, "seconds": 786480, "complete": true, "open": true, "share": 0.612,
+                "verdict": "slow", "ratio": 6.2,                                   // verdict null: not an in-progress column
+                "usual": { "n": 64, "p25Seconds": 104400, "medianSeconds": 126000, "p75Seconds": 144000, "p85Seconds": 151200 },
+                "spans": [["...", "..."], ["...", "..."]] }],                      // each visit: entered, left (or asof)
+  "conditions": [{ "kind": "blocked_link", "blocker": "APP-290", "seconds": 518400, "share": 0.403,
+                   "periods": [{ "setAt": "...", "clearedAt": null, "setBy": "Sam Lee", "clearedBy": null,
+                                 "span": ["...", "..."], "seconds": 518400 }] }],  // setAt null: since creation; clearedAt null: still holds
+                                                                                   // blocked_status periods also have "status"
+  "movesBack": [{ "at": "...", "from": "Review", "to": "In Progress", "by": "Alex Kim" }],
+  "lastActivity": { "at": "...", "kind": "comment", "by": "Jo Park", "secondsAgo": 151200 },  // kind change (with "fields"), comment or created
+  "unknown": ["blocker APP-290 status not read", "reasons outside Jira not recorded"],
+  "warnings": []
+}
+```
+
+Limits: Flagged, blocked links and the assignee are known only from their changes. A flag or link set when the card was created, without a changelog entry, is not seen. The link text "is blocked by" is Jira's default; a site with other link names finds no `blocked_link`. Without a board, columns are statuses and a move back is a move to an earlier status category.
+
 ## Web view and API: `jiradiff serve`
 
 `jiradiff serve` shows the HTML report as a web view in your browser: a form to choose the board (or filter, project, JQL) and the time window, and the diff and the board below it, on phones, tablets and desktops. The same server offers a JSON API and the MCP server over HTTP. It only reads Jira, with the credentials of the machine it runs on.
@@ -448,7 +516,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
    With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
-   The flow history (for the coming flow analysis: the usual time per column, slow cards) is one more search per scope, see [Flow history](#flow-history). It is not read yet.
+   The flow history (the usual time per column, slow cards) is one more search per scope, see [Flow history](#flow-history). Only `jiradiff explain` reads it so far.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -465,7 +533,7 @@ Limits:
 
 ### Flow history
 
-The flow analysis, which is being built, compares a card's time in a column with the usual time there. That needs a history beyond the window: one more read per scope. **It does not run yet**; the options are accepted, so that configs and links keep working when it does.
+The flow analysis, which is being built, compares a card's time in a column with the usual time there. That needs a history beyond the window: one more read per scope. **Only `jiradiff explain` reads it so far**; the diff accepts the options, so that configs and links keep working when it reads it too.
 
 - `--history <duration>` sets how far back it goes: `12w` by default, `84d` or `8w` also work; `--history 0` turns it off; from 1 hour to 10 years. Also `history` in the config file or a view, `history` in the `serve` query and in MCP arguments.
 - `--history-max <n>` caps the cards per scope (default 3000); the cards updated most recently are kept, and a warning says when the cap cuts. Also `historyMax` in the `serve` query and `history_max` in MCP.
@@ -528,6 +596,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
 | `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
+| `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |

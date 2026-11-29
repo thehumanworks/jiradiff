@@ -6,6 +6,7 @@ import {
   DEFAULT_HISTORY_MS,
   collect,
   collectBoardExtras,
+  collectCard,
   collectHistory,
   type BoardExtras,
   type HistoryCache,
@@ -27,8 +28,10 @@ import {
   type FieldGroup,
   type FieldSelector,
 } from "./fields.ts";
+import { explainCard, type CardExplanation } from "./explain.ts";
+import { baseline } from "./flow.ts";
 import { didYouMean, suggest } from "./suggest.ts";
-import { JiraClient } from "./jira.ts";
+import { JiraClient, JiraError } from "./jira.ts";
 import {
   boardsListing,
   filtersListing,
@@ -455,6 +458,53 @@ export async function loadReport(
     return extras;
   };
   return { report, settings: l.settings, boardExtras, ...(l.history ? { history: l.history } : {}) };
+}
+
+/**
+ * `jiradiff explain KEY`: the scope with its history, the scope's baseline, and the card's
+ * explanation at --until. The card comes from the window read (with comments), else from the
+ * history read (one search for its comments, which also checks the scope), else from one search
+ * and its changelog. The first scope that holds the card is used.
+ */
+export async function loadExplanation(
+  key: string,
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ explanation: CardExplanation; tz: string; warnings: string[] }> {
+  const k = key.trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(k))
+    throw new UsageError(`explain needs an issue key such as APP-311, got "${key}".`);
+  // The stalled read adds nothing the explanation uses.
+  const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
+  for (const scope of l.scopes) {
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    const fromHistory = h?.issues.find((i) => i.key === k);
+    const fromWindow = l.issues.find((i) => i.key === k && i.inScopeIds.includes(scope.id));
+    const card = fromWindow
+      ? { ...fromWindow, dueDate: fromHistory?.dueDate ?? null }
+      : await collectCard(l.client, scope, k, fromHistory?.histories);
+    if (!card) continue;
+    const b = baseline(h?.issues ?? [], scope, l.ctx.until, {
+      statuses: l.ctx.statuses,
+      since: h?.since ?? l.ctx.until,
+      truncated: h?.truncated,
+    });
+    const explanation = explainCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses, { scopeLabel: scope.label });
+    return { explanation, tz: l.tz, warnings: l.warnings };
+  }
+  try {
+    await l.client.request("GET", `/rest/api/3/issue/${encodeURIComponent(k)}?fields=summary`);
+  } catch (err) {
+    if (err instanceof JiraError && err.status === 404)
+      throw new Error(`${k} does not exist, or the API user cannot see it.`);
+    throw err;
+  }
+  throw new UsageError(
+    `${k} is not in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}. Give the board, filter or project that holds it, e.g. -p ${k.split("-")[0]}.`,
+  );
 }
 
 export async function runChangedFields(
