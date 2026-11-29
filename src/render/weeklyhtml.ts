@@ -5,7 +5,7 @@
 import type { Report } from "../report.ts";
 import { riskSegments } from "../risksummary.ts";
 import { formatDateTime } from "../time.ts";
-import { FINISHED_SHOWN, WATCH_SHOWN, weeklySummary, type WeeklyCard } from "../weekly.ts";
+import { FINISHED_NOTE, FINISHED_SHOWN, groupHeading, WATCH_SHOWN, weeklySummary, type WeeklyCard } from "../weekly.ts";
 import { esc, ext, htmlDocument, sparkSvg } from "./html.ts";
 
 export interface WeeklyPageOptions {
@@ -34,31 +34,38 @@ export function renderWeeklyPage(r: Report, o: WeeklyPageOptions = {}): string {
       .join("");
     return `<li class="${l.level}"><span class="rl">${esc(l.label, true)}</span><span class="rt">${text}</span></li>`;
   });
-  const n = (code: string): number => w.watch.groups.find((g) => g.code === code)?.cards.length ?? 0;
-  const tiles: Array<[number | string, string, boolean]> = [
-    [`${w.finished.atLeast ? "≥" : ""}${w.finished.count}`, "finished", false],
-    [n("due_date_at_risk"), "due at risk", n("due_date_at_risk") > 0],
-    [n("slow_for_column"), "slow", n("slow_for_column") > 0],
-    [n("stalled"), "stalled", n("stalled") > 0],
-  ];
+  // A count of 0 that was not fully judged is "?", never 0 (see weekly.ts).
+  const c = w.watch.counts;
+  const tile = (x: number | null): string => (x === null ? "?" : String(x));
   const f = w.finished;
+  const tiles: Array<[string, string, boolean]> = [
+    [f.atLeast ? (f.count ? `≥${f.count}` : "?") : String(f.count), "finished", false],
+    [tile(c.due), "due at risk", Boolean(c.due)],
+    [tile(c.slow), "slow", Boolean(c.slow)],
+    [tile(c.stalled), "stalled", Boolean(c.stalled)],
+  ];
   const finished = [
-    `<h2 id="finished">Finished <span class="muted">${f.atLeast ? "at least " : ""}${f.count}</span></h2>`,
+    `<h2 id="finished">Finished <span class="muted">${f.atLeast ? (f.count ? `at least ${f.count}` : "?") : f.count}</span></h2>`,
+    `<p class="muted">${esc(FINISHED_NOTE, true)}</p>`,
     f.count
       ? `<ol class="attn-list">${f.cards
           .slice(0, FINISHED_SHOWN)
-          .map((c) => item(c, c.summary, assignee(c)))
+          .map((x) => item(x, x.summary, assignee(x)))
           .join("")}</ol>${more(f.count, FINISHED_SHOWN)}`
-      : `<p class="muted">No card moved to done in the period.</p>`,
+      : `<p class="muted">${esc(f.text, true)}</p>`,
   ];
   const watch = [
     `<h2 id="watch">Slow, stalled or at risk</h2>`,
     ...w.watch.groups.map(
       (g) =>
-        `<p class="due-g">${esc(g.label, true)} (${g.cards.length})</p><ol class="attn-list">${g.cards
-          .slice(0, WATCH_SHOWN)
-          .map((c) => item(c, c.evidence ?? "", `${c.summary} · ${assignee(c)}`))
-          .join("")}</ol>${more(g.cards.length, WATCH_SHOWN)}`,
+        `<p class="due-g">${esc(groupHeading(g), true)}</p>${
+          g.cards.length
+            ? `<ol class="attn-list">${g.cards
+                .slice(0, WATCH_SHOWN)
+                .map((x) => item(x, x.evidence ?? "", `${x.summary} · ${assignee(x)}`))
+                .join("")}</ol>`
+            : ""
+        }${more(g.cards.length, WATCH_SHOWN)}`,
     ),
     w.watch.text ? `<p class="muted">${esc(w.watch.text, true)}</p>` : "",
   ];
@@ -117,7 +124,7 @@ export function renderWeeklyPage(r: Report, o: WeeklyPageOptions = {}): string {
     `</header>`,
     `<main class="wrap"><section class="summary" aria-label="Weekly summary">`,
     `<ul class="risk" aria-label="Risk summary">${risk.join("")}</ul>`,
-    `<ul class="stats">${tiles.map(([v, label, hot]) => `<li${hot ? ` class="hot"` : ""}><b>${esc(String(v), true)}</b><span>${label}</span></li>`).join("")}</ul>`,
+    `<ul class="stats">${tiles.map(([v, label, hot]) => `<li${hot ? ` class="hot"` : ""}><b>${esc(v, true)}</b><span>${label}</span></li>`).join("")}</ul>`,
     ...finished,
     ...watch,
     ...compare,

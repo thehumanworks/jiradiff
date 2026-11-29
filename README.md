@@ -611,6 +611,8 @@ _Thu 19 Nov 2026 12:00 → Thu 26 Nov 2026 12:00 (7d to now, Europe/London)_
 
 ## Finished: 2 cards
 
+_Finished counts cards that ended the week done; Done below counts every move into done._
+
 - ABC-108 Bump the logging library to 2.4 (Cara Diaz)
 - ABC-104 Update the onboarding emails (Ann)
 
@@ -620,7 +622,7 @@ _Thu 19 Nov 2026 12:00 → Thu 26 Nov 2026 12:00 (7d to now, Europe/London)_
 
 - ABC-111 due 24 Nov; overdue — Renew the payment provider certificate (Bob Ray)
 
-**Slow for its column (2)**
+**Slow for its column (2, and 1 more under Stalled)**
 
 - ABC-107 6d 4h in Review over 2 visits; usual 8h to 1d — Retry failed payment webhooks (Ann Lee)
 - ABC-103 4d 20h in In Progress over 2 visits; usual 16h to 2d — Move billing jobs to the new queue (Unassigned)
@@ -644,8 +646,8 @@ _the last 7d against the 11 7d windows before it; usual = lowest to highest_
 ```
 
 - **The period** and its time zone come first ("to now" when the week ends now), then the [risk summary](#risk-summary) as every output has it, so a question that could not be judged keeps its `unknown` line and reason.
-- **Finished**: the cards moved to done in the 7 days (net, as the report's "done" count), 10 at most, then "and N more". This can differ from Done in the comparison, which counts every move into done that counts, from the history (a card done twice counts twice). A window search cut at `--max-issues`, or a failed read for cards that left the scope, makes it "at least".
-- **Slow, stalled or at risk**: the attention items of those rules ([Due dates at risk](#due-dates-at-risk), [Slow for its column](#slow-for-its-column), stalled), worst first, 5 per group, each with its message as the evidence. "None found" only when the At risk and Slow lines were fully judged; otherwise it says that not everything could be judged.
+- **Finished**: the cards moved to done in the 7 days (net, as the report's "done" count), 10 at most, then "and N more". This can differ from Done in the comparison, which counts every move into done that counts, from the history (a card done twice counts twice). A line under the heading says so. A window search cut at `--max-issues`, or a cut or failed read for cards that left the scope, makes it "at least", and with no card found "None found in the cards read (the window search was cut)", never a plain none.
+- **Slow, stalled or at risk**: the attention items of those rules ([Due dates at risk](#due-dates-at-risk), [Slow for its column](#slow-for-its-column), stalled), worst first, 5 per group, each with its message as the evidence. A slow card that is also stalled is listed under Stalled, and the slow group's heading counts it (`Slow for its column (2, and 1 more under Stalled)`). "None found" only when due dates, slow and stalled were fully judged (the At risk and Slow lines, a history for every scope, the stalled rule on) and every read came back whole; otherwise a line says that not everything could be judged. The page's count tiles show `?`, not 0, for a question not fully judged.
 - **Compared with the weeks before**: [Compared with before](#compared-with-before) for the 7-day window against the 7-day windows before it, every measure in a fixed order (done, started, moved back, reopened, cycle time, in progress) with the previous week and the usual range, then [Rework](#rework). ⚠ marks a change that can delay work.
 - **Not known**: the Jira reads that failed or were cut, in words, and the warnings.
 - It says what the data shows, never why, and gives no advice.

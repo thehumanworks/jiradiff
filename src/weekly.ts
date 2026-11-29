@@ -6,16 +6,20 @@
 // Rules:
 // - The period and its time zone always open it; the risk summary follows as it is, so a question
 //   that could not be judged keeps its `unknown` line.
-// - "None found" only when the At risk and Slow lines were fully judged; otherwise it says that not
-//   everything could be judged.
-// - Reads that failed or were cut are said in words (`unknown`), and a cut window search makes the
-//   finished count "at least".
+// - Never zero or "none" over something not judged: "None found" only when the At risk and Slow
+//   lines were fully judged, every scope has its history and every read came back whole (otherwise
+//   it says that not everything could be judged); a count of 0 for a question not fully judged is
+//   null (`?`).
+// - Reads that failed or were cut are said in words (`unknown`); a cut window search or a failed or
+//   cut read for cards that left the scope makes the finished count "at least", and with none
+//   found, "none found in the cards read".
 // - Lists are capped (FINISHED_SHOWN, WATCH_SHOWN) with "and N more"; the JSON has every card.
 // - It states what the data shows, never why, and gives no advice.
 
 import { cell, utcMinute } from "./explain.ts";
 import type { IssueDiff } from "./diff.ts";
 import { cleanReport } from "./render/clean.ts";
+import { esc } from "./render/markdown.ts";
 import { movedToDone, type Report } from "./report.ts";
 import { noHistoryWhy, riskSegments, type RiskLine } from "./risksummary.ts";
 import { reworkDetail, reworkHeading, reworkLabel, reworkShown, type ReworkRow } from "./rework.ts";
@@ -34,6 +38,8 @@ import {
 export const FINISHED_SHOWN = 10;
 /** Cards listed per group of the watch list at most. */
 export const WATCH_SHOWN = 5;
+/** Under the Finished heading in every output: the two counts measure different things. */
+export const FINISHED_NOTE = "Finished counts cards that ended the week done; Done below counts every move into done.";
 /** The measures of "Compared with before", in this fixed order, so that one week reads like the next. */
 const MEASURE_ORDER: TrendMeasureName[] = ["done", "started", "moved_back", "reopened", "cycle_time", "wip"];
 
@@ -52,6 +58,8 @@ export interface WatchGroup {
   code: WatchCode;
   label: string;
   cards: WeeklyCard[];
+  /** slow_for_column only: slow cards that are listed under Stalled instead (one item per card). */
+  alsoStalled?: number;
 }
 
 export interface WeeklyMeasure {
@@ -90,9 +98,25 @@ export interface WeeklySummary {
   /** The report's risk summary, as every output prints it. */
   risk: RiskLine[];
   /** Cards moved to done in the window (net), in scope order, earliest first. */
-  finished: { count: number; atLeast: boolean; cards: WeeklyCard[] };
+  finished: {
+    count: number;
+    /** A read that could hold more finished cards was cut or failed: the count is a lower bound. */
+    atLeast: boolean;
+    /** Why, when atLeast: "the window search was cut". */
+    why?: string;
+    cards: WeeklyCard[];
+    /** With no card: "No card moved to done in the period.", or "None found in the cards read (…)". */
+    text: string;
+  };
   /** Due dates at risk, slow and stalled cards, each group in the report's order (worst first). */
-  watch: { groups: WatchGroup[]; judged: boolean; text: string };
+  watch: {
+    groups: WatchGroup[];
+    /** At risk, slow and stalled were fully judged everywhere, with every read whole. */
+    judged: boolean;
+    text: string;
+    /** Cards per question (slow: every slow card, stalled ones too); null when 0 but not fully judged. */
+    counts: Record<"due" | "slow" | "stalled", number | null>;
+  };
   flow: WeeklyFlow[];
   /** Jira reads that failed or were cut, and what that leaves unknown. */
   unknown: string[];
@@ -193,13 +217,39 @@ export function weeklySummary(r: Report): WeeklySummary {
   const finished = r.issues
     .filter(movedToDone)
     .sort((a, b) => order.indexOf(a.primaryScopeId) - order.indexOf(b.primaryScopeId) || doneAt(a) - doneAt(b));
-  const groups = GROUPS.flatMap(([code, label]) => {
+  // A slow card that is also stalled has one item, the stalled one: the slow group counts it there.
+  const alsoStalled = r.issues.filter((d) => d.stalled && d.flow?.verdict === "slow").length;
+  const groups = GROUPS.flatMap(([code, label]): WatchGroup[] => {
     const cards = r.attention.filter((a) => a.code === code).map((a) => card({ ...a, key: a.issueKey }, a.message));
-    return cards.length ? [{ code, label, cards }] : [];
+    const also = code === "slow_for_column" && alsoStalled ? { alsoStalled } : {};
+    return cards.length || "alsoStalled" in also ? [{ code, label, cards, ...also }] : [];
   });
   const lines = r.summary.risk;
+  const level = (q: string): string | undefined => lines.find((l) => l.question === q || l.question === "all")?.level;
+  const flows = r.scopes.map((s) => r.flow?.find((f) => f.scopeId === s.id));
+  const reads = (k: "search" | "left" | "stalled" | "history"): boolean => Boolean(r.reads?.some((x) => x[k]));
+  // What each question needs to be fully judged (as the risk summary's Slow line reads it).
+  const dueJudged = level("at_risk") !== "unknown";
+  const slowJudged =
+    !reads("history") &&
+    flows.every((f) => f && !f.truncated && !f.unjudged?.length && f.columns.every((c) => c.enough || !c.openCards));
+  const stalledJudged = r.stalledDays !== null && !reads("stalled");
   // The watch list answers At risk and Slow; Changed is the comparison below.
-  const judged = lines.every((l) => l.question === "changed" || l.level !== "unknown");
+  const judged = level("slow") !== "unknown" && dueJudged && slowJudged && stalledJudged && !r.reads?.length;
+  const n = (code: WatchCode): number => groups.find((g) => g.code === code)?.cards.length ?? 0;
+  const known = (x: number, ok: boolean): number | null => (x || ok ? x : null);
+  const counts = {
+    due: known(n("due_date_at_risk"), dueJudged),
+    slow: known(n("slow_for_column") + alsoStalled, slowJudged),
+    stalled: known(n("stalled"), stalledJudged),
+  };
+  const why = r.reads?.some((x) => x.search)
+    ? "the window search was cut"
+    : r.reads?.some((x) => x.left === "failed")
+      ? "the read for cards that left the scope failed"
+      : r.reads?.some((x) => x.left)
+        ? "the read for cards that left the scope was cut"
+        : undefined;
   const text = groups.length
     ? judged
       ? ""
@@ -218,10 +268,16 @@ export function weeklySummary(r: Report): WeeklySummary {
     risk: lines,
     finished: {
       count: finished.length,
-      atLeast: Boolean(r.reads?.some((x) => x.search || x.left)),
+      atLeast: Boolean(why),
+      ...(why ? { why } : {}),
       cards: finished.map((d) => card(d)),
+      text: finished.length
+        ? ""
+        : why
+          ? `None found in the cards read (${why}).`
+          : "No card moved to done in the period.",
     },
-    watch: { groups, judged, text },
+    watch: { groups, judged, text, counts },
     flow: flowOf(r),
     unknown: readWords(r),
     warnings: r.warnings,
@@ -229,15 +285,16 @@ export function weeklySummary(r: Report): WeeklySummary {
 }
 
 const more = (n: number, shown: number): string => (n > shown ? `and ${n - shown} more` : "");
+/** "2 cards", "at least 2 cards"; "?" when none were found in reads that were cut or failed. */
 const count = (f: WeeklySummary["finished"]): string =>
-  `${f.atLeast ? "at least " : ""}${f.count} ${f.count === 1 ? "card" : "cards"}`;
+  f.atLeast && !f.count ? "?" : `${f.atLeast ? "at least " : ""}${f.count} ${f.count === 1 ? "card" : "cards"}`;
+/** "Slow for its column (2, and 1 more under Stalled)". */
+export const groupHeading = (g: WatchGroup): string =>
+  `${g.label} (${g.cards.length}${g.alsoStalled ? `, and ${g.alsoStalled} more under Stalled` : ""})`;
 const scopeTitles = (w: WeeklySummary): string => w.scopes.map((s) => s.title).join(", ");
 
 // ---------------------------------------------------------------------------------------------
 // Markdown: the default of the command, to paste into a document or a chat.
-
-/** Escape Markdown in one line of Jira text (see render/markdown.ts). */
-const esc = (s: string): string => s.replace(/([\\`*_[\]|<>])/g, "\\$1");
 
 export function weeklyMarkdown(report: Report): string {
   const w = weeklySummary(cleanReport(report));
@@ -255,15 +312,15 @@ export function weeklyMarkdown(report: Report): string {
       .join("");
     out.push(`**${esc(l.label)}:** ${text}  `);
   }
-  out.push("", `## Finished: ${count(w.finished)}`, "");
-  if (!w.finished.count) out.push("No card moved to done in the period.");
+  out.push("", `## Finished: ${count(w.finished)}`, "", `_${esc(FINISHED_NOTE)}_`, "");
+  if (w.finished.text) out.push(esc(w.finished.text));
   for (const c of w.finished.cards.slice(0, FINISHED_SHOWN))
     out.push(`- ${link(c.issueKey)} ${esc(c.summary)} (${who(c)})`);
   const rest = more(w.finished.count, FINISHED_SHOWN);
   if (rest) out.push(`- _${rest}_`);
   out.push("", "## Slow, stalled or at risk of missing its due date", "");
   for (const g of w.watch.groups) {
-    out.push(`**${esc(g.label)} (${g.cards.length})**`, "");
+    out.push(`**${esc(groupHeading(g))}**`, "");
     for (const c of g.cards.slice(0, WATCH_SHOWN))
       out.push(`- ${link(c.issueKey)} ${esc(c.evidence ?? "")} — ${esc(c.summary)} (${who(c)})`);
     const r = more(g.cards.length, WATCH_SHOWN);
@@ -305,11 +362,15 @@ export function weeklyText(report: Report): string {
   if (w.clock) L.push(`clock ${c(w.clock)}`);
   for (const l of w.risk) L.push(`risk ${l.question} ${l.level} | ${c(l.text)}`);
   const f = w.finished;
-  L.push(`finished ${count(f)}${f.count > FINISHED_SHOWN ? ` | shown ${FINISHED_SHOWN}` : ""}`);
+  L.push(
+    `finished ${count(f)}${f.count > FINISHED_SHOWN ? ` | shown ${FINISHED_SHOWN}` : ""}${f.text ? ` | ${f.text}` : ""} | note ${FINISHED_NOTE}`,
+  );
   for (const x of f.cards.slice(0, FINISHED_SHOWN)) L.push(`  ${c(x.issueKey)} | ${c(x.summary)} | ${c(x.assignee)}`);
   if (f.count > FINISHED_SHOWN) L.push(`  ${more(f.count, FINISHED_SHOWN)} (format=json has all)`);
   for (const g of w.watch.groups) {
-    L.push(`watch ${g.code} ${g.cards.length}${g.cards.length > WATCH_SHOWN ? ` | shown ${WATCH_SHOWN}` : ""}`);
+    L.push(
+      `watch ${g.code} ${g.cards.length}${g.alsoStalled ? ` | and ${g.alsoStalled} more under stalled` : ""}${g.cards.length > WATCH_SHOWN ? ` | shown ${WATCH_SHOWN}` : ""}`,
+    );
     for (const x of g.cards.slice(0, WATCH_SHOWN))
       L.push(`  ${c(x.issueKey)} | ${c(x.evidence)} | ${c(x.summary)} | ${c(x.assignee)}`);
     if (g.cards.length > WATCH_SHOWN) L.push(`  ${more(g.cards.length, WATCH_SHOWN)} (format=json has all)`);

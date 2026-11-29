@@ -601,7 +601,7 @@ export class McpServer {
         return explainToolText(columnFlowText(flows), warnings);
       }
       case "jira_weekly": {
-        const format = text(a.format) ?? "text";
+        const format = (text(a.format) ?? "text").toLowerCase();
         if (!["text", "json", "markdown"].includes(format))
           throw new UsageError(`Unknown format "${format}". Use text, json or markdown.`);
         const report = await loadWeekly(diffArgsFrom(a), config, this.log, this.makeClient, {

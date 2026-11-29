@@ -424,7 +424,7 @@ describe("MCP jira_diff with a history", () => {
     expect(weekly).not.toContain("\nwatch unknown"); // At risk and Slow were judged; Changed is not the watch list's
     expect(weekly).toContain("\nwatch due_date_at_risk 1\n  ABC-50 | due ");
     expect(weekly).toContain("\nwatch stalled 1\n  ABC-50 | No activity for 10d");
-    expect(JSON.parse((await asked("jira_weekly", { format: "json" }))[1]).finished.count).toBe(0);
+    expect(JSON.parse((await asked("jira_weekly", { format: "JSON" }))[1]).finished.count).toBe(0);
     expect((await asked("jira_weekly", { format: "markdown" }))[1]).toStartWith("# Weekly summary: ");
     expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], since: "1d" })) as any).result.isError).toBe(true);
     expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], format: "board" })) as any).result.isError).toBe(
