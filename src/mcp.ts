@@ -435,7 +435,7 @@ export const TOOLS: Tool[] = [
     description:
       "From the scope's cards done per whole week in the history (default 12 weeks; standard cards: no sub-tasks, no epics): how many cards finish by a day (`by`: a range from its 15% to its 85% value, with the 50% value), and when N cards are done (`cards`: a range of dates from the week 15% of the futures had done them to the week 85% had). " +
       `With neither: the counts for the next ${DEFAULT_HORIZONS.join(", ")} weeks and the dates for the cards open now. ` +
-      "The model is jira_epics' range at scope level: weekly counts taken as Poisson with a rate from Gamma(done + 0.5, weeks), exact, no sampling. " +
+      "The model is jira_epics' range at scope level: weekly counts taken as Poisson with a rate from Gamma(done + 0.5, weeks), exact, no sampling; when the weekly counts vary more than Poisson allows (99% χ² test), the ranges are widened and a line says so. " +
       `'unknown' with the reason under ${MIN_DONE} done cards or ${MIN_WEEKS} whole weeks, or when the history or open-card read failed or was cut. It assumes the pace holds, cards alike in size and, for a date, no cards added; not a promise. Always now: a past until is refused. Read-only. ` +
       "Beyond what jira_diff reads with its history (less its stalled search): one search for the scope's open cards. format=text (default) is compact text for agents; format=json has the same with ISO times.",
     inputSchema: {

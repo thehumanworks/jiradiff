@@ -15,8 +15,8 @@ import { doneTime, dayText, historyText, workStart } from "./epics.ts";
 import { cell, utcMinute } from "./explain.ts";
 import { UsageError } from "./errors.ts";
 import { endOfDueDay } from "./forecast.ts";
-import { cardsByQuantiles, MAX_WEEKS, MIN_DONE, MIN_WEEKS, paceWeeks, WEEK, weeksToFinish } from "./pacemath.ts";
-import { formatIsoInZone } from "./time.ts";
+import { dispersion, MAX_WEEKS, MIN_DONE, MIN_WEEKS, paceWeeks, WEEK, widenedCards, widenedWeeks } from "./pacemath.ts";
+import { formatIsoInZone, zonedParts } from "./time.ts";
 import type { IssueRecord, StatusInfo } from "./types.ts";
 
 /** The default questions: cards done in the next 2, 4 and 8 weeks. */
@@ -24,7 +24,6 @@ export const DEFAULT_HORIZONS = [2, 4, 8];
 /** The most cards `--cards` takes. */
 export const MAX_CARDS = 100_000;
 const DAY = 86_400_000;
-const QS = [0.15, 0.5, 0.85];
 
 export interface PaceInput {
   scopeId: string;
@@ -62,7 +61,8 @@ export interface CountRange {
 
 /** When `cards` cards are done: weeks from `until` by which 15%, half and 85% of the futures had; null beyond MAX_WEEKS. */
 export interface DateRange {
-  cards: number;
+  /** Null when the open cards were not known. */
+  cards: number | null;
   /** "asked" (--cards), or "open" (the cards open now). */
   source: "asked" | "open";
   p15Weeks: number | null;
@@ -83,16 +83,23 @@ export interface ScopePace {
   method: "pace" | "none";
   /** Why no range at all, in words; null when the pace is known. */
   reason: string | null;
-  /** Whole weeks of the history. */
-  historyWeeks: number;
-  /** Whole weeks the pace is taken over (from the first whole week after the scope's first card started). */
-  weeks: number;
+  /** Whole weeks of the history; null without a history. */
+  historyWeeks: number | null;
+  /** Whole weeks the pace is taken over (from the first whole week after the scope's first card started); null when the history is not known whole. */
+  weeks: number | null;
   /** Cards done in those weeks; null when the history is not known whole. */
   done: number | null;
   /** Cards done per week, oldest first (`weeks` of them, the last one ending at `until`); null when not known whole. */
   weekly: number[] | null;
   /** The scope's open cards now; null when not known. */
   openCards: number | null;
+  /** Σ(x − m)² / m over the weekly counts (about χ²(weeks − 1) under Poisson); null without them. */
+  dispersion: number | null;
+  /** The 99% value of χ²(weeks − 1) that `dispersion` is held against; null without it. */
+  dispersionLimit: number | null;
+  /** The weekly counts vary more than Poisson allows: the ranges are widened by `widenedBy` (φ = dispersion / (weeks − 1)). */
+  widened: boolean;
+  widenedBy: number | null;
   counts: CountRange[];
   dates: DateRange[];
 }
@@ -125,7 +132,10 @@ export function scopePace(o: PaceInput): ScopePace {
     reason = `history too short: ${w.historyWeeks} whole ${w.historyWeeks === 1 ? "week" : "weeks"} (needs ${MIN_WEEKS})`;
   else if (workSince === null) reason = "none of the scope's cards started in the history";
   else if (w.weeks < MIN_WEEKS) reason = `the scope's first card started under ${MIN_WEEKS} whole weeks ago`;
-  else if (w.done < MIN_DONE) reason = `only ${w.done} cards done in ${w.weeks}w (needs ${MIN_DONE})`;
+  else if (w.done < MIN_DONE)
+    reason = `only ${w.done} ${w.done === 1 ? "card" : "cards"} done in ${w.weeks}w (needs ${MIN_DONE})`;
+  const disp = weekly && !reason ? dispersion(weekly) : null;
+  const phi = disp?.phi ?? 1;
 
   const asked = Boolean(o.by?.length || o.cards?.length);
   const by = o.by?.length ? o.by : asked ? [] : DEFAULT_HORIZONS.map((k) => o.until + k * WEEK);
@@ -133,8 +143,12 @@ export function scopePace(o: PaceInput): ScopePace {
     const weeks = (at - o.until) / WEEK;
     const label = !o.by?.length && Number.isInteger(weeks) ? `${weeks}w` : null;
     if (reason) return { at, weeks, label, p15: null, p50: null, p85: null, reason };
-    const [p15, p50, p85] = cardsByQuantiles(w.done, w.weeks, weeks, QS);
-    return { at, weeks, label, p15: p15!, p50: p50!, p85: p85!, reason: null };
+    try {
+      const [p15, p50, p85] = widenedCards(w.done, w.weeks, weeks, phi);
+      return { at, weeks, label, p15, p50, p85, reason: null };
+    } catch (err) {
+      return { at, weeks, label, p15: null, p50: null, p85: null, reason: (err as Error).message };
+    }
   });
 
   const openReason =
@@ -150,9 +164,10 @@ export function scopePace(o: PaceInput): ScopePace {
       : [{ cards: o.open, source: "open" }];
   const dates: DateRange[] = wanted.map(({ cards: n, source }) => {
     const none = { p15Weeks: null, p50Weeks: null, p85Weeks: null, p15At: null, p50At: null, p85At: null };
-    if (n === null) return { cards: 0, source, ...none, reason: openReason };
+    // Both unknown: both reasons.
+    if (n === null) return { cards: null, source, ...none, reason: reason ? `${reason}; ${openReason}` : openReason };
     if (reason) return { cards: n, source, ...none, reason };
-    const [a, b, c] = weeksToFinish(w.done, w.weeks, n, QS);
+    const [a, b, c] = widenedWeeks(w.done, w.weeks, n, phi);
     const at = (k: number | null | undefined): number | null =>
       k === null || k === undefined ? null : o.until + k * WEEK;
     return {
@@ -175,11 +190,15 @@ export function scopePace(o: PaceInput): ScopePace {
     historySince: h?.since ?? null,
     method: reason ? "none" : "pace",
     reason,
-    historyWeeks: w.historyWeeks,
-    weeks: w.weeks,
+    historyWeeks: h ? w.historyWeeks : null,
+    weeks: whole ? w.weeks : null,
     done: whole ? w.done : null,
     weekly,
     openCards: o.open,
+    dispersion: disp?.d ?? null,
+    dispersionLimit: disp?.limit ?? null,
+    widened: disp?.widened ?? false,
+    widenedBy: disp?.widened ? disp.phi : null,
     counts,
     dates,
   };
@@ -229,7 +248,7 @@ export function checkCards(spec: string): number {
 // Words.
 
 /** The method in one line, for every output. */
-export const PACE_METHOD = `the scope's cards (no sub-tasks, no epics) done per whole week in the history, from the first whole week after its first card started, with the doubt so few weeks leave about that pace (cards done per week taken as Poisson, its rate as Gamma(done + 0.5, weeks); computed exactly, no sampling); cards done by a date: from the 15% to the 85% value of that count, its middle the 50% value; when N cards are done: from the week by which 15% of those futures had done N to the week by which 85% had; unknown under ${MIN_DONE} done cards or ${MIN_WEEKS} weeks, or when a read failed or was cut`;
+export const PACE_METHOD = `the scope's cards (no sub-tasks, no epics) done per whole week in the history, from the first whole week after its first card started, with the doubt so few weeks leave about that pace (cards done per week taken as Poisson, its rate as Gamma(done + 0.5, weeks); computed exactly, no sampling); cards done by a date: from the 15% to the 85% value of that count, its middle the 50% value; when N cards are done: from the week by which 15% of those futures had done N to the week by which 85% had; when the weekly counts vary more than Poisson allows (D = Σ(x − mean)² / mean above the 99% value of χ²(weeks − 1)), the ranges are widened by φ = D / (weeks − 1): counts φ times those at done / φ, dates those for N / φ cards at done / φ; unknown under ${MIN_DONE} done cards or ${MIN_WEEKS} weeks, or when a read failed or was cut`;
 
 /** The assumptions in one line, for every output. */
 export const PACE_ASSUMES =
@@ -242,6 +261,13 @@ export function aheadText(weeks: number): string {
   return Number.isInteger(weeks) ? `${weeks}w` : `${Math.round(weeks * 7)}d`;
 }
 
+/** The widening line, for every output; null when the counts were not widened. */
+export function widenedText(s: ScopePace): string | null {
+  return s.widened
+    ? `weekly counts vary ${(Math.round(s.widenedBy! * 10) / 10).toFixed(1)}× more than this method assumes; range widened`
+    : null;
+}
+
 /** "9 to 19 cards (middle 14)", or "unknown: <reason>". */
 export function countText(c: CountRange): string {
   if (c.reason !== null) return `unknown: ${c.reason}`;
@@ -249,14 +275,21 @@ export function countText(c: CountRange): string {
   return `${c.p15} to ${n(c.p85!, "card")} (middle ${c.p50})`;
 }
 
+/** The day an instant falls on in the zone; the day before at midnight (the end of that day). */
+export function endDay(at: number, timeZone: string, until: number): string {
+  const p = zonedParts(at, timeZone);
+  return dayText(p.hour === 0 && p.minute === 0 && p.second === 0 ? at - 1 : at, timeZone, until);
+}
+
 /** "by 24 Dec (4w)". */
 export function byText(c: CountRange, timeZone: string, until: number): string {
-  return `by ${dayText(c.at - 1, timeZone, until)} (${aheadText(c.weeks)})`;
+  return `by ${endDay(c.at, timeZone, until)} (${aheadText(c.weeks)})`;
 }
 
 /** "31 cards (open now)", "20 cards". */
 export function cardsText(d: DateRange): string {
-  return d.source === "open" ? (d.reason ? "the open cards" : `${n(d.cards, "card")} (open now)`) : n(d.cards, "card");
+  if (d.cards === null) return "the open cards";
+  return d.source === "open" ? `${n(d.cards, "card")} (open now)` : n(d.cards, "card");
 }
 
 /** "31 Dec to 4 Feb 2027 (5w to 10w), middle 14 Jan", or "unknown: <reason>". */
@@ -272,7 +305,7 @@ export function dateText(d: DateRange, timeZone: string, until: number): string 
 
 /** "41 cards done in 12w", "done unknown: ...". */
 export function doneWords(s: ScopePace): string {
-  if (s.done === null) return `done unknown: ${s.reason}`;
+  if (s.done === null || s.weeks === null) return `done unknown: ${s.reason}`;
   return `${n(s.done, "card")} done in ${s.weeks}w`;
 }
 
@@ -310,14 +343,18 @@ export function paceText(scopes: ScopePace[], timeZone: string): string {
       s.weekly === null ? "weekly unknown" : `weekly done per week, oldest first | ${s.weekly.join(", ") || "none"}`,
     );
     L.push(s.reason === null ? "pace known" : `pace unknown | ${cell(s.reason)}`);
+    if (s.dispersion !== null)
+      L.push(
+        `dispersion ${s.dispersion.toFixed(1)} | limit ${s.dispersionLimit!.toFixed(1)} | ${widenedText(s) ?? "within what the method assumes; range not widened"}`,
+      );
     if (s.counts.length) L.push("count: by | ahead | cards done 15% | 50% | 85%");
     for (const c of s.counts) {
-      const head = `  ${day(c.at - 1, timeZone, s.until)} | ${aheadText(c.weeks)}`;
+      const head = `  ${endDay(c.at, timeZone, s.until)} | ${aheadText(c.weeks)}`;
       L.push(c.reason !== null ? `${head} | unknown | ${cell(c.reason)}` : `${head} | ${c.p15} | ${c.p50} | ${c.p85}`);
     }
     if (s.dates.length) L.push("date: cards | done by 15% | 50% | 85%");
     for (const d of s.dates) {
-      const head = `  ${d.source === "open" ? (d.reason ? "open" : `${d.cards} open now`) : d.cards}`;
+      const head = `  ${d.cards === null ? "open" : d.source === "open" ? `${d.cards} open now` : d.cards}`;
       L.push(d.reason !== null ? `${head} | unknown | ${cell(d.reason)}` : `${head} | ${vals(d, timeZone, s.until)}`);
     }
   }
@@ -346,6 +383,11 @@ export function paceJson(scopes: ScopePace[], timezone: string, dueTimeZone: str
         done: s.done,
         weekly: s.weekly,
         openCards: s.openCards,
+        dispersion: s.dispersion,
+        dispersionLimit: s.dispersionLimit,
+        widened: s.widened,
+        widenedBy: s.widenedBy,
+        widenedText: widenedText(s),
         counts: s.counts.map((c) => ({
           ...c,
           at: iso(c.at),

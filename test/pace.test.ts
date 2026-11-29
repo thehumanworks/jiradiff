@@ -2,9 +2,10 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { main } from "../src/cli.ts";
 import { type FetchLike, JiraClient } from "../src/jira.ts";
 import { McpServer } from "../src/mcp.ts";
-import { checkBy, checkCards, paceText, scopePace } from "../src/pace.ts";
-import { cardsByQuantiles, weeksToFinish } from "../src/pacemath.ts";
+import { byText, checkBy, checkCards, countText, dateText, paceJson, paceText, scopePace } from "../src/pace.ts";
+import { cardsByQuantiles, chi2Quantile99, weeksToFinish } from "../src/pacemath.ts";
 import { Painter } from "../src/render/ansi.ts";
+import { rangeSvg, renderPacePage } from "../src/render/pacehtml.ts";
 import { paceView } from "../src/render/paceview.ts";
 import { PACE_UNTIL, paceCard, paceInput, paceSample } from "./pace-sample.ts";
 
@@ -193,6 +194,129 @@ describe("the questions", () => {
   });
 });
 
+describe("weekly counts that vary more than Poisson allows", () => {
+  test("the 99% value of χ²(k), by Wilson–Hilferty, against known values", () => {
+    for (const [k, exact, tol] of [
+      [7, 18.475, 0.05],
+      [11, 24.725, 0.05],
+      [30, 50.892, 0.05],
+      [1, 6.635, 0.06],
+    ] as const)
+      expect(Math.abs(chi2Quantile99(k) - exact)).toBeLessThan(tol);
+    expect(chi2Quantile99(0)).toBeNaN();
+  });
+
+  test("bursts of 60 every third week: widened, with the line on every output; a steady 3 a week is not", () => {
+    const burst = scopePace(
+      paceInput(
+        {},
+        Array.from({ length: 12 }, (_, k) => (k % 3 === 2 ? 60 : 0)),
+      ),
+    );
+    // D = (8 × 20² + 4 × 40²) / 20 = 480 over a limit of 24.7 at 11 degrees of freedom; φ = 480 / 11.
+    expect(burst.dispersion).toBeCloseTo(480, 6);
+    expect(burst.dispersionLimit!).toBeCloseTo(24.75, 1);
+    expect(burst.widened).toBe(true);
+    expect(burst.widenedBy).toBeCloseTo(480 / 11, 6);
+    const phi = 480 / 11;
+    const [a, b, c] = cardsByQuantiles(240 / phi, 12, 2, QS);
+    expect(burst.counts[0]).toMatchObject({
+      p15: Math.floor(phi * a!),
+      p50: Math.round(phi * b!),
+      p85: Math.ceil(phi * c!),
+    });
+    // Wider than the steady range for the same 240 cards.
+    const [sa, , sc] = cardsByQuantiles(240, 12, 2, QS);
+    expect(burst.counts[0]!.p85! - burst.counts[0]!.p15!).toBeGreaterThan(sc! - sa!);
+    expect(burst.dates[0]).toMatchObject({
+      p15Weeks: weeksToFinish(240 / phi, 12, Math.ceil(31 / phi), QS)[0],
+      p85Weeks: weeksToFinish(240 / phi, 12, Math.ceil(31 / phi), QS)[2],
+    });
+    const line = "weekly counts vary 43.6× more than this method assumes; range widened";
+    expect(paceText([burst], "UTC")).toContain(`\ndispersion 480.0 | limit 24.8 | ${line}\n`);
+    expect(paceView([burst], new Painter("none"), { width: 100 }).join("\n")).toContain(
+      "Weekly counts vary 43.6× more than this method assumes; range widened.",
+    );
+    expect(renderPacePage([burst])).toContain("Weekly counts vary 43.6× more than this method assumes; range widened.");
+    expect(JSON.parse(paceJson([burst], "UTC", "UTC")).scopes[0]).toMatchObject({ widened: true, widenedText: line });
+    const steady = scopePace(paceInput({}, Array(12).fill(3)));
+    expect([steady.dispersion, steady.widened, steady.widenedBy]).toEqual([0, false, null]);
+    expect(steady.counts[0]).toMatchObject(
+      Object.fromEntries(["p15", "p50", "p85"].map((k, i) => [k, cardsByQuantiles(36, 12, 2, QS)[i]])),
+    );
+    expect(paceText([steady], "UTC")).toContain("| within what the method assumes; range not widened\n");
+    expect(renderPacePage([steady])).not.toContain("range widened");
+  });
+
+  test("a count too large to work out is refused with a reason, never a hang", () => {
+    expect(() => cardsByQuantiles(10_000_000, 1, 1, QS)).toThrow("too many to count");
+    const s = paceSample({ by: [U + 104 * W] });
+    expect(s.counts[0]!.reason).toBeNull();
+    // 120,000 cards in 12 weeks, counted 104 weeks ahead: a mean over a million, so unknown, not a crash.
+    const fast = scopePace(paceInput({ by: [U + 104 * W] }, Array(12).fill(10_000)));
+    expect(fast.counts[0]).toMatchObject({ p15: null, p85: null });
+    expect(fast.counts[0]!.reason).toContain("too many to count");
+  });
+});
+
+describe("words and drawings", () => {
+  test("ranges in words: a single value, none to finish, or later, both reasons, one card", () => {
+    expect(countText({ at: U, weeks: 1, label: null, p15: 3, p50: 3, p85: 3, reason: null })).toBe("3 cards");
+    expect(dateText(paceSample({ open: 0 }).dates[0]!, "UTC", U)).toBe("none to finish");
+    const late = {
+      cards: 9,
+      source: "asked",
+      p15Weeks: 90,
+      p50Weeks: null,
+      p85Weeks: null,
+      p15At: U + 90 * W,
+      p50At: null,
+      p85At: null,
+      reason: null,
+    } as const;
+    expect(dateText(late, "UTC", U)).toBe("17 Aug 2028 (90w) or later; 85% not within 104w");
+    const both = paceSample({ history: null, open: null, openRead: "failed" });
+    expect(both.dates[0]!.reason).toBe("no history was read; the open cards could not be read");
+    const one = scopePace(
+      paceInput({ history: { since: U - 12 * W, issues: [paceCard("X-1", U - 13 * W, U - D)], truncated: false } }),
+    );
+    expect(one.reason).toBe("only 1 card done in 12w (needs 3)");
+  });
+
+  test("a time ahead prints the day it ends on in the Jira profile's zone", () => {
+    // 08:00 on 27 Nov in Tokyo is still 26 Nov in UTC; 4 weeks on is 25 Dec there.
+    const until = Date.parse("2026-11-26T23:00:00Z");
+    const c = { at: checkBy("4w", until, "Asia/Tokyo"), weeks: 4, label: null, p15: 1, p50: 2, p85: 3, reason: null };
+    expect(byText(c, "Asia/Tokyo", until)).toBe("by 25 Dec (4w)");
+    expect(byText(c, "UTC", until)).toBe("by 24 Dec (4w)");
+    // A day given ends at its midnight: that day, not the next.
+    expect(byText({ ...c, at: checkBy("2026-12-31", until, "Asia/Tokyo") }, "Asia/Tokyo", until)).toStartWith(
+      "by 31 Dec",
+    );
+  });
+
+  test("the page: scope names escaped, the range before its middle, the bands where the sample puts them", () => {
+    const two = renderPacePage([paceSample({ scopeLabel: "<b>x</b>" }), paceSample({ scopeLabel: "<b>x</b>" })]);
+    expect(two).toContain("<h2>&lt;b&gt;x&lt;/b&gt;</h2>");
+    expect(two).not.toContain("<b>x");
+    expect(two).toContain('<span class="pd">4–10</span><span class="pt">4 to 10 cards (middle 7)</span>');
+    expect(two).toContain('<span class="pd">7w–12w</span>');
+    expect(two).not.toMatch(/~\d/);
+    expect(two).toContain("Bar scale: 0 at the left edge, 35 cards at the right edge");
+    expect(rangeSvg(4, 7, 10, 35, "x")).toContain(
+      '<rect x="11.4" y="1" width="17.1" height="8" class="us"></rect><line x1="20" y1="0" x2="20" y2="10" class="p85">',
+    );
+  });
+
+  test("the terminal: range bars at most 40 columns wide, with their scale", () => {
+    const lines = paceView([paceSample()], new Painter("none"), { width: 160 });
+    const bars = lines.filter((l) => l.includes("●")).map((l) => l.slice(2 + 19 + 2));
+    expect(Math.max(...bars.map((l) => l.length))).toBe(40);
+    expect(lines.map((l) => l.trim())).toContain(`0${" ".repeat(31)}35 cards`);
+    expect(lines.map((l) => l.trim())).toContain(`0${" ".repeat(31)}12 weeks`);
+  });
+});
+
 /** A fake Jira: 12 weeks of history with 3 cards done a week, 5 open cards, a sub-task and an epic open. */
 function fakeJira(o: { fail?: "history" | "open" } = {}) {
   const now = Date.now();
@@ -311,7 +435,29 @@ describe("jira_pace on a fake Jira", () => {
     expect(h[1].text).toContain("warning ");
     const o = JSON.parse((await fakeJira({ fail: "open" }).call("jira_pace", { format: "json" })).content[0].text);
     expect(o.scopes[0]).toMatchObject({ method: "pace", openCards: null });
-    expect(o.scopes[0].dates[0]).toMatchObject({ p50At: null, reason: "the open cards could not be read" });
+    expect(o.scopes[0].dates[0]).toMatchObject({
+      cards: null,
+      p50At: null,
+      reason: "the open cards could not be read",
+    });
+    // No zeros in the JSON where a read failed or was cut.
+    const hj = JSON.parse((await fakeJira({ fail: "history" }).call("jira_pace", { format: "json" })).content[0].text);
+    expect(hj.scopes[0]).toMatchObject({ historyWeeks: null, weeks: null, done: null, weekly: null, dispersion: null });
+    const cut = paceSample({ history: { ...paceInput().history!, truncated: true } });
+    expect([cut.historyWeeks, cut.weeks, cut.done]).toEqual([12, null, null]);
+  });
+
+  test("two scopes over the same cards: each card, done or open, in the first only", async () => {
+    const f = fakeJira();
+    const j = JSON.parse(
+      (await f.call("jira_pace", { format: "json", jql: ["project = ABC", "project = ABC AND x = 1"] })).content[0]
+        .text,
+    );
+    expect(j.scopes.map((s: any) => [s.done, s.openCards])).toEqual([
+      [36, 5],
+      [0, 0],
+    ]);
+    expect(j.scopes[1].reason).toBe("none of the scope's cards started in the history");
   });
 
   test("refused before Jira: a past --until, a bad --by or --cards; MCP and the command line", async () => {

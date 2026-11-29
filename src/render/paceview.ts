@@ -15,6 +15,7 @@ import {
   PACE_METHOD,
   paceNotes,
   type ScopePace,
+  widenedText,
 } from "../pace.ts";
 import { WEEK } from "../pacemath.ts";
 import { type Painter, sanitize, strWidth } from "./ansi.ts";
@@ -48,6 +49,12 @@ export function rangeBar(lo: number, mid: number, hi: number, max: number, w: nu
   const b = at(hi);
   const m = at(mid);
   return `${" ".repeat(a)}${Array.from({ length: b - a + 1 }, (_, i) => (a + i === m ? "●" : "━")).join("")}`;
+}
+
+/** "0          35 cards": the scale of `w` columns under range bars. */
+export function scaleLine(max: number, unit: string, w: number): string {
+  const right = `${max} ${unit}`;
+  return `0${" ".repeat(Math.max(1, w - 1 - right.length))}${right}`;
 }
 
 /** Every scope's pace, as lines without trailing spaces. */
@@ -88,6 +95,10 @@ function scopeView(s: ScopePace, p: Painter, o: PaceViewOptions, named: boolean)
     });
   }
   if (s.reason && s.weekly !== null) L.push(`  ${p.paint(`Pace unknown: ${s.reason}.`, "attn")}`);
+  const wide = widenedText(s);
+  if (wide)
+    for (const l of wrap(`${wide.charAt(0).toUpperCase()}${wide.slice(1)}.`, W - 2, "  "))
+      L.push(`  ${p.paint(l, "attn")}`);
   L.push("");
 
   const labelW = Math.min(
@@ -99,7 +110,12 @@ function scopeView(s: ScopePace, p: Painter, o: PaceViewOptions, named: boolean)
     ),
   );
   const barW = Math.max(10, Math.min(40, W - labelW - 4 - 34));
-  const rows = (head: string, items: Array<{ label: string; words: string; bar: string | null }>): void => {
+  const rows = (
+    head: string,
+    items: Array<{ label: string; words: string; bar: string | null }>,
+    max: number,
+    unit: string,
+  ): void => {
     if (!items.length) return;
     L.push(p.paint(head, "bold"));
     for (const it of items) {
@@ -108,6 +124,8 @@ function scopeView(s: ScopePace, p: Painter, o: PaceViewOptions, named: boolean)
       for (const w of words.slice(1)) L.push(`  ${" ".repeat(labelW)}  ${w}`);
       if (it.bar) L.push(`  ${" ".repeat(labelW)}  ${p.paint(it.bar, "heat3")}`);
     }
+    // The scale under the bars: 0 at the left, the largest 85% value at the right; not a bound.
+    if (items.some((it) => it.bar)) L.push(`  ${" ".repeat(labelW)}  ${p.paint(scaleLine(max, unit, barW), "muted")}`);
     L.push("");
   };
   const cmax = Math.max(1, ...s.counts.map((c) => c.p85 ?? 0));
@@ -118,6 +136,8 @@ function scopeView(s: ScopePace, p: Painter, o: PaceViewOptions, named: boolean)
       words: countText(c),
       bar: c.p15 === null ? null : rangeBar(c.p15, c.p50!, c.p85!, cmax, barW),
     })),
+    cmax,
+    "cards",
   );
   const dmax = Math.max(1, ...s.dates.map((d) => d.p85Weeks ?? d.p15Weeks ?? 0));
   rows(
@@ -130,6 +150,8 @@ function scopeView(s: ScopePace, p: Painter, o: PaceViewOptions, named: boolean)
           ? null
           : rangeBar(d.p15Weeks, d.p50Weeks!, d.p85Weeks, dmax, barW),
     })),
+    dmax,
+    "weeks",
   );
   for (const n of paceNotes())
     for (const l of wrap(`${n.charAt(0).toUpperCase() + n.slice(1)}.`, W, "  ")) L.push(p.paint(l, "muted"));

@@ -68,12 +68,15 @@ export function weeksToFinish(done: number, weeks: number, n: number, qs: number
  */
 export function cardsByQuantiles(done: number, weeks: number, t: number, qs: number[]): number[] {
   if (t <= 0) return qs.map(() => 0);
-  if (!(weeks > 0)) throw new Error("cardsByQuantiles needs at least one week of pace");
+  if (!(weeks > 0)) throw new RangeError("cardsByQuantiles needs at least one week of pace");
+  // The cost grows with the count's mean, (done + 0.5) t / weeks: refused beyond MAX_MEAN, never a hang.
+  const mean = ((done + 0.5) * t) / weeks;
+  if (!(mean <= MAX_MEAN)) throw new RangeError(`more than ${MAX_MEAN} cards expected at this pace: too many to count`);
   const out: Array<number | null> = qs.map(() => null);
   const terms = nbLogTerms(done + 0.5, weeks / (weeks + t));
   let cdf = 0;
-  // The count's mean is (done + 0.5) t / weeks; the loop ends long before this bound.
-  const bound = 1000 + 100 * Math.ceil(((done + 0.5) * t) / weeks);
+  // The loop ends long before this bound (the 85% value is a few standard deviations above the mean).
+  const bound = 1000 + 100 * Math.ceil(mean);
   for (let c = 0; c <= bound && out.some((x) => x === null); c++) {
     cdf += Math.exp(terms.next().value as number);
     qs.forEach((q, i) => {
@@ -81,4 +84,53 @@ export function cardsByQuantiles(done: number, weeks: number, t: number, qs: num
     });
   }
   return out.map((x) => x ?? bound);
+}
+
+/** The largest mean count `cardsByQuantiles` takes. */
+export const MAX_MEAN = 1_000_000;
+
+/**
+ * The 99% value of χ²(k), by the Wilson–Hilferty approximation (within 0.1% of the exact value
+ * for k ≥ 3: 18.48 at 7, 24.72 at 11). NaN for k < 1.
+ */
+export function chi2Quantile99(k: number): number {
+  if (!(k >= 1)) return Number.NaN;
+  const z = 2.3263478740408408; // the standard normal's 99% value
+  const a = 2 / (9 * k);
+  return k * (1 - a + z * Math.sqrt(a)) ** 3;
+}
+
+/**
+ * Whether weekly done counts vary more than Poisson allows: D = Σ(x − m)² / m (m their mean), about
+ * χ²(W − 1) under Poisson; over its 99% value the counts are over-dispersed and φ = D / (W − 1) is
+ * the factor a range is widened by (1 otherwise). Null with fewer than 2 weeks or no card done.
+ */
+export function dispersion(weekly: number[]): { d: number; limit: number; phi: number; widened: boolean } | null {
+  const w = weekly.length;
+  const m = weekly.reduce((s, x) => s + x, 0) / Math.max(1, w);
+  if (w < 2 || !(m > 0)) return null;
+  const d = weekly.reduce((s, x) => s + (x - m) ** 2, 0) / m;
+  const limit = chi2Quantile99(w - 1);
+  const widened = d > limit;
+  return { d, limit, phi: widened ? d / (w - 1) : 1, widened };
+}
+
+/** A widening factor is 1 or more and finite: anything else would loop without end. */
+function checkPhi(phi: number): void {
+  if (!(phi >= 1 && Number.isFinite(phi))) throw new RangeError(`a range is widened by 1 or more, not ${phi}`);
+}
+
+/** cardsByQuantiles for over-dispersed weeks: φ × the counts at done / φ, low values floored, high ones ceiled. */
+export function widenedCards(done: number, weeks: number, t: number, phi: number): [number, number, number] {
+  checkPhi(phi);
+  if (phi === 1) return cardsByQuantiles(done, weeks, t, [0.15, 0.5, 0.85]) as [number, number, number];
+  const [a, b, c] = cardsByQuantiles(done / phi, weeks, t, [0.15, 0.5, 0.85]);
+  return [Math.floor(phi * a!), Math.round(phi * b!), Math.ceil(phi * c!)];
+}
+
+/** weeksToFinish for over-dispersed weeks: the weeks to finish ⌈n / φ⌉ cards at done / φ. */
+export function widenedWeeks(done: number, weeks: number, n: number, phi: number): Array<number | null> {
+  checkPhi(phi);
+  if (phi === 1) return weeksToFinish(done, weeks, n, [0.15, 0.5, 0.85]);
+  return weeksToFinish(done / phi, weeks, Math.ceil(n / phi), [0.15, 0.5, 0.85]);
 }

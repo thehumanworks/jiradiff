@@ -59,10 +59,10 @@ export function paceCard(key: string, start: number, doneAt?: number, level = 0)
 /** Cards done per week, oldest first: 41 in 12 weeks. */
 export const SAMPLE_WEEKLY = [3, 4, 2, 5, 3, 1, 4, 6, 2, 3, 5, 3];
 
-export function paceInput(over: Partial<PaceInput> = {}): PaceInput {
+export function paceInput(over: Partial<PaceInput> = {}, weekly = SAMPLE_WEEKLY): PaceInput {
   const issues: IssueRecord[] = [];
-  SAMPLE_WEEKLY.forEach((n, k) => {
-    const end = U - (SAMPLE_WEEKLY.length - 1 - k) * W;
+  weekly.forEach((n, k) => {
+    const end = U - (weekly.length - 1 - k) * W;
     for (let i = 0; i < n; i++) {
       const at = end - Math.floor(((i + 0.5) * W) / n);
       issues.push(paceCard(`PAY-${100 + issues.length}`, at - 3 * D, at));

@@ -793,11 +793,12 @@ On `jiradiff serve` the page is `/epics` (linked from the report's flow section;
 ```text
 $ jiradiff pace -b 42 -o text
 pace board:42 Payments board | asof 2026-11-26T17:00Z | history 2026-09-03T17:00Z..2026-11-26T17:00Z (12w) | done 41 in 12w | open cards 31 | dates in UTC
-method the scope's cards (no sub-tasks, no epics) done per whole week in the history, from the first whole week after its first card started, with the doubt so few weeks leave about that pace (cards done per week taken as Poisson, its rate as Gamma(done + 0.5, weeks); computed exactly, no sampling); cards done by a date: from the 15% to the 85% value of that count, its middle the 50% value; when N cards are done: from the week by which 15% of those futures had done N to the week by which 85% had; unknown under 3 done cards or 8 weeks, or when a read failed or was cut
+method the scope's cards (no sub-tasks, no epics) done per whole week in the history, from the first whole week after its first card started, with the doubt so few weeks leave about that pace (cards done per week taken as Poisson, its rate as Gamma(done + 0.5, weeks); computed exactly, no sampling); cards done by a date: from the 15% to the 85% value of that count, its middle the 50% value; when N cards are done: from the week by which 15% of those futures had done N to the week by which 85% had; when the weekly counts vary more than Poisson allows (D = Σ(x − mean)² / mean above the 99% value of χ²(weeks − 1)), the ranges are widened by φ = D / (weeks − 1): counts φ times those at done / φ, dates those for N / φ cards at done / φ; unknown under 3 done cards or 8 weeks, or when a read failed or was cut
 note the range assumes the pace holds, cards are alike in size and, for a date, no cards are added (a count takes cards done whether open now or added later); it is not a promise
 note cards are the scope's standard issues; sub-tasks and epics are not counted
 weekly done per week, oldest first | 3, 4, 2, 5, 3, 1, 4, 6, 2, 3, 5, 3
 pace known
+dispersion 6.7 | limit 24.8 | within what the method assumes; range not widened
 count: by | ahead | cards done 15% | 50% | 85%
   10 Dec | 2w | 4 | 7 | 10
   24 Dec | 4w | 9 | 14 | 18
@@ -811,32 +812,48 @@ count: by | ahead | cards done 15% | 50% | 85%
   31 Dec | 35d | 12 | 17 | 23
 date: cards | done by 15% | 50% | 85%
   20 | 31 Dec (5w) | 7 Jan 2027 (6w) | 21 Jan 2027 (8w)
+
+$ jiradiff pace -b 43 -o text     # a team that finishes 60 cards every third week
+...
+weekly done per week, oldest first | 0, 0, 60, 0, 0, 60, 0, 0, 60, 0, 0, 60
+pace known
+dispersion 480.0 | limit 24.8 | weekly counts vary 43.6× more than this method assumes; range widened
+count: by | ahead | cards done 15% | 50% | 85%
+  10 Dec | 2w | 0 | 44 | 88
+  24 Dec | 4w | 0 | 87 | 175
+  21 Jan 2027 | 8w | 43 | 175 | 306
+...
 ```
 
 - **Cards.** The scope's standard issues: sub-tasks and epics are not counted, done or open. *Done*: a card's last move into a Done status, in a whole 7-day week counted back from now, from the first whole week after the scope's first card started (a new board's partial first week is left out). *Open*: not Done now. A card in two scopes counts in the first.
 - **The model.** Cards done per week are taken as Poisson with a rate drawn from Gamma(done + 0.5, weeks), so the cards done in the next t weeks follow a negative binomial NB(done + 0.5, weeks / (weeks + t)), for any t, not only whole weeks. *Cards done by a day*: from the 15% value of that count to its 85% value; the middle is the 50% value. *When N cards are done*: from the first week by which 15% of those futures had done N cards to the first week by which 85% had; beyond 104 weeks, `not within 104w`. Computed exactly, no random sampling: the same input always gives the same answer. Always a range, never one number.
+- **Uneven weeks.** Poisson weeks vary about as much as their mean. When the weekly counts vary more, the range would be too narrow, so it is widened and every output says so in one line: `weekly counts vary 43.6× more than this method assumes; range widened`. The test: D = Σ(x − m)² / m over the weekly counts (m their mean), about χ²(W − 1) under Poisson for W weeks; the range is widened when D is above the 99% value of χ²(W − 1) (18.5 at 8 weeks, 24.7 at 12; Wilson–Hilferty's approximation, within 0.1%). Widened with φ = D / (W − 1): a count is φ times the count at a pace of done / φ cards (its 15% value rounded down, its 85% value up), a date is the date for ⌈N / φ⌉ cards at done / φ. The text for agents always prints D and the limit. Risk per epic does not have this guard yet.
 - **Assumptions**, on every output: the pace holds, cards are alike in size and, for a date, no cards are added. A count takes cards done whether open now or added later, so it can be larger than the open count. It is not a promise.
 - **Unknown, with the reason**, never a number: under 3 done cards or 8 whole weeks (of history, or since the scope's first card started), when the history read failed (`no history was read`) or was cut at `--history-max`; the weekly counts and the done count are then unknown too, never zeros. When the open-card read failed or was cut, the date for the open cards is unknown and the counts are still given.
 - **The questions.** `--by`: a day `YYYY-MM-DD` (to the end of that day in the Jira profile's zone, as due dates), a time ahead (`6w`, `30d`) or an ISO time with a zone; refused when not after now or more than 104 weeks ahead. `--cards`: a whole number from 1 to 100000. Both may repeat. Asking either drops the default questions. A bad value is refused before Jira is asked (exit 2, 400, an MCP error); `--by` and `--cards` on another command are refused too.
-- **`-o visual`** (the default on a terminal): a bar per week of cards done, then each question in words with its range as a bar on one scale (the dot is the middle). **`-o text`** (the default in a pipe): the text for agents above. **`-o json`** (`schemaVersion: 1`): `timezone`, `dueTimeZone`, `method`, `notes`, per scope `until`, `historySince`, `method` `pace`/`none`, `reason`, `historyWeeks`, `weeks`, `done` and `weekly` (null when not known whole), `openCards` (null when not known), `counts` with `at`, `weeks`, `label`, `p15`, `p50`, `p85`, `reason`, `text`, and `dates` with `cards`, `source` `asked`/`open`, `p15Weeks`, `p50Weeks`, `p85Weeks`, `p15At`, `p50At`, `p85At`, `reason`, `text`; then `warnings`.
+- **`-o visual`** (the default on a terminal): a bar per week of cards done, then each question in words with its range as a bar on one scale (the dot is the middle). **`-o text`** (the default in a pipe): the text for agents above. **`-o json`** (`schemaVersion: 1`): `timezone`, `dueTimeZone`, `method`, `notes`, per scope `until`, `historySince`, `method` `pace`/`none`, `reason`, `historyWeeks` (null without a history), `weeks`, `done` and `weekly` (null when not known whole), `openCards` (null when not known), `dispersion`, `dispersionLimit` (null without weekly counts), `widened`, `widenedBy` (φ, or null), `widenedText`, `counts` with `at`, `weeks`, `label`, `p15`, `p50`, `p85`, `reason`, `text`, and `dates` with `cards` (null when the open cards are not known), `source` `asked`/`open`, `p15Weeks`, `p50Weeks`, `p85Weeks`, `p15At`, `p50At`, `p85At`, `reason`, `text`; then `warnings`.
 
-**How often it is wrong**, from a simulation against the real code (`cardsByQuantiles`, `weeksToFinish` and the 3-card rule; `bun test/sim-pace.ts`, not part of the tests): 4000 runs per case with the mulberry32 generator (seed 20261129, plus a per-case offset); history 8 and 12 weeks; 1, 2, 5, 10 and 20 cards a week; two paces: *steady* (Poisson weeks) and *bursty* (one week in three does three weeks' work, the others none, at a random phase). Each cell is the range over the rates and the horizons (2, 4 and 8 weeks ahead) or the counts (4 and 8 weeks' worth of cards); the shares are good to about a point.
+**How often it is wrong**, from a simulation against the real code (`dispersion`, `widenedCards`, `widenedWeeks` and the 3-card rule; `bun test/sim-pace.ts`, not part of the tests): 4000 runs per case with the mulberry32 generator (seed 20261129, plus a per-case offset); history 8 and 12 weeks; 1, 2, 5, 10 and 20 cards a week; three paces: *steady* (Poisson weeks), *mild* (each week Poisson at the rate times a Gamma(2) draw of mean 1, so the counts vary by rate + rate² / 2) and *bursty* (one week in three does three weeks' work, the others none, at a random phase). Each cell is the range over the rates and the horizons (2, 4 and 8 weeks ahead) or the counts (4 and 8 weeks' worth of cards), without the uneven-weeks guard and with it; the shares are good to about a point.
 
-| Pace, history | Range given | True count by the day below the range | Inside | Above |
-|---|---|---|---|---|
-| steady, 8 weeks | 99–100% | 6–15% | 71–83% | 11–15% |
-| steady, 12 weeks | 100% | 7–14% | 72–82% | 11–15% |
-| bursty, 8 weeks | 97–100% | 16–64% | 3–68% | 16–60% |
-| bursty, 12 weeks | 100% | 15–56% | 4–72% | 13–62% |
+| Pace, history | Range given | Guard triggers | Without the guard: true count below | inside | above | With it: below | inside | above |
+|---|---|---|---|---|---|---|---|---|
+| steady, 8 weeks | 99–100% | 1% | 6–15% | 71–83% | 11–15% | 6–14% | 71–83% | 11–15% |
+| steady, 12 weeks | 100% | 1% | 7–14% | 72–82% | 11–15% | 7–14% | 72–82% | 11–14% |
+| mild, 8 weeks | 97–100% | 7–97% | 10–40% | 26–77% | 13–37% | 8–17% | 63–79% | 13–21% |
+| mild, 12 weeks | 100% | 12–99% | 12–41% | 25–75% | 14–37% | 10–17% | 66–77% | 13–19% |
+| bursty, 8 weeks | 98–100% | 59–100% | 16–64% | 3–69% | 15–59% | 0–5% | 84–100% | 0–13% |
+| bursty, 12 weeks | 100% | 81–100% | 14–55% | 4–72% | 14–64% | 0–2% | 91–100% | 0–9% |
 
-| Pace, history | N cards truly done before the date range | Inside | After |
-|---|---|---|---|
-| steady, 8 weeks | 3–12% | 76–94% | 3–12% |
-| steady, 12 weeks | 2–14% | 75–96% | 2–11% |
-| bursty, 8 weeks | 15–32% | 21–70% | 15–46% |
-| bursty, 12 weeks | 1–22% | 66–75% | 7–32% |
+| Pace, history | Without the guard: N cards truly done before the date range | inside | after | With it: before | inside | after |
+|---|---|---|---|---|---|---|
+| steady, 8 weeks | 3–12% | 76–94% | 3–12% | 3–12% | 76–94% | 3–12% |
+| steady, 12 weeks | 2–14% | 75–96% | 2–11% | 2–14% | 75–96% | 2–11% |
+| mild, 8 weeks | 13–33% | 38–71% | 15–29% | 13–20% | 65–77% | 10–15% |
+| mild, 12 weeks | 14–32% | 38–70% | 16–30% | 12–18% | 67–78% | 10–15% |
+| bursty, 8 weeks | 15–32% | 21–70% | 15–47% | 0–13% | 83–100% | 0–5% |
+| bursty, 12 weeks | 1–24% | 68–76% | 7–30% | 0–15% | 83–100% | 0–2% |
 
-What that means: for a steady team the count range holds about as promised: the true count is inside it 71–83% of the time (aimed at 70%; more at 1 or 2 cards a week, where whole cards widen the range), and misses are about even on both sides. The date range holds more often (75–96%), since it is in whole weeks, which widens it most for many cards. A bursty team breaks the Poisson assumption, and the ranges are then much too narrow over a short horizon: two weeks ahead hold one burst or none, so at 20 cards a week the true count was inside the 2-week range only 4–7% of the time, and inside the 8-week range 24–30%; at 1 card a week bursts are small and it held 61–72%. The method line says the pace is taken as Poisson; the weekly counts are shown so a reader can see how uneven they are.
+What that means: for a steady team the guard triggers about 1% of the time, as its 99% limit intends, and leaves the ranges as they were: the true count is inside the count range 71–83% of the time (aimed at 70%; more at 1 or 2 cards a week, where whole cards widen the range), with misses about even on both sides; the date range holds more often (75–96%), since it is in whole weeks. Without the guard, uneven weeks make the ranges much too narrow: a mild team's count range held only 25–77% of the time, a bursty team's as little as 3–4% (two weeks ahead hold one burst or none). With the guard a mild team's ranges hold 63–79%, near the aim; the guard triggers less often at 1 or 2 cards a week (7–28% of mild runs), where few cards hide the unevenness; at 1 a week the unevenness matters little (65–77% held even without the guard), and the lowest coverage with it, 63–64%, is at 2 and 5 cards a week over 8 weeks. A bursty team's widened ranges hold 84–100%: wide, but no longer wrong, and the line says why.
 
 **Requests.** It reads what the daily report reads with its history, less the stalled search (serve and MCP reuse the history in memory), and then per scope one search for the open cards: the epics view's (`(<scope JQL>) AND (statusCategory != "Done")`, paged, capped at `--history-max`; without the Flagged field). In the tests' fake Jira: the report's 9 requests, less the stalled search, plus the open-card search. When the scope's JQL filters on status, statusCategory or resolution, a warning says done cards may be missing from the history.
 

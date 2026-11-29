@@ -5,7 +5,17 @@
 // 360 px wide without horizontal scroll. Every Jira text is escaped.
 
 import { dayText, historyText } from "../epics.ts";
-import { byText, cardsText, countText, dateText, doneWords, PACE_METHOD, paceNotes, type ScopePace } from "../pace.ts";
+import {
+  byText,
+  cardsText,
+  countText,
+  dateText,
+  doneWords,
+  PACE_METHOD,
+  paceNotes,
+  type ScopePace,
+  widenedText,
+} from "../pace.ts";
 import { WEEK } from "../pacemath.ts";
 import { formatDateTime } from "../time.ts";
 import { esc, htmlDocument } from "./html.ts";
@@ -54,11 +64,15 @@ function weeklyChart(s: ScopePace, tz: string): string {
 }
 
 /** A range as a band from the 15% to the 85% value on a scale to `max`, the middle a line. */
-function rangeSvg(lo: number, mid: number, hi: number, max: number, label: string): string {
+export function rangeSvg(lo: number, mid: number, hi: number, max: number, label: string): string {
   const x = (v: number): number => (v / Math.max(1, max)) * 100;
   const w = Math.max(0.8, x(hi) - x(lo));
   return `<svg class="xb" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="${esc(label, true)}"><rect x="${num(x(lo))}" y="1" width="${num(w)}" height="8" class="us"></rect><line x1="${num(x(mid))}" y1="0" x2="${num(x(mid))}" y2="10" class="p85"></line></svg>`;
 }
+
+/** The bars' scale in words: they run from 0 at the left edge to `max` at the right; not a bound. */
+const scale = (max: number, unit: string): string =>
+  `<p class="xv">Bar scale: 0 at the left edge, ${max} ${unit} at the right edge (the largest 85% value shown).</p>`;
 
 function scopeSection(s: ScopePace, named: boolean, o: PacePageOptions): string {
   const tz = o.dueTz ?? "UTC";
@@ -67,7 +81,7 @@ function scopeSection(s: ScopePace, named: boolean, o: PacePageOptions): string 
   const counts = s.counts.map((c) => {
     const words = countText(c);
     const bar = c.p15 === null ? "" : rangeSvg(c.p15, c.p50!, c.p85!, cmax, `${byText(c, tz, s.until)}: ${words}`);
-    return `<li><span class="sw ${c.reason ? "h1" : "h3"}"></span><span class="pn">${esc(cap(byText(c, tz, s.until)), true)}</span><span class="pd">${c.p50 === null ? "?" : `~${c.p50}`}</span><span class="pt">${esc(words, true)}</span>${bar ? `<span class="pt">${bar}</span>` : ""}</li>`;
+    return `<li><span class="sw ${c.reason ? "h1" : "h3"}"></span><span class="pn">${esc(cap(byText(c, tz, s.until)), true)}</span><span class="pd">${c.p15 === null ? "unknown" : c.p15 === c.p85 ? `${c.p15}` : `${c.p15}–${c.p85}`}</span><span class="pt">${esc(words, true)}</span>${bar ? `<span class="pt">${bar}</span>` : ""}</li>`;
   });
   const dmax = Math.max(1, ...s.dates.map((d) => d.p85Weeks ?? d.p15Weeks ?? 0));
   const dates = s.dates.map((d) => {
@@ -76,14 +90,19 @@ function scopeSection(s: ScopePace, named: boolean, o: PacePageOptions): string 
       d.p15Weeks === null || d.p85Weeks === null || d.cards === 0
         ? ""
         : rangeSvg(d.p15Weeks, d.p50Weeks!, d.p85Weeks, dmax, `${cardsText(d)}: ${words}`);
-    return `<li><span class="sw ${d.reason ? "h1" : "h3"}"></span><span class="pn">${esc(cap(cardsText(d)), true)}</span><span class="pd">${d.p50Weeks === null ? "?" : `~${d.p50Weeks}w`}</span><span class="pt">${esc(words, true)}</span>${bar ? `<span class="pt">${bar}</span>` : ""}</li>`;
+    return `<li><span class="sw ${d.reason ? "h1" : "h3"}"></span><span class="pn">${esc(cap(cardsText(d)), true)}</span><span class="pd">${d.p15Weeks === null ? (d.reason ? "unknown" : "later") : d.p85Weeks === null ? `${d.p15Weeks}w+` : d.p15Weeks === d.p85Weeks ? `${d.p15Weeks}w` : `${d.p15Weeks}w–${d.p85Weeks}w`}</span><span class="pt">${esc(words, true)}</span>${bar ? `<span class="pt">${bar}</span>` : ""}</li>`;
   });
   return [
     `<section class="xp-sec">${title}`,
     weeklyChart(s, tz),
     s.reason ? `<p class="xp-empty" role="note">Pace unknown: ${esc(s.reason, true)}.</p>` : "",
-    counts.length ? `<h2>Cards done</h2><ol class="xp-path">${counts.join("")}</ol>` : "",
-    dates.length ? `<h2>All done</h2><ol class="xp-path">${dates.join("")}</ol>` : "",
+    widenedText(s) ? `<p class="xp-empty" role="note">${esc(cap(widenedText(s)!), true)}.</p>` : "",
+    counts.length
+      ? `<h2>Cards done</h2><ol class="xp-path">${counts.join("")}</ol>${s.counts.some((c) => c.p15 !== null) ? scale(cmax, "cards") : ""}`
+      : "",
+    dates.length
+      ? `<h2>All done</h2><ol class="xp-path">${dates.join("")}</ol>${s.dates.some((d) => d.p15Weeks !== null && d.p85Weeks !== null && d.cards !== 0) ? scale(dmax, "weeks") : ""}`
+      : "",
     `<p class="muted xp-note">The band runs from the 15% to the 85% value, the line marks the middle (50%). What Jira recorded, not why.</p>`,
     `<h2>How the range is found</h2><ul class="xp-list"><li>${esc(cap(PACE_METHOD), true)}.</li>`,
     ...paceNotes().map((x) => `<li>${esc(cap(x), true)}.</li>`),

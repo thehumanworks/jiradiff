@@ -259,6 +259,8 @@ Pace (jiradiff pace)
   Poisson with a rate from Gamma(done + 0.5, weeks) (exact, no sampling).
   A count runs from its 15% to its 85% value (middle: 50%), a date from
   the week 15% of the futures had done the cards to the week 85% had.
+  Weekly counts more uneven than Poisson allows widen the ranges, and a
+  line says so.
   --by: a day (to its end in the Jira profile's zone), a time ahead (4w,
   30d) or an ISO time; --cards: 1 to 100000; both may repeat. "unknown"
   with the reason under 3 done cards or 8 weeks, or when a read failed or
