@@ -5,6 +5,7 @@ import { usualPhrase } from "../flow.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import type { DueRiskKind } from "../forecast.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
+import type { RiskLine } from "../risksummary.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
   foldedNotEnough,
@@ -266,6 +267,15 @@ export function scopeExtras(s: ScopeSummary): string[] {
   ].filter(Boolean);
 }
 
+/** The risk summary's lines, label padded: "At risk  2 overdue (of 5 open cards with a due date): ABC-1, ABC-2". */
+export function riskText(
+  lines: RiskLine[],
+  paint: (l: RiskLine, part: "label" | "text", s: string) => string,
+): string[] {
+  const w = Math.max(0, ...lines.map((l) => l.label.length));
+  return lines.map((l) => `${paint(l, "label", l.label.padEnd(w))}  ${paint(l, "text", l.text)}`);
+}
+
 function header(r: Report, p: ReturnType<typeof palette>): string[] {
   const tz = r.window.timezone;
   const lines = [
@@ -352,7 +362,10 @@ function issueBlock(
 export function renderText(report: Report, opts: TextOptions): string {
   const r = trimStalled(report);
   const p = palette(opts.color);
-  const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];
+  const risk = riskText(r.summary.risk, (l, part, s) =>
+    part === "label" ? p.bold(s) : l.level === "attention" ? p.yellow(s) : l.level === "unknown" ? p.dim(s) : s,
+  );
+  const out: string[] = [...header(r, p), "", ...risk, "", p.bold(summaryLine(r))];
 
   for (const w of r.warnings) out.push(p.yellow(`Warning: ${w}`));
 

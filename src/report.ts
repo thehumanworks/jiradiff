@@ -18,6 +18,7 @@ import {
   type ScopeFlow,
 } from "./flowreport.ts";
 import type { Baseline } from "./flow.ts";
+import { riskSummary, type RiskLine } from "./risksummary.ts";
 import { scopeTitle } from "./scope.ts";
 import { scopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope } from "./types.ts";
@@ -88,6 +89,8 @@ export interface Report {
     /** Issues with a due_date_at_risk item. Only when due dates were judged (see `flow[].due`). */
     dueAtRisk?: number;
     byScope: ScopeSummary[];
+    /** The risk summary that opens every output (see risksummary.ts): at risk, slow, changed. */
+    risk: RiskLine[];
   };
   /** Days without activity for the stalled rule; null when the rule was not checked (off, not selected, or a window that ends in the past). */
   stalledDays: number | null;
@@ -489,7 +492,7 @@ export function buildReport(input: ReportInput): Report {
       .flatMap((d) => d.attention.filter((a) => a.code === "stalled").map((a) => item(d, a))),
   ];
 
-  return {
+  const report: Report = {
     schemaVersion: 1,
     mode: input.mode,
     site: input.site,
@@ -519,6 +522,7 @@ export function buildReport(input: ReportInput): Report {
       slow: diffs.filter((d) => d.flow?.verdict === "slow").length,
       ...(dueJudged ? { dueAtRisk: diffs.filter(dueItem).length } : {}),
       byScope,
+      risk: [],
     },
     stalledDays: ctx.stalledDays ? ctx.stalledDays : null,
     attention,
@@ -527,4 +531,7 @@ export function buildReport(input: ReportInput): Report {
     ...(flow ? { flow } : {}),
     warnings: input.warnings,
   };
+  // From the finished report, so that it says what the rest of the report says.
+  report.summary.risk = riskSummary(report);
+  return report;
 }

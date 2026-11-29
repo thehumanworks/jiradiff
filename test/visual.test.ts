@@ -169,7 +169,8 @@ describe("interactive viewer", () => {
   test("scrolling selects the issue at the top; clicks in the list jump", () => {
     const v = viewer();
     v.frame(140, 30);
-    for (let k = 0; k < 20; k++) v.handle({ name: "j" });
+    // The stream opens with the risk summary (5 lines at this width) and a blank line, then the first issue.
+    for (let k = 0; k < 26; k++) v.handle({ name: "j" });
     expect(selected(v.frame(140, 30))).toBe("ABC-102");
     // Row 1 is the scope name, rows 2-5 the four issues.
     v.handle({ mouse: "click", x: 3, y: 5 });

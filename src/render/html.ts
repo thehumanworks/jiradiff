@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
+import { riskSegments } from "../risksummary.ts";
 import type { Seg } from "../textdiff.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
@@ -309,11 +310,11 @@ function summary(r: Report, all: number): string {
       ([n, label]) =>
         `<li${label.endsWith("attention") && n ? ` class="hot"` : ""}><b>${n}</b><span>${label}</span></li>`,
     );
-  const out = [`<section class="summary" aria-label="Summary"><ul class="stats">${tiles.join("")}</ul>`];
+  const out = [`<section class="summary" aria-label="Summary">${riskBlock(r)}<ul class="stats">${tiles.join("")}</ul>`];
   for (const w of r.warnings) out.push(`<p class="warn">Warning: ${esc(w, true)}</p>`);
   if (r.attention.length) {
     // Every item, listed or not, as the other views: the "and N more" lines say what is not listed.
-    out.push(`<h2>Needs attention <span class="muted">${all}</span></h2><ol class="attn-list">`);
+    out.push(`<h2 id="needs-attention">Needs attention <span class="muted">${all}</span></h2><ol class="attn-list">`);
     for (const a of r.attention) {
       out.push(
         `<li><a href="#${issueId(a.issueKey)}"><code>${esc(a.issueKey, true)}</code> <span class="msg">${esc(a.message, true)}</span><span class="who">${esc(a.summary, true)} · ${esc(a.assignee ?? "Unassigned", true)}</span></a></li>`,
@@ -324,6 +325,34 @@ function summary(r: Report, all: number): string {
   }
   out.push(flowSection(r), "</section>");
   return out.join("");
+}
+
+/**
+ * The risk summary (see risksummary.ts): a line per question, its label a link to the section
+ * with the details when the page has one, its cards linked as in the flow section.
+ */
+function riskBlock(r: Report): string {
+  const target: Record<string, boolean> = {
+    "due-dates": r.flow?.some((f) => f.due?.length) ?? false,
+    "needs-attention": r.attention.length > 0,
+    compared: r.flow?.some((f) => f.compare) ?? false,
+  };
+  const section = { at_risk: "due-dates", slow: "needs-attention", changed: "compared", all: "" } as const;
+  const inReport = new Set(r.issues.map((d) => d.key));
+  const items = r.summary.risk.map((l) => {
+    const id = section[l.question];
+    const label = esc(l.label, true);
+    const head = id && target[id] ? `<a class="rl" href="#${id}">${label}</a>` : `<span class="rl">${label}</span>`;
+    const text = riskSegments(l)
+      .map((s) => {
+        if (!s.key) return esc(s.text, true);
+        const key = `<code>${esc(s.key, true)}</code>`;
+        return inReport.has(s.key) ? `<a href="#${issueId(s.key)}">${key}</a>` : ext(`${r.site}/browse/${s.key}`, key);
+      })
+      .join("");
+    return `<li class="${l.level}">${head}<span class="rt">${text}</span></li>`;
+  });
+  return `<ul class="risk" aria-label="Risk summary">${items.join("")}</ul>`;
 }
 
 /**
@@ -347,8 +376,8 @@ function flowSection(r: Report): string {
   );
   const compare = r.flow.flatMap((f) => (f.compare ? [compareBlock(f.compare, scopeTitle(f.scopeId))] : []));
   const out = [
-    ...(due.length ? [`<h2>Due dates</h2>`, ...due] : []),
-    ...(compare.length ? [`<h2>Compared with before</h2>`, ...compare] : []),
+    ...(due.length ? [`<h2 id="due-dates">Due dates</h2>`, ...due] : []),
+    ...(compare.length ? [`<h2 id="compared">Compared with before</h2>`, ...compare] : []),
     `<h2>Flow</h2>`,
     ...unjudged,
   ];
@@ -862,6 +891,16 @@ rect.gap{fill:var(--gap);opacity:.5}
 @media (min-width:720px){.xr{grid-template-columns:minmax(10rem,15rem) minmax(0,1fr);align-items:center;column-gap:16px}.xr .xu{grid-column:2}.xl{flex-direction:column;gap:0}}
 @media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.risk{list-style:none;margin:0 0 16px;padding:0;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.risk li{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;padding:10px 14px;border-top:1px solid var(--line)}
+.risk li:first-child{border-top:0}
+@media (min-width:720px){.risk li{grid-template-columns:6.5rem minmax(0,1fr);gap:14px}}
+.risk .rl{font:500 11px/1.9 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.risk a.rl{color:var(--fg)}
+.risk li.attention{background:var(--note-bg)}
+.risk li.attention .rl{color:var(--attn)}
+.risk li.unknown .rt{color:var(--muted)}
+#needs-attention,#due-dates,#compared{scroll-margin-top:calc(var(--nav-h) + 12px)}
 @media print{nav.tabs{display:none}#v-board:checked~main .changes,#v-changes:checked~main .board{display:block}header.top::before,body::before,body::after{content:none}}
 `.trim();
 

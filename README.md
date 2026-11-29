@@ -28,6 +28,8 @@ In a pipe, or with `--display compact`, the output is one line per change:
 Jira diff  Wed 25 Nov 2026 09:00 → Thu 26 Nov 2026 09:00  (24h, Europe/London)
 Scope      Team Board (board 42), Support (SUP)
 
+Risk  nothing at risk, slow or changed
+
 18 issues changed · 3 new · 5 done · 11 comments · 2 need attention
 
 NEEDS ATTENTION (2)
@@ -280,6 +282,25 @@ With a scope, `jiradiff fields` lists every field that changed there in the wind
 **Net change, not a log.** For each field, the output shows the value at the start and at the end of the window. When a value changed more than once, the path shows each step (`To Do → In Progress → Review`). A field that changed and then went back to its start value is hidden (`--show-reverted` shows it). Multi-value fields (links, versions, components, attachments, labels, sprints) show `+ added` and `− removed`. Long text fields (description, text areas) show the changed lines. `--log` lists every single change in time order instead.
 
 **Bots.** `--ignore-bots` hides fields that only apps changed (Automation for Jira, Zendesk, Swarmia, ...). Bot changes stay in the replay, so start and end values stay correct. Status and resolution changes are always shown, because automation often moves work across the board.
+
+### Risk summary
+
+Every output opens with three lines that answer, from what the rest of the report already holds: are we at risk of delay, what is slow and where, and did anything change against the earlier windows.
+
+```
+At risk  1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): ABC-111, ABC-112, ABC-115
+Slow     3 slow for their column (2 in In Progress, 1 in Review); 1 stalled: ABC-106, ABC-107, ABC-103
+Changed  against the earlier 24h windows: done fewer than usual (1; usual 6 to 7), started fewer than usual (0; usual 5 to 8)
+```
+
+- **At risk**: the open cards with a due date that are overdue, likely late or at risk ([Due dates at risk](#due-dates-at-risk)), counted per risk, most at risk first. With none: `none overdue or at risk: 4 on track, 1 unknown`.
+- **Slow**: the cards slow for their column ([Slow for its column](#slow-for-its-column)) and the columns they are in, most first; the stalled cards; and the cards that became blocked or were flagged in the window. It says where the time goes, not why.
+- **Changed**: the measures of [Compared with before](#compared-with-before) beyond the range of the earlier windows, with the value and the usual range. They are about the scope, not cards, so this line names no keys.
+- **Cards**: a line names at most 3 cards, the worst first, then `and N more`; the attention list below has them all. In Markdown and HTML the keys link like the other keys, and in HTML the line's label leads to its section (due dates, needs attention, compared with before).
+- **No data**: a question that cannot be answered keeps its line and says why, in parentheses: `unknown (no history read)`, `unknown (no open card has a due date)`, `unknown (due dates are judged only for a window that ends now)`, `unknown (not enough history)`, `stalled not checked`. The line is never left out, so a missing line cannot read as "nothing to see". Without due dates the At risk line is unknown, not clear: nothing says those cards will be on time.
+- **Nothing found**: when all three were judged and found nothing, the three lines become one: `Risk  nothing at risk, slow or changed`.
+- **Several scopes**: one summary for the report. Each card counts once, in its primary scope, as in the counts below it; the changes of Compared with before name their scope. Slow cards are grouped by column name across boards.
+- Every output has it: text (full and `--brief`), compact, split, unified, board, the viewer (at the top of the diff and the board), Markdown, HTML and the served page. JSON, the API and MCP have it as `summary.risk`: one entry per line, with `question` (`at_risk`, `slow`, `changed`, or `all` for the single line), `level` (`attention`, `change` for a change that cannot delay work, `ok`, `unknown`), `label`, `text` as printed, and `issueKeys`, every card the line counts.
 
 ### Needs attention
 
@@ -839,6 +860,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/timeline.ts` | The explanation drawn: the timeline model (visits and gaps in time order, heat steps) and the terminal picture (`-o visual`, the viewer's `e`) |
 | `src/render/explainhtml.ts` | The explain page of `jiradiff serve` (`/explain`): heat map in HTML and inline SVG |
 | `src/attention.ts` | "Needs attention" rules |
+| `src/risksummary.ts` | The risk summary that opens every output: at risk, slow, changed; its wording and the empty cases |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |
 | `src/render/text.ts`, `markdown.ts`, `json.ts` | Compact text, Markdown and JSON output |
