@@ -307,6 +307,14 @@ describe("clear or ambiguous", () => {
     expect(one(card("D", T0 + H, T0 + 3 * H, { parentKey: "PARENT-1" })).planned).toEqual([
       { code: "not_checked", text: "parent not checked: PARENT-1 is not in the history read" },
     ]);
+    // Outside the history, the card's own parent field tells an epic (level 1, or by name without a level).
+    const under = (parentType: IssueRecord["parentType"]) =>
+      one(card("E", T0 + H, T0 + 3 * H, { parentKey: "EPIC-1", parentType }));
+    expect(under({ name: "Epic", level: 1 }).judgement).toBe("clear");
+    expect(under({ name: "Initiative", level: 2 }).judgement).toBe("clear");
+    expect(under({ name: "Epic", level: null }).judgement).toBe("clear");
+    expect(under({ name: "Story", level: 0 }).planned.map((x) => x.code)).toEqual(["not_checked"]);
+    expect(under({ name: null, level: null }).planned.map((x) => x.code)).toEqual(["not_checked"]);
   });
 
   test("a sub-task; a child of a card in progress at its creation, but not of an epic or of a card not started", () => {
@@ -477,6 +485,8 @@ describe("against the fake Jira", () => {
       { id: "4", created: now - H, status: "1", logs: [] },
       // E: a new sub-task of ABC-9, started by someone else.
       { id: "5", created: now - 2 * H, status: "2", logs: [move(now - H, "1", "2")], subtask: true },
+      // F: a new story under an epic-level "Feature" the history does not hold: the parent field says level 1.
+      { id: "6", created: now - 2 * H, status: "2", logs: [move(now - H + 60_000, "1", "2")], epic: true },
     ];
     const calls: string[] = [];
     const fetchFn: FetchLike = async (url, init) => {
@@ -500,6 +510,15 @@ describe("against the fake Jira", () => {
               labels: ["ops"],
               issuetype: c.subtask ? { name: "Sub-task", subtask: true } : { name: "Task", subtask: false },
               ...(c.subtask ? { parent: { id: "9", key: "ABC-9" } } : {}),
+              ...(c.epic
+                ? {
+                    parent: {
+                      id: "8",
+                      key: "ABC-8",
+                      fields: { issuetype: { name: "Feature", hierarchyLevel: 1 }, status: st("2") },
+                    },
+                  }
+                : {}),
             },
           })),
         });
@@ -528,23 +547,24 @@ describe("against the fake Jira", () => {
     const text = await run("jira_unplanned");
     expect(calls).toHaveLength(diffCalls);
     expect(text).toContain(
-      "\nshare | JQL: project = ABC | 3 of 4 started within a day of creation (75%); not enough history",
+      "\nshare | JQL: project = ABC | 4 of 5 started within a day of creation (80%); not enough history",
     );
     expect(text).toContain(" | ABC-1 | clear | Task | - | A | ");
     expect(text).toContain(" | ABC-2 | ambiguous | Task | - | A | ");
     const j = JSON.parse(await run("jira_unplanned", { format: "json" }));
-    expect(j.unplanned[0]).toMatchObject({ count: 3, of: 4, ambiguous: 2 });
+    expect(j.unplanned[0]).toMatchObject({ count: 4, of: 5, ambiguous: 2 });
+    expect(j.unplanned[0].cards[3]).toMatchObject({ issueKey: "ABC-6", parentKey: "ABC-8", judgement: "clear" });
     expect(j.unplanned[0].cards[2]).toMatchObject({
       issueKey: "ABC-5",
       parentKey: "ABC-9",
       planned: [{ code: "sub_task" }],
     });
     expect(await run("jira_unplanned", { limit: 1 })).toContain(
-      "\nand 2 more | limit 1; raise it, or format=json has all\n",
+      "\nand 3 more | limit 1; raise it, or format=json has all\n",
     );
     expect(j.unplanned[0].cards[0]).toMatchObject({ issueKey: "ABC-1", labels: ["ops"], startedBy: "B" });
     expect(j.unplanned[0].cards[0].startedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
-    expect(JSON.parse(await run("jira_diff")).flow[0].unplanned).toMatchObject({ count: 3, of: 4 });
+    expect(JSON.parse(await run("jira_diff")).flow[0].unplanned).toMatchObject({ count: 4, of: 5 });
     expect(((await server().call("jira_unplanned", { ...args, format: "pdf" })) as any).isError).toBe(true);
   });
 });

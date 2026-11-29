@@ -596,6 +596,15 @@ function toRecord(
     reporter: f.reporter ? toAuthor(f.reporter) : null,
     labels: Array.isArray(f.labels) ? f.labels.map(String) : [],
     parentKey: typeof f.parent?.key === "string" ? f.parent.key : null,
+    parentType: f.parent?.fields?.issuetype
+      ? {
+          name: typeof f.parent.fields.issuetype.name === "string" ? f.parent.fields.issuetype.name : null,
+          level:
+            typeof f.parent.fields.issuetype.hierarchyLevel === "number"
+              ? f.parent.fields.issuetype.hierarchyLevel
+              : null,
+        }
+      : null,
     subtask: f.issuetype?.subtask === true,
   };
 }

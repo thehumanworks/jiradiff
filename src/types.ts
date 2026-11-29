@@ -75,6 +75,8 @@ export interface IssueRecord {
   reporter?: Author | null;
   labels?: string[];
   parentKey?: string | null;
+  /** The parent's issue type as the card's own `parent` field gives it (name, and hierarchy level when Jira sends it). */
+  parentType?: { name: string | null; level: number | null } | null;
   subtask?: boolean;
 }
 

@@ -315,6 +315,17 @@ export const unplannedShown = (u: ScopeUnplanned): boolean => u.of > 0 || Boolea
 const BUG = /\b(bug|defect|incident)\b/i;
 const EPIC = /\bepic\b/i;
 
+/**
+ * Whether a parent is an epic (or higher), whose children are not taken as planned work split up:
+ * by its hierarchy level when Jira gives one (an epic is 1), else by its type name. Null: unknown.
+ */
+export function parentIsEpic(child: IssueRecord, parent: IssueRecord | undefined): boolean | null {
+  const level = child.parentType?.level;
+  if (typeof level === "number") return level >= 1;
+  const name = child.parentType?.name ?? parent?.issueType ?? null;
+  return name === null ? null : EPIC.test(name);
+}
+
 /** The value of a field at `t`, replayed from the changelog: the last change by `t`, else the first change's old value, else now. */
 function priorityAt(issue: IssueRecord, t: number): string | null {
   const changes = [...issue.histories]
@@ -360,12 +371,12 @@ function candidate(
           : ""
         : " (the parent is not in the history read)";
     planned.push({ code: "sub_task", text: `a sub-task${of}${state}: may be planned work split up` });
-  } else if (parent && parentBusy && !EPIC.test(parent.issueType ?? "")) {
+  } else if (parent && parentBusy && parentIsEpic(i, parent) !== true) {
     planned.push({
       code: "parent_in_progress",
       text: `a child of ${parent.key}, which was in ${parentStatus!.name} when this was created: may be planned work split up`,
     });
-  } else if (i.parentKey && !parent) {
+  } else if (i.parentKey && !parent && parentIsEpic(i, undefined) !== true) {
     planned.push({ code: "not_checked", text: `parent not checked: ${i.parentKey} is not in the history read` });
   }
   const quick = start - i.created <= SAME_PERSON_MS;
