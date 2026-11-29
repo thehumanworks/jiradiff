@@ -85,6 +85,8 @@ export interface DoctorOptions {
   fetch?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   log?: (line: string) => void;
+  /** Progress notes for people, on stderr (not part of the report). */
+  stderr?: (line: string) => void;
   /** Show Jira's error texts in full (--raw-errors): for reading locally, not for sharing. */
   rawErrors?: boolean;
 }
@@ -119,8 +121,15 @@ interface Sent {
  * or a path with dot segments or encoded slashes or dots. Redirects are not followed: a 3xx is
  * refused too, so no request goes anywhere the guard did not check. It notes what came back.
  */
-export function readOnlyFetch(fetchFn: FetchLike, sent: Sent[], baseUrl: string): FetchLike {
+export function readOnlyFetch(
+  fetchFn: FetchLike,
+  sent: Sent[],
+  baseUrl: string,
+  /** Told once when the site does not answer and the client backs off (stderr). */
+  onUnreachable: () => void = () => {},
+): FetchLike {
   const origin = new URL(baseUrl).origin;
+  let told = false;
   return async (url, init) => {
     const method = String(init.method ?? "GET").toUpperCase();
     const u = new URL(url);
@@ -134,7 +143,16 @@ export function readOnlyFetch(fetchFn: FetchLike, sent: Sent[], baseUrl: string)
       throw new RequestRefused(`${method} ${path} refused by the read-only guard`);
     const entry: Sent = { method, path, status: 0, retryAfter: null };
     sent.push(entry);
-    const res = await fetchFn(url, { ...init, redirect: "manual" });
+    let res: Response;
+    try {
+      res = await fetchFn(url, { ...init, redirect: "manual" });
+    } catch (err) {
+      if (!told) {
+        told = true;
+        onUnreachable();
+      }
+      throw err;
+    }
     entry.status = res.status;
     entry.retryAfter = res.headers.get("retry-after");
     if ((res.status >= 300 && res.status < 400) || res.type === "opaqueredirect")
@@ -212,7 +230,10 @@ function safeError(err: unknown, sent: Sent[], raw: boolean): string {
     if (err.status === 0) return raw ? oneLine(err.message) : "Cannot reach the Jira site (no answer)";
     if (err.status === 401) return "Jira rejected the credentials (401)";
     const last = [...sent].reverse().find((r) => r.status === err.status);
-    const where = last ? ` for ${last.method} ${last.path}` : "";
+    // A project looked up by a name-like token: the name stays out, unless Jira said it does not exist.
+    const path =
+      last && err.status !== 404 ? last.path.replace(/^(\/rest\/api\/3\/project\/)[^/]+$/, "$1<project>") : last?.path;
+    const where = last ? ` for ${last.method} ${raw ? last.path : path}` : "";
     const msgs = last?.errors ?? [];
     if (raw) return oneLine(`Jira answered ${err.status}${where}${msgs.length ? `: ${msgs.join("; ")}` : ""}`, 600);
     const own = ownWords(msgs);
@@ -976,7 +997,9 @@ export async function runDoctor(creds: JiraCredentials | Error, opts: DoctorOpti
     creds instanceof Error
       ? null
       : new JiraClient(creds, {
-          fetch: readOnlyFetch(opts.fetch ?? ((url, init) => fetch(url, init)), sent, creds.baseUrl),
+          fetch: readOnlyFetch(opts.fetch ?? ((url, init) => fetch(url, init)), sent, creds.baseUrl, () =>
+            opts.stderr?.("jiradiff doctor: the Jira site does not answer; retrying..."),
+          ),
           log: opts.log,
           sleep: opts.sleep,
         });
@@ -1121,6 +1144,7 @@ export async function doctorMain(
   const report = await runDoctor(creds, {
     scopeArgs: settings.scopeArgs,
     rawErrors: Boolean(args["raw-errors"]),
+    stderr: log,
     log: args.verbose ? log : undefined,
     ...opts,
   });

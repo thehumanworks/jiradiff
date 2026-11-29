@@ -163,15 +163,15 @@ function fakeJira(over: Handler = () => undefined): {
 
 const run = (
   over?: Handler,
-  scope: { boards?: string[]; filters?: string[] } = {},
+  scope: { boards?: string[]; filters?: string[]; projects?: string[] } = {},
   rawErrors = false,
 ): Promise<DoctorReport> =>
   runDoctor(CREDS, {
     rawErrors,
     scopeArgs: {
-      boards: scope.boards ?? (scope.filters ? [] : ["42"]),
+      boards: scope.boards ?? (scope.filters || scope.projects ? [] : ["42"]),
       filters: scope.filters,
-      projects: [],
+      projects: scope.projects ?? [],
       jqls: [],
     },
     now: NOW,
@@ -268,6 +268,17 @@ describe("jiradiff doctor", () => {
     );
     expectNoSecrets(ambiguous);
 
+    // A project given by name: its name stays out of the path when Jira refuses with another status than 404.
+    const project = await run(
+      (_m, p) => (p.startsWith("/rest/api/3/project/") ? { status: 403, json: {} } : undefined),
+      {
+        projects: ["SecretProject"],
+      },
+    );
+    expect(byId(project).scope!.detail).toBe("Jira answered 403 for GET /rest/api/3/project/<project>");
+    expectNoSecrets(project);
+    expect(renderDoctorJson(project)).not.toContain("SECRETPROJECT");
+
     // --raw-errors: Jira's text in full, and the last line says to read it before sharing.
     const raw = await run(errorsFrom, {}, true);
     expect(byId(raw)["board-jql"]!.detail).toContain(`O'Brien's filter "SecretLabel" is invalid; « SecretProject »`);
@@ -331,6 +342,20 @@ describe("jiradiff doctor", () => {
     expect(seen.map((i) => i.redirect)).toEqual(["manual"]);
     expect(byId(r).site!.detail).toBe("Jira answered 307 (a redirect) for GET /rest/api/3/myself; not followed");
     expect(r.ok).toBe(false);
+
+    // An unreachable site: one "retrying..." line on stderr while the client backs off, no host anywhere.
+    const notes: string[] = [];
+    const down = await runDoctor(CREDS, {
+      scopeArgs: { boards: [], projects: [], jqls: [] },
+      fetch: async () => {
+        throw new TypeError("connect ECONNREFUSED x.atlassian.net");
+      },
+      sleep: async () => {},
+      stderr: (l) => notes.push(l),
+    });
+    expect(notes).toEqual(["jiradiff doctor: the Jira site does not answer; retrying..."]);
+    expect(byId(down).site!.detail).toBe("Cannot reach the Jira site (no answer)");
+    expectNoSecrets(down);
   });
 
   test("without the bulk changelog: WARN with the fallback's cost", async () => {
