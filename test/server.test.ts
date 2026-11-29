@@ -4,6 +4,7 @@ import {
   argsFromQuery,
   controlsHtml,
   explainForm,
+  flowHref,
   MAX_CACHED,
   queryFromArgs,
   scopeKey,
@@ -12,15 +13,18 @@ import {
   type Backend,
   type Running,
 } from "../src/server.ts";
+import { columnFlowText } from "../src/columnflow.ts";
 import { explainText } from "../src/explain.ts";
 import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleExplanation } from "./explain-sample.ts";
+import { flowSample } from "./flow-sample.ts";
 import { formatDateTime } from "../src/time.ts";
 import { dueCards, sampleReport, trendCards } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
 const explainCalls: Array<[string, DiffArgs]> = [];
+const flowCalls: DiffArgs[] = [];
 const backend: Backend = {
   async report(args) {
     calls.push(args);
@@ -43,6 +47,11 @@ const backend: Backend = {
     if (key === "OPS-1") throw new UsageError("OPS-1 is not in Team board (board 42).");
     if (key === "FLAKY-1" && explainCalls.filter(([k]) => k === key).length === 1) throw new Error("Jira hiccup");
     return { explanation: sampleExplanation(), tz: "UTC", warnings: ["capped <b>"] };
+  },
+  async flow(args) {
+    flowCalls.push(args);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return { flows: [flowSample()], tz: "Europe/London", warnings: ["cut <b>"] };
   },
   async pickers() {
     return {
@@ -165,6 +174,13 @@ describe("access", () => {
     styles.push(...[...xp.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
     expect(styles.length).toBe(4);
     expect(xp).not.toContain("<script");
+    // And the flow page, with a style element of its own.
+    const fl = await get("/flow?board=42", cookie);
+    expect(fl.headers.get("content-security-policy")).toBe(csp);
+    const flHtml = await fl.text();
+    styles.push(...[...flHtml.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
+    expect(styles.length).toBe(6);
+    expect(flHtml).not.toContain("<script");
     for (const css of styles)
       expect(styleSrc).toContain(`'sha256-${createHash("sha256").update(css).digest("base64")}'`);
   });
@@ -553,5 +569,52 @@ describe("query and form", () => {
     const html = controlsHtml({ board: ['"><script>alert(1)</script>'] }, null, [], true);
     expect(html).not.toContain("<script>");
     expect(html).toContain("&quot;&gt;&lt;script&gt;");
+  });
+});
+
+describe("flow", () => {
+  test("the report links to the chart with the scope; the page, the JSON and the agent text, with the error shapes", async () => {
+    const report = await (await get("/?board=trend&since=7d&history=8w", cookie)).text();
+    expect(report).toContain(
+      '<a href="/flow?board=trend&amp;history=8w">Cards per column per day over the history</a>',
+    );
+    const page = await get("/flow?board=42&history=8w&since=7d", cookie);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(flowCalls.at(-1)).toMatchObject({ board: ["42"], history: "8w" });
+    expect(flowCalls.at(-1)).not.toHaveProperty("since"); // the window's start does not matter to it
+    expect(html).toContain("<h1>Cards per column per day</h1>");
+    expect(html).toMatch(/<rect [^>]*class="h3"><title>2026-11-26: 10 cards at the end of the day<\/title>/);
+    expect(html).toContain('<a href="/?board=42&amp;history=8w">Back to the report</a>');
+    expect(html).toContain('href="/api/flow?board=42&amp;history=8w&amp;format=text"');
+    expect(html).toContain("cut &lt;b&gt;");
+    const j = await get("/api/flow?board=42", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    const body = await j.json();
+    expect(body).toMatchObject({ schemaVersion: 1, timezone: "Europe/London", warnings: ["cut <b>"] });
+    expect(body.scopes[0].days).toHaveLength(84);
+    const text = await get("/api/flow?board=42&format=text", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await text.text()).toBe(`${columnFlowText([flowSample()])}warning cut <b>\n`);
+    const bad = await get("/api/flow?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/flow?board=42&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/flow?board=42")).status).toBe(401);
+    // The same question is answered from memory; another zone is another question.
+    const asked = (): number => flowCalls.filter((a) => a.board?.includes("77")).length;
+    await get("/api/flow?board=77&tz=UTC", bearer);
+    await get("/api/flow?board=77&tz=UTC&since=2d", bearer);
+    expect(asked()).toBe(1);
+    await get("/api/flow?board=77&tz=Europe/Berlin", bearer);
+    expect(asked()).toBe(2);
+    expect(flowHref({})).toBe("/flow");
+    expect(flowHref({ board: ["42"], since: "7d", tz: "UTC" })).toBe("/flow?board=42&tz=UTC");
+    // Working time does not change calendar-day counts: it is not passed on, and it shares the cache.
+    expect(flowHref({ board: ["42"], "working-days": "mon-fri", "working-hours": "09:00-17:00" })).toBe(
+      "/flow?board=42",
+    );
+    const badPage = await get("/flow?board=bad", cookie);
+    expect(badPage.status).toBe(400);
+    expect(await badPage.text()).toContain("No board matches");
   });
 });

@@ -28,6 +28,7 @@ import {
   type FieldGroup,
   type FieldSelector,
 } from "./fields.ts";
+import { columnFlow, type ColumnFlow } from "./columnflow.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
 import { forecastCard } from "./forecast.ts";
@@ -562,6 +563,67 @@ export async function loadExplanation(
   throw new UsageError(
     `${k} is not in ${l.scopes.map((s) => scopeTitle(s)).join(", ")}. Give the board, filter or project that holds it, e.g. -p ${k.split("-")[0]}.`,
   );
+}
+
+/**
+ * The JQL uses status, statusCategory or resolution as a field: the name followed by an operator
+ * (=, !=, ~, <, >, in, not in, is, was, changed), quoted or not. A value such as `labels = status-page` or a project
+ * key STATUS does not count.
+ */
+export function filtersOnStatus(jql: string): boolean {
+  return /(?<![\w.-])(["']?)(?:status|statusCategory|resolution)\1\s*(?:!?=|!?~|[<>]=?|(?:not\s+)?in\b|is\b|was\b|changed\b)/i.test(
+    jql,
+  );
+}
+
+/**
+ * `jiradiff flow`: cards per column per day over the history, per scope (see columnflow.ts), at
+ * --until, with days in the report's time zone (default: the API user's Jira profile zone). It reads
+ * the history and the window (as `explain` does), nothing more. A card in two scopes is counted in
+ * the first one whose history holds it; a scope whose history read failed has no chart (a warning
+ * says so).
+ */
+export async function loadColumnFlow(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ flows: ColumnFlow[]; tz: string; warnings: string[] }> {
+  const settings = settingsFrom(args, config, true);
+  if (settings.history === 0)
+    throw new UsageError("flow draws the history, and --history is 0. Give a length such as 12w or 84d.");
+  const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
+  const seen = new Set<string>();
+  const flows: ColumnFlow[] = [];
+  const warnings = [...l.warnings];
+  for (const scope of l.scopes) {
+    // The history matches the scope's JQL as it is now: a scope that picks cards by their status drops those that moved on.
+    if (filtersOnStatus(scope.jql))
+      warnings.push(
+        `${scope.label}: the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.`,
+      );
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    if (!h) continue;
+    const own = h.issues.filter((i) => !seen.has(i.id));
+    for (const i of own) seen.add(i.id);
+    const mine = new Set(own);
+    flows.push(
+      columnFlow(own, {
+        scopeId: scope.id,
+        scopeLabel: scope.label,
+        columns: scope.columns?.length ? scope.columns : undefined,
+        statuses: l.ctx.statuses,
+        historySince: h.since,
+        until: l.ctx.until,
+        timezone: l.tz,
+        truncated: h.truncated,
+        ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
+        elsewhere: h.issues.filter((i) => !mine.has(i)),
+      }),
+    );
+  }
+  return { flows, tz: l.tz, warnings };
 }
 
 export async function runChangedFields(

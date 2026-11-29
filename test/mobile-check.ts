@@ -11,15 +11,18 @@
 //   ... --cookie "jiradiff_seen=<key>:<from>:<to>"   # with a cookie, e.g. a remembered visit
 //
 // Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
-// and the report as served (issue keys link to the explain page) at every width.
+// and the report as served (issue keys link to the explain page) at every width, and the flow
+// chart page (/flow) of the flow sample.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
+import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
+import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
@@ -101,6 +104,19 @@ function explainHtml(): string {
     reportHref: "/?board=1",
     apiHref: "/api/explain?key=APP-311&board=1",
     controls: explainForm("APP-311", new URLSearchParams("board=1")),
+  });
+}
+
+/** The flow chart page of the flow sample, with a long column name. */
+function flowHtml(): string {
+  const f = flowSample();
+  const long = "In Progress (waiting for the security and compliance review)";
+  f.columns[1]!.column = long;
+  for (const x of f.findings) if (x.column === "In Progress") x.column = long;
+  return renderFlowPage([f], {
+    warnings: ["History capped at 3000 cards: older cards are missing."],
+    reportHref: "/?board=1",
+    apiHref: "/api/flow?board=1",
   });
 }
 
@@ -378,6 +394,8 @@ async function main(): Promise<void> {
           html: renderExplainPage(dueSample(), { tz: "Europe/London", reportHref: "/?board=1" }),
         },
         { name: "served", file: join(dir, "served.html"), html: sampleHtml(true) },
+        // The flow chart (/flow), with a long column name.
+        { name: "flow", file: join(dir, "flow.html"), html: flowHtml() },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
       for (const v of WIDTHS) {
@@ -397,7 +415,11 @@ async function main(): Promise<void> {
               const bars = await page.evaluate(() => document.querySelectorAll("svg.xb rect").length);
               if (bars < 10) fail(`${v.name} ${scheme} explain`, `only ${bars} bars drawn`);
             }
-            if (shots && pg.name.startsWith("explain"))
+            if (pg.name === "flow") {
+              const bars = await page.evaluate(() => document.querySelectorAll("svg.fl-b rect").length);
+              if (bars < 200) fail(`${v.name} ${scheme} flow`, `only ${bars} bars drawn`);
+            }
+            if (shots && (pg.name.startsWith("explain") || pg.name === "flow"))
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
@@ -462,7 +484,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain and flow pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }

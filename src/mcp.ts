@@ -13,12 +13,14 @@ import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
+import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
   NotFoundError,
   UsageError,
   envClient,
   hasScopeArgs,
+  loadColumnFlow,
   loadExplanation,
   loadReport,
   runChangedFields,
@@ -197,6 +199,35 @@ export const TOOLS: Tool[] = [
         },
       },
       required: ["key"],
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "jira_flow",
+    title: "Cards per column per day",
+    description:
+      "How work flows through the board's columns over the history (default 12 weeks), rebuilt from the changelogs with no other Jira request: per scope and day " +
+      "(midnight in the time zone, default the Jira profile's), the cards in each in-progress column at the day's end, and the cards that arrived in and left each column. " +
+      "To Do and Done columns get arrivals and departures only. Findings: which column grew most (mean of the last week against the first; flagged when also above every earlier day), " +
+      `where more cards arrived than left on ${MIN_INFLOW_DAYS} or more days with moves in a row up to now, and each column's count now against its usual range (${USUAL_LOW_P}th to ${USUAL_HIGH_P}th percentile of the earlier days; flagged ${MIN_ABOVE} or more cards above). ` +
+      "Unknown days (changelog gaps, a history cut at history_max) are marked, never guessed; only cards in the scope now are counted. It says what happened, never why. Read-only. " +
+      "format=text (default) is compact text for agents: a fixed line order, one line per column with weekly values ('?' unknown, '-' not kept), the findings with their evidence. " +
+      "format=json gives the daily series.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        until: str("Draw the days up to this time. Same formats as jira_diff's until. Default: now."),
+        timezone: WINDOW.timezone,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        history: str("How far back the chart goes, e.g. 12w (default) or 84d."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
       additionalProperties: false,
     },
     annotations: READ_ONLY,
@@ -412,7 +443,7 @@ export class McpServer {
             instructions:
               "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
-              "jira_explain KEY (with the scope) tells where one card's time went.",
+              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up.",
           });
         }
         case "ping":
@@ -517,6 +548,15 @@ export class McpServer {
         );
         if (format === "json") return explainJson(explanation, tz, warnings);
         return explainToolText(explainText(explanation), warnings);
+      }
+      case "jira_flow": {
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const { flows, tz, warnings } = await loadColumnFlow(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        if (format === "json") return columnFlowJson(flows, tz, warnings);
+        return explainToolText(columnFlowText(flows), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);
