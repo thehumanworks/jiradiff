@@ -11,6 +11,7 @@
 //   nix develop -c bun run shot flow out.png --width 120        # jiradiff flow on a terminal (the flow sample)
 //   nix develop -c bun run shot blocked out.png --width 120     # jiradiff blocked on a terminal (the blocked sample)
 //   nix develop -c bun run shot epics out.png --width 120       # jiradiff epics on a terminal (the epics sample)
+//   nix develop -c bun run shot pace out.png --width 100        # jiradiff pace on a terminal (the pace sample)
 //
 // `--due` adds open cards with a due date to board and diff (the window then ends now), for the due-date risk.
 
@@ -25,6 +26,8 @@ import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
 import { blockedSample } from "./blocked-sample.ts";
 import { epicsSample } from "./epics-sample.ts";
+import { paceSample } from "./pace-sample.ts";
+import { paceView } from "../src/render/paceview.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards, unplannedCards } from "./sample.ts";
@@ -42,9 +45,9 @@ const { values: o, positionals } = parseArgs({
   },
 });
 const [view, out] = positionals;
-if (!["board", "diff", "explain", "flow", "blocked", "epics"].includes(view ?? "") || !out) {
+if (!["board", "diff", "explain", "flow", "blocked", "epics", "pace"].includes(view ?? "") || !out) {
   console.error(
-    "usage: bun test/terminal-shot.ts board|diff|explain|flow|blocked|epics <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light] [--due]",
+    "usage: bun test/terminal-shot.ts board|diff|explain|flow|blocked|epics|pace <out.png> [--width n] [--height n] [--select KEY] [--theme dark|light] [--due]",
   );
   process.exit(2);
 }
@@ -92,7 +95,7 @@ const viewer = new Viewer(report, new Painter("truecolor", theme), {
   split: null,
   context: 3,
   maxRows: 400,
-  mode: (["explain", "flow", "blocked", "epics"].includes(view!) ? "diff" : view) as ViewMode,
+  mode: (["explain", "flow", "blocked", "epics", "pace"].includes(view!) ? "diff" : view) as ViewMode,
   extras,
 });
 
@@ -100,7 +103,7 @@ const viewer = new Viewer(report, new Painter("truecolor", theme), {
 let frame = viewer.frame(width, height);
 for (
   let i = 0;
-  i < 50 && !["explain", "flow", "blocked", "epics"].includes(view!) && !frame.at(-1)!.includes(`${o.select} `);
+  i < 50 && !["explain", "flow", "blocked", "epics", "pace"].includes(view!) && !frame.at(-1)!.includes(`${o.select} `);
   i++
 ) {
   viewer.handle({ name: "tab" });
@@ -125,6 +128,11 @@ if (view === "explain") {
 } else if (view === "epics") {
   // What `jiradiff epics -b 1` prints on a terminal, every line padded to the width.
   frame = epicsView([epicsSample()], new Painter("truecolor", theme), { width, dueTz: "UTC" }).map(
+    (l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`,
+  );
+} else if (view === "pace") {
+  // What `jiradiff pace -b 1` prints on a terminal, every line padded to the width.
+  frame = paceView([paceSample()], new Painter("truecolor", theme), { width, dueTz: "UTC" }).map(
     (l) => `${l}${" ".repeat(Math.max(0, width - strWidth(l.replace(/\x1b\[[0-9;]*m/g, ""))))}`,
   );
 } else if (!frame.at(-1)!.includes(`${o.select} `))

@@ -20,7 +20,9 @@ import { blockedText } from "../src/blocked.ts";
 import { epicsText } from "../src/epics.ts";
 import { columnFlowText } from "../src/columnflow.ts";
 import { explainText } from "../src/explain.ts";
-import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
+import { NotFoundError, UsageError, type DiffArgs, type PaceAsk } from "../src/service.ts";
+import { paceText } from "../src/pace.ts";
+import { paceSample } from "./pace-sample.ts";
 import { sampleExplanation } from "./explain-sample.ts";
 import { blockedSample } from "./blocked-sample.ts";
 import { epicsSample } from "./epics-sample.ts";
@@ -39,6 +41,7 @@ const flowCalls: DiffArgs[] = [];
 const weeklyCalls: DiffArgs[] = [];
 const blockedCalls: DiffArgs[] = [];
 const epicsCalls: DiffArgs[] = [];
+const paceCalls: Array<[DiffArgs, PaceAsk]> = [];
 /** The blocked sample with Jira text that must be escaped on the page. */
 function evilBlocked() {
   const b = blockedSample();
@@ -113,6 +116,11 @@ const backend: Backend = {
     epicsCalls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
     return { scopes: [evilEpics()], tz: "UTC", dueTz: "UTC", warnings: ["cut <b>"] };
+  },
+  async pace(args, ask) {
+    paceCalls.push([args, ask]);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return { scopes: [paceSample({ scopeLabel: "<b>Pay</b>" })], tz: "UTC", dueTz: "UTC", warnings: ["cut <b>"] };
   },
   async pickers() {
     return {
@@ -210,6 +218,10 @@ describe("access", () => {
       });
       expect(pastEpics.status).toBe(400);
       expect((await pastEpics.json()).error).toContain("it takes no --until");
+      const pastPace = await fetch(`${own.url}/api/pace?board=42&until=2026-01-01`, {
+        headers: { Authorization: `Bearer ${odd}` },
+      });
+      expect([pastPace.status, (await pastPace.json()).error]).toEqual([400, expect.stringContaining("no --until")]);
     } finally {
       await own.close();
     }
@@ -955,5 +967,40 @@ describe("epics", () => {
     expect((await get("/api/epics?board=42")).status).toBe(401);
     expect((await get("/epics?board=bad", cookie)).status).toBe(400);
     expect(epicsHref({ board: ["42"], since: "7d", "stalled-days": "3" })).toBe("/epics?board=42&stalledDays=3");
+  });
+});
+
+describe("pace", () => {
+  test("the page with its chart and form, the text by default and the JSON, escaped, with the error shapes", async () => {
+    const page = await get("/pace?board=42&history=8w&since=7d&workingDays=mon-fri&by=2026-12-31&cards=20,40", cookie);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    // The questions are passed on as given; the window's start and working time do not matter to it.
+    expect(paceCalls.at(-1)).toEqual([
+      expect.objectContaining({ board: ["42"], history: "8w" }),
+      { by: ["2026-12-31"], cards: ["20", "40"] },
+    ]);
+    expect(paceCalls.at(-1)![0]).not.toHaveProperty("since");
+    expect(paceCalls.at(-1)![0]).not.toHaveProperty("working-days");
+    expect(html).toContain("<h1>Pace</h1>");
+    expect(html).toContain("&lt;b&gt;Pay&lt;/b&gt;");
+    expect(html).not.toContain("<b>Pay");
+    expect(html).not.toContain("<script");
+    expect(html.match(/<rect [^>]*class="h3"/g)).toHaveLength(12);
+    expect(html).toContain('<input type="hidden" name="board" value="42">');
+    expect(html).toContain('name="by" value="2026-12-31"');
+    expect(html).toContain('href="/api/pace?board=42&amp;history=8w&amp;by=2026-12-31&amp;cards=20&amp;cards=40"');
+    expect(html).toContain("cut &lt;b&gt;");
+    const text = await get("/api/pace?board=42", bearer);
+    expect(text.headers.get("content-type")).toStartWith("text/plain");
+    expect(await text.text()).toBe(`${paceText([paceSample({ scopeLabel: "<b>Pay</b>" })], "UTC")}warning cut <b>\n`);
+    expect(paceCalls.at(-1)![1]).toEqual({});
+    const j = await (await get("/api/pace?board=42&format=json", bearer)).json();
+    expect(j).toMatchObject({ schemaVersion: 1, warnings: ["cut <b>"], scopes: [{ done: 41, openCards: 31 }] });
+    const bad = await get("/api/pace?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/pace?board=42&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/pace?board=42")).status).toBe(401);
+    expect((await get("/pace?board=bad", cookie)).status).toBe(400);
   });
 });

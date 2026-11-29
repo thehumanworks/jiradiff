@@ -18,6 +18,8 @@
 //   GET  /api/blocked         the same as JSON; format=text gives the text for agents
 //   GET  /epics               risk per epic: counts, findings, a range, the epic's due date (scope: board, ...)
 //   GET  /api/epics           the same as JSON; format=text gives the text for agents
+//   GET  /pace                the scope's pace: cards done by a day, when N cards are done (by, cards)
+//   GET  /api/pace            the same as text for agents; format=json
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -41,6 +43,8 @@ import { McpServer } from "./mcp.ts";
 import { sanitize } from "./render/ansi.ts";
 import { renderBlockedPage } from "./render/blockedhtml.ts";
 import { renderEpicsPage } from "./render/epicshtml.ts";
+import { renderPacePage } from "./render/pacehtml.ts";
+import { paceJson, paceText, type ScopePace } from "./pace.ts";
 import { renderExplainPage } from "./render/explainhtml.ts";
 import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
@@ -55,10 +59,12 @@ import {
   isLastVisit,
   loadBlocked,
   loadEpics,
+  loadPace,
   loadColumnFlow,
   loadExplanation,
   loadReport,
   runLookup,
+  type PaceAsk,
   settingsFrom,
   weeklyArgs,
   type ClientFactory,
@@ -88,6 +94,15 @@ export interface Backend {
   blocked?(args: DiffArgs): Promise<Blocked>;
   /** Risk per epic (`jiradiff epics`). Without it, the server reads Jira for it. */
   epics?(args: DiffArgs): Promise<Epics>;
+  /** The scope's pace (`jiradiff pace`). Without it, the server reads Jira for it. */
+  pace?(args: DiffArgs, ask: PaceAsk): Promise<Paced>;
+}
+
+export interface Paced {
+  scopes: ScopePace[];
+  tz: string;
+  dueTz: string;
+  warnings: string[];
 }
 
 export interface Epics {
@@ -341,6 +356,9 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache:
     },
     epics(args) {
       return loadEpics(args, o.config, log, makeClient, { historyCache });
+    },
+    pace(args, ask) {
+      return loadPace(args, ask, o.config, log, makeClient, { historyCache });
     },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
@@ -646,6 +664,13 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       backend.epics ? backend.epics(a) : loadEpics(a, o.config, log, o.makeClient, { historyCache }),
     );
   };
+  /** The pace uses the flow chart's options (no working time) and its questions. */
+  const pace = (args: DiffArgs, ask: PaceAsk): Promise<Paced> => {
+    const a = flowArgs(args);
+    return memo(JSON.stringify(["pace", a, ask]), () =>
+      backend.pace ? backend.pace(a, ask) : loadPace(a, ask, o.config, log, o.makeClient, { historyCache }),
+    );
+  };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
@@ -863,6 +888,26 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/pace") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "text").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text or json.`);
+          const x = await pace(argsFromQuery(q), paceAsk(q));
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              paceText(x.scopes, x.dueTz) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
+          return json(res, 200, paceJson(x.scopes, x.tz, x.dueTz, x.warnings));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (api) {
         const name = url.pathname.slice(5);
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
@@ -994,6 +1039,42 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             renderPage({
               title: "Jira diff: blocked time",
               body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
+            }),
+          );
+        }
+      }
+
+      if (url.pathname === "/pace") {
+        const args = argsFromQuery(url.searchParams);
+        const ask = paceAsk(url.searchParams);
+        const scope = queryFromArgs(flowArgs(args));
+        const asked = new URLSearchParams(scope);
+        for (const b of ask.by ?? []) asked.append("by", b);
+        for (const c of ask.cards ?? []) asked.append("cards", c);
+        try {
+          const x = await pace(args, ask);
+          return html(
+            res,
+            200,
+            renderPacePage(x.scopes, {
+              tz: x.tz,
+              dueTz: x.dueTz,
+              warnings: x.warnings,
+              reportHref: scope.toString() ? `/?${scope}` : "/",
+              apiHref: `/api/pace${asked.toString() ? `?${asked}` : ""}`,
+              query: scope,
+              ...(ask.by ? { by: ask.by.join(",") } : {}),
+              ...(ask.cards ? { cards: ask.cards.join(",") } : {}),
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: pace",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope.toString() ? `/pace?${scope}` : "/pace", true)}">Ask again</a> · <a href="${esc(scope.toString() ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
             }),
           );
         }
@@ -1187,6 +1268,21 @@ export function epicsHref(a: DiffArgs): string | undefined {
   if (end && end !== "now") return undefined;
   const q = queryFromArgs(epicsArgs(a)).toString();
   return q ? `/epics?${q}` : "/epics";
+}
+
+/** The pace's questions in a query: by and cards, each repeated or comma-separated; empty values left out. */
+export function paceAsk(q: URLSearchParams): PaceAsk {
+  const many = (k: string): string[] | undefined => {
+    const v = q
+      .getAll(k)
+      .flatMap((x) => x.split(","))
+      .map((x) => x.trim())
+      .filter(Boolean);
+    return v.length ? v : undefined;
+  };
+  const by = many("by");
+  const cards = many("cards");
+  return { ...(by ? { by } : {}), ...(cards ? { cards } : {}) };
 }
 
 /** The small form on the explain page: another key, with the same scope and options. */

@@ -13,6 +13,7 @@ import {
   hasScopeArgs,
   loadBlocked,
   loadEpics,
+  loadPace,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -34,6 +35,8 @@ import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
 import { blockedView } from "./render/blockedview.ts";
 import { epicsView } from "./render/epicsview.ts";
+import { paceView } from "./render/paceview.ts";
+import { paceJson, paceText } from "./pace.ts";
 import { flowView } from "./render/flowchart.ts";
 import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
@@ -92,6 +95,10 @@ Usage
                                           findings, a range for the open
                                           cards, the epic's due date against
                                           it (see "Risk per epic")
+  jiradiff pace [scope] [--by <day>] [--cards <n>] [-o visual|text|json]
+                                          The scope's pace: how many cards
+                                          finish by a day, when n cards are
+                                          done (see "Pace")
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -242,6 +249,25 @@ Risk per epic (jiradiff epics)
   cards, one per 100 epics for their cards outside the scope, one bulk
   read per 100 epics for their fields.
 
+Pace (jiradiff pace)
+  jiradiff pace -b 42                     cards done in the next 2, 4 and 8
+                                          weeks, and when the open cards are
+  jiradiff pace -b 42 --by 2026-12-31     how many cards finish by that day
+  jiradiff pace -b 42 --cards 20          when 20 cards are done
+  From the scope's cards done per whole week in the history (--history,
+  default 12w), with the model of the epics' range: weekly counts taken as
+  Poisson with a rate from Gamma(done + 0.5, weeks) (exact, no sampling).
+  A count runs from its 15% to its 85% value (middle: 50%), a date from
+  the week 15% of the futures had done the cards to the week 85% had.
+  Weekly counts more uneven than Poisson allows widen the ranges, and a
+  line says so.
+  --by: a day (to its end in the Jira profile's zone), a time ahead (4w,
+  30d) or an ISO time; --cards: 1 to 100000; both may repeat. "unknown"
+  with the reason under 3 done cards or 8 weeks, or when a read failed or
+  was cut. It assumes the pace holds, cards alike in size and, for a date,
+  no cards added; it is not a promise. Always now: it takes no --until.
+  Beyond what the report reads: one search for the open cards.
+
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
        doppler run --project tools --config atlassian -- jiradiff serve -b 42
@@ -302,6 +328,8 @@ const OPTIONS = {
   fields: { type: "string", short: "f", multiple: true },
   exclude: { type: "string", short: "x", multiple: true },
   "all-fields": { type: "boolean" },
+  by: { type: "string", multiple: true },
+  cards: { type: "string", multiple: true },
   "ignore-bots": { type: "boolean" },
   "show-reverted": { type: "boolean" },
   format: { type: "string", short: "o" },
@@ -555,6 +583,35 @@ async function runEpics(
   out(epicsText(scopes, dueTz));
 }
 
+async function runPace(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  // As epics: the chart on a terminal, the text for agents in a pipe (or with -o text).
+  const isTTY = Boolean(process.stdout.isTTY);
+  const format = (args.format ?? (isTTY ? "visual" : "text")).toLowerCase();
+  if (!["text", "txt", "json", "visual"].includes(format))
+    throw new UsageError(`pace prints text, visual or json; --format ${args.format} is for the diff.`);
+  if (rest.length)
+    throw new UsageError(
+      `pace takes no other words; give the scope with -b, -F, -p or -q and the questions with --by or --cards, got "${rest.join(" ")}".`,
+    );
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(60, positiveInt(args.width, "--width", 120));
+  const { scopes, tz, dueTz, warnings } = await loadPace(args, { by: args.by, cards: args.cards }, config, log);
+  if (format === "json") return out(paceJson(scopes, tz, dueTz, warnings));
+  for (const w of warnings) log(`Warning: ${w}`);
+  if (format === "visual") {
+    const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    return out(`${paceView(scopes, painter, { width: width ?? (process.stdout.columns || 100), dueTz }).join("\n")}\n`);
+  }
+  out(paceText(scopes, dueTz));
+}
+
 async function runServe(
   args: Args,
   config: FileConfig,
@@ -647,6 +704,7 @@ const COMMANDS = [
   "weekly",
   "blocked",
   "epics",
+  "pace",
   ...LOOKUP_COMMANDS,
 ];
 /** Words people try for the web view and for the terminal viewer. */
@@ -698,13 +756,19 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const [command = "diff", ...rest] = positionals;
-    // explain, flow, blocked and epics check their own formats (text, visual, json).
-    const format = ["explain", "flow", "blocked", "epics"].includes(command) ? "text" : parseFormat(args.format);
+    if (command !== "pace" && (args.by || args.cards))
+      throw new UsageError(`--by and --cards are for jiradiff pace, not ${command}.`);
+    // explain, flow, blocked, epics and pace check their own formats (text, visual, json).
+    const format = ["explain", "flow", "blocked", "epics", "pace"].includes(command)
+      ? "text"
+      : parseFormat(args.format);
     if (format === "html" && LOOKUP_COMMANDS.includes(command)) {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "weekly", "blocked", "epics"].includes(command)
+    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "weekly", "blocked", "epics", "pace"].includes(
+      command,
+    )
       ? null
       : await runLookup(command, args, rest, log);
     if (lookup) {
@@ -721,6 +785,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (command === "weekly") await runWeekly(args, config, rest, out, log);
     else if (command === "blocked") await runBlocked(args, config, rest, out, log);
     else if (command === "epics") await runEpics(args, config, rest, out, log);
+    else if (command === "pace") await runPace(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);

@@ -47,6 +47,7 @@ import {
   type ScopeEpics,
 } from "./epics.ts";
 import { columnFlow, type ColumnFlow } from "./columnflow.ts";
+import { checkBy, checkCards, scopePace, type ScopePace } from "./pace.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
 import { forecastCard } from "./forecast.ts";
@@ -959,6 +960,86 @@ export async function loadEpics(
         notes,
         unchecked: j.lines,
         notJudged: j.notJudged,
+      }),
+    );
+  }
+  return { scopes, tz: l.tz, dueTz: l.jiraTimeZone, warnings };
+}
+
+/** The questions `jiradiff pace` takes, as given: --by and --cards (each may repeat). */
+export interface PaceAsk {
+  by?: string[];
+  cards?: string[];
+}
+
+/**
+ * `jiradiff pace`: per scope, how many cards finish by a date and when N cards are done, at the
+ * scope's pace (see pace.ts), now (it refuses --until). It reads what the daily report reads with
+ * its history, without the stalled search, and then per scope one search for the open cards (the
+ * epics view's, paged, at most --history-max). A card in two scopes counts in the first.
+ */
+export async function loadPace(
+  args: DiffArgs,
+  ask: PaceAsk,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ scopes: ScopePace[]; tz: string; dueTz: string; warnings: string[] }> {
+  const end = (args.until ?? args.to ?? "").trim();
+  if (end && end.toLowerCase() !== "now")
+    throw new UsageError(
+      `pace reads the open cards as they are now and looks ahead from now; it takes no --until (got "${end}"). Ask for a day ahead with --by.`,
+    );
+  const cards = (ask.cards ?? []).map(checkCards);
+  // A --by is checked before Jira is asked, in the zone whose days end last; again in the Jira profile's below.
+  for (const b of ask.by ?? []) checkBy(b, Date.now(), "Etc/GMT+12");
+  const settings = settingsFrom(args, config, true);
+  if (settings.history === 0)
+    throw new UsageError("pace is taken from the history, and --history is 0. Give a length such as 12w or 84d.");
+  const l = await load({ ...args, "stalled-days": "0" }, config, log, makeClient, { ...opts, needsHistory: true });
+  const until = l.ctx.until;
+  const by = (ask.by ?? []).map((b) => checkBy(b, until, l.jiraTimeZone));
+  const warnings = [...l.warnings];
+  const seenHistory = new Set<string>();
+  const seenOpen = new Set<string>();
+  const scopes: ScopePace[] = [];
+  for (const scope of l.scopes) {
+    if (filtersOnStatus(scope.jql))
+      warnings.push(
+        `${scope.label}: the scope's JQL filters on status, statusCategory or resolution, so done cards that no longer match it are missing from the history: the pace may be too low.`,
+      );
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    const own = (h?.issues ?? []).filter((i) => !seenHistory.has(i.id));
+    for (const i of own) seenHistory.add(i.id);
+    let open: number | null = null;
+    let openRead: "failed" | "truncated" | undefined;
+    try {
+      const res = await collectOpenCards(l.client, scope, settings.historyMax, []);
+      const mine = res.cards.filter((c) => !seenOpen.has(c.key));
+      for (const c of mine) seenOpen.add(c.key);
+      if (res.truncated) {
+        openRead = "truncated";
+        warnings.push(
+          `${scope.label}: more than ${settings.historyMax} open cards, so the open count is not known. Use --history-max to raise the limit.`,
+        );
+      } else open = mine.filter((c) => c.level === 0).length;
+    } catch (err) {
+      openRead = "failed";
+      warnings.push(`${scope.label}: could not read the open cards (${(err as Error).message}).`);
+    }
+    scopes.push(
+      scopePace({
+        scopeId: scope.id,
+        scopeLabel: scope.label,
+        until,
+        timeZone: l.jiraTimeZone,
+        statuses: l.ctx.statuses,
+        history: h ? { since: h.since, issues: own, truncated: h.truncated } : null,
+        open,
+        ...(openRead ? { openRead } : {}),
+        ...(by.length ? { by } : {}),
+        ...(cards.length ? { cards } : {}),
       }),
     );
   }
