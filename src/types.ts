@@ -69,7 +69,7 @@ export interface IssueRecord {
   leftScopeCandidateIds: string[];
   /** Scopes whose stalled-work read found the issue (in progress, no recent update). */
   stalledScopeIds?: string[];
-  /** Due date now (YYYY-MM-DD), or null when it has none. Only set by reads that ask for it (the history read). */
+  /** Due date now (YYYY-MM-DD), or null when it has none. Set by the Jira reads; absent in some tests. */
   dueDate?: string | null;
 }
 

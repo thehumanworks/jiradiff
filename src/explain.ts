@@ -17,6 +17,7 @@ import {
   staysFor,
   type VerdictKind,
 } from "./flow.ts";
+import { type DueRisk, dueRisk, type Forecast } from "./forecast.ts";
 import { sanitize } from "./render/ansi.ts";
 import { formatIsoInZone } from "./time.ts";
 import { statusSteps } from "./timeinstatus.ts";
@@ -114,18 +115,12 @@ export type MainCause =
   | { kind: "column"; column: string; seconds: number; share: number };
 
 /**
- * Reserved for the forecast (look-alike cards) and the due-date risk, which a later step fills in.
- * explainCard never sets it; explainText prints its lines only when it is there.
+ * The forecast (look-alike cards, see `forecastCard`) and the risk to the due date, when the
+ * caller passes a forecast to explainCard. explainText prints its lines only when it is there.
  */
-export interface CardForecast {
-  method: "look_alike" | "rough";
-  /** Half of the look-alike cards were done by then (epoch ms), and 85% by p85At. */
-  p50At: number | null;
-  p85At: number | null;
-  /** Look-alike cards done, and still open. */
-  cards: number;
-  stillOpen: number;
-  dueRisk?: "on_track" | "at_risk" | "likely_late";
+export interface CardForecast extends Forecast {
+  /** Set when the card has a due date and explainCard was given the time zone to read it in. */
+  due?: DueRisk;
 }
 
 export interface CardExplanation {
@@ -187,6 +182,10 @@ export interface CardExplanation {
 
 export interface ExplainOptions {
   scopeLabel?: string;
+  /** The card's forecast at `until` (`forecastCard`); without it there is no forecast line. */
+  forecast?: Forecast | null;
+  /** The zone the due date (a calendar day) is read in, the Jira profile's; without it no due-date risk. */
+  jiraTimeZone?: string;
 }
 
 const blank = (v: string | null | undefined): string | null =>
@@ -592,7 +591,13 @@ export function explainCard(
     movesBack,
     lastActivity,
     unknown,
+    ...(o.forecast ? { forecast: withDue(o.forecast, issue.dueDate ?? null, o.jiraTimeZone) } : {}),
   };
+}
+
+function withDue(f: Forecast, dueDate: string | null, timeZone: string | undefined): CardForecast {
+  const due = timeZone ? dueRisk(f, dueDate, timeZone) : null;
+  return due ? { ...f, due } : { ...f };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -749,11 +754,22 @@ export function explainText(e: CardExplanation): string {
 
   const f = e.forecast;
   if (f) {
-    const day = (t: number | null): string => (t === null ? "-" : new Date(t).toISOString().slice(0, 10));
-    L.push(
-      `forecast p50 ${day(f.p50At)} | p85 ${day(f.p85At)} | ${f.method === "rough" ? "rough, from column medians" : `from ${f.cards} cards (${f.stillOpen} still open)`}`,
-    );
-    if (f.dueRisk) L.push(`due_risk ${f.dueRisk}`);
+    if (f.method === "none") L.push(`forecast none | ${cell(f.note)}`);
+    else {
+      // A percentile's interval: from the earliest it can be (open look-alikes at their time seen
+      // open) to the latest (open ones at +infinity), "at least" when that is unknown.
+      const later = (t: number | null, low: number | null): string =>
+        low === null || low === t ? at(t) : t === null ? `at least ${at(low)}` : `${at(low)} to ${at(t)}`;
+      const from =
+        f.method === "rough"
+          ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dh(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`
+          : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted || f.backInToDo ? "started in the history" : `still open ${dh(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
+      L.push(
+        `forecast p50 ${later(f.p50At, f.p50LowAt)} | p85 ${later(f.p85At, f.p85LowAt)} | ${from}${f.notStarted ? " | not started: as if work started now" : f.backInToDo ? ` | back in ${cell(f.column)}: as if work started again now` : ""}`,
+      );
+    }
+    if (f.due)
+      L.push(`due_risk ${f.due.risk} (${cell(f.due.reason)}) | due ${cell(f.due.dueDate)} ends ${at(f.due.dueAt)}`);
   }
 
   L.push(`unknown ${e.unknown.map(cell).join("; ")}`);
@@ -774,6 +790,10 @@ const TIME_KEYS = new Set([
   "at",
   "p50At",
   "p85At",
+  "laterThanAt",
+  "p50LowAt",
+  "p85LowAt",
+  "dueAt",
 ]);
 
 /**
