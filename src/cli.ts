@@ -30,6 +30,7 @@ import { runViewer } from "./tui.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
 import { newToken, queryFromArgs, serve, startLink } from "./server.ts";
 import { didYouMean, suggest } from "./suggest.ts";
+import { doctorMain } from "./doctor.ts";
 
 export { VERSION };
 
@@ -45,6 +46,12 @@ Usage
                                           desktops. Prints the link to open
                                           (see "Web view" below)
   jiradiff mcp                            MCP server on stdio, for AI agents
+  jiradiff doctor [scope] [-o json]       Check jiradiff's assumptions against
+                                          your Jira, read-only; prints PASS,
+                                          WARN, FAIL per check (exit 1 on FAIL).
+                                          --raw-errors shows Jira's error texts
+                                          in full (may name your data; read
+                                          before sharing)
   jiradiff explain <KEY> [scope] [--until <time>] [-o text|json]
                                           Where one card's time went in its
                                           current cycle: time per column vs
@@ -121,7 +128,8 @@ Output
       --stalled-days <n>    Needs attention: in-progress issues with no change or
                             comment for n days (default 5; 0 turns it off;
                             only when the window ends now)
-      --history <d>         How far back the flow history goes (default 12w;
+      --history <d>         Done cards over this period give the usual time per
+                            column, for "slow for its column" (default 12w;
                             0 turns it off). Read only, never saved to disk
       --history-max <n>     Card limit per scope for the history (default 3000)
       --no-color            No ANSI colours (also NO_COLOR=1)
@@ -220,6 +228,7 @@ const OPTIONS = {
   "tls-key": { type: "string" },
   details: { type: "boolean" },
   all: { type: "boolean" },
+  "raw-errors": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean" },
 } as const;
@@ -394,7 +403,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", "explain", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -456,6 +465,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const { config, path } = loadConfig(args.config);
+    if (command === "doctor") return await doctorMain(args, config, out, log);
     if (command === "diff") await runDiff(args, config, out, log);
     else if (command === "ui") await runUi(args, config, log);
     else if (command === "serve") await runServe(args, config, path, log);

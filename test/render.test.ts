@@ -187,4 +187,61 @@ describe("renderers", () => {
     all.handle({ name: "G" });
     expect(all.frame(120, 40).at(-1)).toContain("25/25"); // Every card that needs attention: 3 changed and all 22 stalled.
   });
+
+  test("flow verdicts show in every output: slow cards, the usual time per column and fast passes", () => {
+    const r = sampleReport([stalledIssue()], { stalledDays: 5 }, true);
+    const slow = "6d 4h in Review over 2 visits; usual 1d to 2d";
+    const text = renderText(r, { color: false, brief: false, textLines: 4, width: 160 });
+    expect(text).toContain("1 stalled · 3 slow · 5 need attention");
+    expect(text).toMatch(new RegExp(`ABC-107  ${slow}  Retry failed payment webhooks`));
+    expect(text).toMatch(new RegExp(`Slow\\s+${slow}`));
+    expect(text).toContain(
+      "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d to 3d (13 cards) · Review 1d to 2d (13 cards)",
+    );
+    expect(text).toContain("Passed quickly  ABC-108 Review in 3m; usual 1d to 2d");
+    // Order: change items, then slow (by ratio to the median), then stalled; a stalled and slow card has one item.
+    expect(r.attention.slice(-3).map((a) => [a.issueKey, a.code])).toEqual([
+      ["ABC-107", "slow_for_column"],
+      ["ABC-103", "slow_for_column"],
+      ["ABC-106", "stalled"],
+    ]);
+    const md = renderMarkdown(r, { brief: false, textLines: 4 });
+    expect(md).toContain(`- **Slow:** ${slow}`);
+    expect(md).toContain("**Passed quickly:** ABC-108 Review in 3m; usual 1d to 2d");
+    const plain = new Painter("none");
+    const split = renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 });
+    expect(split).toMatch(/ T ABC-107 .* ! 1 {2}no change/);
+    const board = renderBoards(r, plain, { width: 130, brief: false });
+    expect(board).toMatch(/ABC-107 +T !1/);
+    expect(board).toContain("6d 4h ×2 · usual 1d–2d · A…"); // 130 columns: the range fits
+    expect(board).toContain("13d · usual 1d–3d · no act…");
+    expect(board).toMatch(/ABC-103 +T !3/); // the card, not the ghost it left in Review
+    expect(board).not.toMatch(/ABC-103 +T\n/);
+    const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });
+    expect(viewer.frame(120, 40).join("\n")).toMatch(/T ABC-107/);
+    const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
+    expect(html).toContain(`id="issue-ABC-107"><header class="ih"><span class="letter T"`);
+    expect(html).toContain(`<span class="badge slow" title="Slow for its column">slow</span>`);
+    expect(html).toMatch(
+      /<table class="flow">.*<th scope="row">Review<\/th><td>13<\/td><td>1d–2d<\/td><td>1d 12h<\/td>/,
+    );
+    expect(html).toContain(`<li><a href="#issue-ABC-108"><code>ABC-108</code></a> Review in 3m; usual 1d to 2d</li>`);
+    const j = JSON.parse(renderJson(r));
+    expect(j.schemaVersion).toBe(1);
+    expect(j.summary).toMatchObject({ slow: 3, stalled: 1 });
+    expect(j.flow[0]).toMatchObject({ scopeId: "board:1", since: "2026-09-03T12:00:00+00:00", historyDays: 84 });
+    expect(j.flow[0].fast.map((c: { issueKey: string }) => c.issueKey)).toEqual(["ABC-108"]);
+    expect(j.issues.find((d: { key: string }) => d.key === "ABC-108").flow).toEqual({
+      column: "Review",
+      seconds: 180,
+      visits: 1,
+      verdict: "fast",
+      ratio: 0,
+      usual: { n: 13, p25Seconds: 86400, medianSeconds: 129600, p75Seconds: 172800, p85Seconds: 178560 },
+    });
+    // Without a history: no flow section and no change to the daily diff.
+    const none = renderText(sampleReport(), { color: false, brief: false, textLines: 4, width: 160 });
+    expect(none).not.toMatch(/Flow|Passed quickly|slow/);
+    expect(JSON.parse(renderJson(sampleReport()))).not.toHaveProperty("flow");
+  });
 });

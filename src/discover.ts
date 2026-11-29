@@ -345,6 +345,6 @@ export function rulesListing(): Listing {
     rows: rules.map(([code, text]) => [code, text]),
     data: Object.fromEntries(rules),
     empty: "",
-    hint: 'The rules look only at the fields you select; "stalled" is the pseudo-field stalled (in @workflow; hide it with --exclude stalled). In JSON output, attention[].code holds these codes.',
+    hint: 'The rules look only at the fields you select; "stalled" and "slow_for_column" are the pseudo-fields stalled and slow (in @workflow; hide them with --exclude stalled or --exclude slow). In JSON output, attention[].code holds these codes.',
   };
 }

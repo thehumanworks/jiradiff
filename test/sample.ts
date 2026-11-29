@@ -1,5 +1,6 @@
 // A varied, made-up report for renderer tests and for previews of the visual views.
 
+import type { ScopeHistory } from "../src/collect.ts";
 import type { DiffContext } from "../src/diff.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import type { IssueRecord } from "../src/types.ts";
@@ -56,11 +57,95 @@ const DESCRIPTION_AFTER = [
   "Root cause: the tax service is called once per item.",
 ].join("\n");
 
-/** `extra` adds issues, for previews that need more kinds of change; `over` changes the context (e.g. `{ stalledDays: 5 }`). */
-export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContext> = {}): Report {
+/**
+ * Twelve cards done in the weeks before the window. With ABC-108 (done in the window), the usual
+ * time per column: In Progress 1d to 3d (median 1d 16h), Review 1d to 2d (median 1d 12h).
+ */
+export function doneCards(): IssueRecord[] {
+  const progress = [12, 20, 24, 24, 30, 36, 40, 44, 72, 72, 80, 96];
+  const review = [44, 18, 60, 24, 30, 36, 12, 40, 48, 24, 56, 48];
+  const who = [human("Ann Lee"), human("Bob Ray"), human("Cara Diaz")];
+  return progress.map((p, i) => {
+    const start = T0 - (20 + 4 * i) * 24 * H;
+    return issue({
+      id: String(201 + i),
+      key: `ABC-${201 + i}`,
+      summary: `Done card ${i + 1}`,
+      url: `https://example.atlassian.net/browse/ABC-${201 + i}`,
+      status: { id: "4", name: "Done", category: "done" },
+      created: start - 48 * H,
+      histories: [
+        hist(start, [statusItem("1", "2")], who[i % 3]),
+        hist(start + p * H, [statusItem("2", "3")], who[i % 3]),
+        hist(start + (p + review[i]!) * H, [statusItem("3", "4")], who[(i + 1) % 3]),
+      ],
+    });
+  });
+}
+
+/** Slow for its column, with no change in the window: 6d 4h in Review over 2 visits at the end of the window. */
+export function slowIssue(): IssueRecord {
+  const ann = human("Ann Lee");
+  return issue({
+    id: "107",
+    key: "ABC-107",
+    summary: "Retry failed payment webhooks",
+    url: "https://example.atlassian.net/browse/ABC-107",
+    status: { id: "3", name: "Review", category: "indeterminate" },
+    assignee: "Ann Lee",
+    created: T0 - 12 * 24 * H,
+    histories: [
+      hist(T0 - 216 * H, [statusItem("1", "2")], ann),
+      hist(T0 - 144 * H, [statusItem("2", "3")], ann),
+      hist(T0 - 96 * H, [statusItem("3", "2")], human("Bob Ray")),
+      hist(T0 - 76 * H, [statusItem("2", "3")], ann),
+    ],
+  });
+}
+
+/** Passed Review quickly in the window: 3 minutes there, then Done. */
+export function fastIssue(): IssueRecord {
+  const cara = human("Cara Diaz");
+  return issue({
+    id: "108",
+    key: "ABC-108",
+    summary: "Bump the logging library to 2.4",
+    url: "https://example.atlassian.net/browse/ABC-108",
+    status: { id: "4", name: "Done", category: "done" },
+    assignee: "Cara Diaz",
+    created: T0 - 6 * 24 * H,
+    histories: [
+      hist(T0 - 40 * H, [statusItem("1", "2")], cara),
+      hist(T0 + 4 * H, [statusItem("2", "3")], cara),
+      hist(T0 + 4 * H + 180_000, [statusItem("3", "4")], cara),
+    ],
+  });
+}
+
+/**
+ * `extra` adds issues, for previews that need more kinds of change; `over` changes the context
+ * (e.g. `{ stalledDays: 5 }`). `flow` adds a history read: the done cards, a slow card that did
+ * not change (ABC-107), a card that passed Review quickly (ABC-108), and every issue of the report
+ * in the board. ABC-103 is then slow in In Progress, and a stalled ABC-106 slow too.
+ */
+export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContext> = {}, flow = false): Report {
   const ctx = context(over);
   const ann = human("Ann Lee");
   const bob = human("Bob Ray");
+  const issues = sampleIssues(ann, bob, [...extra, ...(flow ? [fastIssue()] : [])]);
+  const history: ScopeHistory[] | undefined = flow
+    ? [
+        {
+          scopeId: "board:1",
+          since: ctx.until - 12 * 7 * 24 * H,
+          until: ctx.until,
+          issues: [...issues, slowIssue(), ...doneCards()].filter((i) => i.inScopeIds.includes("board:1")),
+          truncated: false,
+          issuesRead: 0,
+          requests: 0,
+        },
+      ]
+    : undefined;
   return buildReport({
     site: "https://example.atlassian.net",
     mode: "net",
@@ -68,81 +153,90 @@ export function sampleReport(extra: IssueRecord[] = [], over: Partial<DiffContex
     now: ctx.until,
     warnings: [],
     fields: { include: null, exclude: [] },
-    issues: [
-      issue({
-        id: "101",
-        key: "ABC-101",
-        summary: "Checkout page times out for large carts",
-        url: "https://example.atlassian.net/browse/ABC-101",
-        status: { id: "3", name: "Review", category: "indeterminate" },
-        // Status history before the window counts for the time in each status and column.
-        histories: [
-          hist(T0 - 76 * H, [statusItem("1", "2")], ann),
-          hist(T0 + 0.5 * H, [statusItem("2", "5")], ann),
-          hist(T0 + 1.5 * H, [statusItem("5", "2")], bob),
-          hist(T0 + 2 * H, [statusItem("2", "3")], ann),
-          hist(T0 + 3 * H, [item("duedate", "2026-12-01", "2026-12-08")], bob),
-          hist(T0 + 4 * H, [item("description", DESCRIPTION_BEFORE, DESCRIPTION_AFTER)], ann),
-          hist(T0 + 5 * H, [item("labels", "backend payments", "backend checkout payments")], ann),
-        ],
-        comments: [
-          {
-            id: "c1",
-            author: bob,
-            created: T0 + 6 * H,
-            updated: T0 + 6 * H,
-            body: "Found it: one tax call per item.\nA batch call fixes it.",
-          },
-        ],
-      }),
-      issue({
-        id: "102",
-        key: "ABC-102",
-        summary: "Add CSV export to the orders report",
-        url: "https://example.atlassian.net/browse/ABC-102",
-        created: T0 + 1 * H,
-        status: { id: "1", name: "To Do", category: "new" },
-        priority: { id: "1", name: "Highest" },
-        assignee: "Cara Diaz",
-        histories: [hist(T0 + 1.5 * H, [item("assignee", null, "cara", { fromText: null, toText: "Cara Diaz" })], ann)],
-      }),
-      issue({
-        id: "103",
-        key: "ABC-103",
-        summary: "Move billing jobs to the new queue",
-        url: "https://example.atlassian.net/browse/ABC-103",
-        assignee: null,
-        histories: [
-          hist(T0 - 240 * H, [statusItem("1", "2")], bob),
-          hist(T0 - 141 * H, [statusItem("2", "3")], bob),
-          hist(T0 + 7 * H, [statusItem("3", "2")], bob),
-          hist(
-            T0 + 7 * H,
-            [
-              item("fixVersions", "10", null, { fromText: "Release 4.2", toText: null }),
-              item("fixVersions", null, "11", { fromText: null, toText: "Release 4.3" }),
-            ],
-            bob,
-          ),
-          hist(T0 + 8 * H, [item("assignee", "dan", null, { fromText: "Dan Moss", toText: null })], bob),
-          hist(
-            T0 + 8 * H,
-            [item("customfield_10016", "5", "8", { field: "Story Points", fieldId: "customfield_10016" })],
-            bob,
-          ),
-        ],
-      }),
-      issue({
-        id: "104",
-        key: "ABC-104",
-        summary: "Update the onboarding emails",
-        url: "https://example.atlassian.net/browse/ABC-104",
-        status: { id: "6", name: "Closed", category: "done" },
-        inScopeIds: [],
-        leftScopeCandidateIds: ["board:1"],
-        histories: [hist(T0 - 39 * H, [statusItem("1", "2")], ann), hist(T0 + 9 * H, [statusItem("2", "6")], ann)],
-      }),
-      ...extra,
-    ],
+    issues,
+    history,
   });
+}
+
+function sampleIssues(
+  ann: ReturnType<typeof human>,
+  bob: ReturnType<typeof human>,
+  extra: IssueRecord[],
+): IssueRecord[] {
+  return [
+    issue({
+      id: "101",
+      key: "ABC-101",
+      summary: "Checkout page times out for large carts",
+      url: "https://example.atlassian.net/browse/ABC-101",
+      status: { id: "3", name: "Review", category: "indeterminate" },
+      // Status history before the window counts for the time in each status and column.
+      histories: [
+        hist(T0 - 76 * H, [statusItem("1", "2")], ann),
+        hist(T0 + 0.5 * H, [statusItem("2", "5")], ann),
+        hist(T0 + 1.5 * H, [statusItem("5", "2")], bob),
+        hist(T0 + 2 * H, [statusItem("2", "3")], ann),
+        hist(T0 + 3 * H, [item("duedate", "2026-12-01", "2026-12-08")], bob),
+        hist(T0 + 4 * H, [item("description", DESCRIPTION_BEFORE, DESCRIPTION_AFTER)], ann),
+        hist(T0 + 5 * H, [item("labels", "backend payments", "backend checkout payments")], ann),
+      ],
+      comments: [
+        {
+          id: "c1",
+          author: bob,
+          created: T0 + 6 * H,
+          updated: T0 + 6 * H,
+          body: "Found it: one tax call per item.\nA batch call fixes it.",
+        },
+      ],
+    }),
+    issue({
+      id: "102",
+      key: "ABC-102",
+      summary: "Add CSV export to the orders report",
+      url: "https://example.atlassian.net/browse/ABC-102",
+      created: T0 + 1 * H,
+      status: { id: "1", name: "To Do", category: "new" },
+      priority: { id: "1", name: "Highest" },
+      assignee: "Cara Diaz",
+      histories: [hist(T0 + 1.5 * H, [item("assignee", null, "cara", { fromText: null, toText: "Cara Diaz" })], ann)],
+    }),
+    issue({
+      id: "103",
+      key: "ABC-103",
+      summary: "Move billing jobs to the new queue",
+      url: "https://example.atlassian.net/browse/ABC-103",
+      assignee: null,
+      histories: [
+        hist(T0 - 240 * H, [statusItem("1", "2")], bob),
+        hist(T0 - 141 * H, [statusItem("2", "3")], bob),
+        hist(T0 + 7 * H, [statusItem("3", "2")], bob),
+        hist(
+          T0 + 7 * H,
+          [
+            item("fixVersions", "10", null, { fromText: "Release 4.2", toText: null }),
+            item("fixVersions", null, "11", { fromText: null, toText: "Release 4.3" }),
+          ],
+          bob,
+        ),
+        hist(T0 + 8 * H, [item("assignee", "dan", null, { fromText: "Dan Moss", toText: null })], bob),
+        hist(
+          T0 + 8 * H,
+          [item("customfield_10016", "5", "8", { field: "Story Points", fieldId: "customfield_10016" })],
+          bob,
+        ),
+      ],
+    }),
+    issue({
+      id: "104",
+      key: "ABC-104",
+      summary: "Update the onboarding emails",
+      url: "https://example.atlassian.net/browse/ABC-104",
+      status: { id: "6", name: "Closed", category: "done" },
+      inScopeIds: [],
+      leftScopeCandidateIds: ["board:1"],
+      histories: [hist(T0 - 39 * H, [statusItem("1", "2")], ann), hist(T0 + 9 * H, [statusItem("2", "6")], ann)],
+    }),
+    ...extra,
+  ];
 }

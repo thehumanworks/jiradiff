@@ -322,7 +322,7 @@ describe("history read", () => {
     expect(cache.size).toBe(2);
   });
 
-  test("the diff reads the history only when asked and --history is not 0", async () => {
+  test("the diff reads the history by default, not with --history 0 or without the pseudo-field slow", async () => {
     const { client, calls } = fakeJira((_m, p) => {
       if (p === "/rest/api/3/myself") return { json: { accountId: "me", timeZone: "UTC" } };
       if (p === "/rest/api/3/search/jql") return { json: { issues: [] } };
@@ -338,11 +338,20 @@ describe("history read", () => {
         () => client,
         { needsHistory },
       );
-    expect((await run({})).history).toBeUndefined(); // nothing uses it yet
-    await run({ history: "0" }, true);
-    expect(history()).toBe(0);
-    const on = await run({ history: "2w" }, true);
+    const dflt = await run({});
+    expect(history()).toBe(1); // one more search; an empty history reads no changelogs
+    // myself, fields, statuses, priorities, the window's two searches, then the history's one.
+    expect(calls).toHaveLength(7);
+    expect(dflt.history![0]!.until - dflt.history![0]!.since).toBe(12 * 7 * 24 * H);
+    expect(dflt.report.flow).toHaveLength(1);
+    for (const off of [{ history: "0" }, { fields: ["Status"] }, { exclude: ["slow"] }]) {
+      const r = await run(off);
+      expect([history(), r.report.flow]).toEqual([1, undefined]);
+    }
+    await run({}, false);
     expect(history()).toBe(1);
+    const on = await run({ history: "2w", fields: ["Status"] }, true);
+    expect(history()).toBe(2);
     expect(on.history![0]!.until - on.history![0]!.since).toBe(14 * 24 * H);
     await expect(run({ history: "soon" }, true)).rejects.toThrow("--history");
     for (const bad of ["99999999w", "30m"]) await expect(run({ history: bad }, true)).rejects.toThrow("1h to 10 years");

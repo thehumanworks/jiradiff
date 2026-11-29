@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { JiraClient, type FetchLike } from "../src/jira.ts";
 import { McpServer, PROTOCOL_VERSIONS, TOOLS, diffArgsFrom } from "../src/mcp.ts";
 
 const server = (): McpServer =>
@@ -153,5 +154,97 @@ describe("MCP over stdio", () => {
     expect((byId.get(3) as any).result.content[0].text).toContain("due_date_slipped");
     expect((byId.get(null) as any).error.code).toBe(-32700);
     expect(out).toHaveLength(4);
+  });
+});
+
+describe("MCP jira_diff with a history", () => {
+  test("returns the flow section and the slow card in JSON, brief JSON and text, at two more requests", async () => {
+    const H = 3_600_000;
+    const now = Date.now();
+    const iso = (t: number): string => new Date(t).toISOString().replace("Z", "+0000");
+    const status = (id: string) =>
+      ({
+        "1": { id: "1", name: "To Do", statusCategory: { key: "new" } },
+        "2": { id: "2", name: "In Progress", statusCategory: { key: "indeterminate" } },
+        "3": { id: "3", name: "Done", statusCategory: { key: "done" } },
+      })[id]!;
+    const move = (at: number, from: string, to: string) => ({
+      id: `h${at}`,
+      created: iso(at),
+      author: { accountId: "a", displayName: "Ann" },
+      items: [
+        { field: "status", fieldId: "status", from, fromString: status(from).name, to, toString: status(to).name },
+      ],
+    });
+    // Ten cards done after 1d to 1d 18h in progress, and ABC-50 in progress for 10 days.
+    const cards = Array.from({ length: 10 }, (_, i) => {
+      const start = now - (20 + i) * 24 * H;
+      return {
+        id: String(10 + i),
+        status: "3",
+        logs: [move(start, "1", "2"), move(start + (24 + 2 * i) * H, "2", "3")],
+      };
+    });
+    cards.push({ id: "50", status: "2", logs: [move(now - 240 * H, "1", "2")] });
+    const calls: string[] = [];
+    const fetchFn: FetchLike = async (url, init) => {
+      const path = url.replace("https://x.atlassian.net", "");
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      calls.push(path);
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+      if (path === "/rest/api/3/myself") return json({ accountId: "me", timeZone: "UTC" });
+      if (path === "/rest/api/3/status") return json(["1", "2", "3"].map(status));
+      if (path === "/rest/api/3/search/jql") {
+        if (!String(body.jql).includes("CHANGED AFTER")) return json({ issues: [] });
+        return json({
+          issues: cards.map((c) => ({
+            id: c.id,
+            key: `ABC-${c.id}`,
+            fields: { summary: `Card ${c.id}`, status: status(c.status), created: iso(now - 40 * 24 * H) },
+          })),
+        });
+      }
+      if (path === "/rest/api/3/changelog/bulkfetch")
+        return json({
+          issueChangeLogs: cards.map((c) => ({ issueId: c.id, changeHistories: c.logs })),
+        });
+      return json([]);
+    };
+    const s = new McpServer({
+      config: {},
+      configPath: null,
+      makeClient: () =>
+        new JiraClient(
+          { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
+          { fetch: fetchFn, sleep: async () => {} },
+        ),
+      log: () => {},
+    });
+    const run = async (args: Record<string, unknown>): Promise<string> =>
+      ((await call(s, "jira_diff", { jql: ["project = ABC"], stalled_days: 0, ...args })) as any).result.content[0]
+        .text;
+
+    const full = JSON.parse(await run({}));
+    // myself, fields, statuses, priorities, the window's two searches; then the history's search and changelogs.
+    expect(calls).toHaveLength(8);
+    expect(full.flow[0]).toMatchObject({ historyDays: 84, issuesRead: 11, truncated: false });
+    expect(full.flow[0].columns).toMatchObject([{ column: "In Progress", n: 10, enough: true }]);
+    expect(full.flow[0].slow.map((c: any) => [c.issueKey, c.seconds, c.verdict])).toEqual([["ABC-50", 864000, "slow"]]);
+    const item = full.attention.find((a: any) => a.code === "slow_for_column");
+    expect(item).toMatchObject({ issueKey: "ABC-50", message: "10d in In Progress; usual 1d 4h to 1d 13h" });
+    expect(full.issues.find((d: any) => d.key === "ABC-50")).toMatchObject({
+      unchanged: true,
+      flow: { verdict: "slow" },
+    });
+    expect(JSON.parse(await run({ brief: true })).flow[0].slow).toHaveLength(1);
+    const text = await run({ format: "text" });
+    expect(text).toContain("ABC-50  10d in In Progress; usual 1d 4h to 1d 13h");
+    expect(text).toContain(
+      "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d 4h to 1d 13h (10 cards)",
+    );
+    // --history 0: no history read, no flow.
+    calls.length = 0;
+    expect(JSON.parse(await run({ history: "0" })).flow).toBeUndefined();
+    expect(calls).toHaveLength(6);
   });
 });

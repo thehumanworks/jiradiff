@@ -16,7 +16,7 @@ In a terminal, each issue reads like a file in a code diff, and each changed fie
 
 The board view draws the same change on the board itself: its columns and cards, with new, moved, changed and departed cards marked. A moved card sits on the same row as the red ghost it left, with an arrow from the ghost (before) to the card (after):
 
-![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board](docs/board.png)
+![Board view: four columns; new and moved cards in green, a card changed in place marked "~", red ghost cards where cards moved away or left the board, "T" on cards slow for their column](docs/board.png)
 
 On a phone, tablet or desktop browser, `--format html` writes the same two views as one self-contained page that fits any screen from 360 px wide (here at 360 px: the changes, and the board):
 
@@ -89,6 +89,7 @@ jiradiff -b 42 --format md > today.md                      # for notes or chat
 jiradiff -b 42 --format html > today.html                  # one page for phone, tablet or desktop
 jiradiff serve -b 42 --since monday                        # web view: open the link it prints
 jiradiff mcp                                               # MCP server on stdio, for AI agents
+jiradiff doctor -b 42                                      # check jiradiff's assumptions against your Jira
 jiradiff -b 42 --format json                               # for agents and scripts
 jiradiff explain APP-311 -b 42                             # where one card's time went
 ```
@@ -133,7 +134,7 @@ Names also forgive small differences:
 - Long text fields (description, acceptance criteria) show the changed lines with line numbers and 2 unchanged lines around them, up to 30 lines (`--text-lines`; the default is 4 in compact output and Markdown).
 - A field that changed several times shows its path below the values, for example `via To Do → In Progress → Review`.
 - A status change shows how long the issue was in the status it left: `6d 4h in Review`, or in a path `To Do (2d) → In Progress (3h 20m) → Review`. The time counts from the change that entered the status, also before the window, or from the issue's creation. On a board, a column that holds several statuses also shows the time in the column it left: `3d 6h in column In Progress`. When the changelog cannot tell (no creation time, or a gap in the history), no time is shown. Times are elapsed calendar time (a day is 24 hours, weekends included), rounded down.
-- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed).
+- The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed), `T` slow for its column (listed only for the `slow_for_column` rule; nothing changed).
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
 - Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
@@ -150,10 +151,11 @@ Names also forgive small differences:
 | `−` red | A ghost: where a card was at the start. It moved to another column, or left the board |
 | `──▶` / `◀──` | A move: the red ghost (before) and the green card (after) on one row, the arrow pointing from the ghost to the card. A long move's arrow runs through the columns in between |
 | `!n` | Needs attention (n reasons) |
+| `T` | Slow for the column it is in (see [Slow for its column](#slow-for-its-column)); `slow` in the HTML report |
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
-- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note.
+- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note. So is a card slow for its column, with `T`, `!n` and its time against the usual one first in its note: `6d 4h ×2 · usual 1d–2d` (×2: over 2 visits), or `6d 4h ×2 vs 1d–2d` on a card too narrow for that.
 - A moved card's note starts with the time it spent in the column it left, for example `6d 4h in column Review` (in the HTML report, `after 6d 4h` below the move). A card that left its start column more than once shows the time of the first stay. Column times follow the board of the issue's primary scope (the section it is listed in); on other boards the card shows no time.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
@@ -190,6 +192,7 @@ On the board view, `←` `→` move between columns and `↑` `↓` (or `n` `p`)
 - **Two tabs.** *Changes* shows the diff issue by issue. *Board* shows the board view. Tap a card to see its changes; the back button returns to the board. Each issue links to its card ("On the board") and to Jira. A moved card and its ghost both show the move as the column it left (red) → the column it is in (green); pointing at either one outlines both, and their arrow.
 - **The board as in the terminal** when all its columns fit side by side (170 px each; boards of up to 12 columns): each move's red ghost and green card on one row, joined by an arrow from the ghost to the card, and the columns as equal-height lanes. On any screen, a board is drawn this way with two columns from 400 px wide, three columns from 598 px wide, four columns from 828 px wide, and five columns from 1026 px wide. When they do not fit, the columns wrap and each shows its cards in the same order, without arrows: one column per row, two side by side from 524 px, three from 808 px. With **Attention** on, the rows where nothing needs attention go, and the rest stay aligned.
 - **Attention** shows only the issues that need attention, on both tabs.
+- **Flow**, below the attention list: per scope, a small table of the usual time in each in-progress column (cards, the middle half, the median, and the time 85% of cards stay within), and the cards that passed a column quickly. Cards slow for their column carry a `slow` badge.
 - **The layout follows the screen width**, with no horizontal scrolling from 360 px up:
 
   | Width | Layout |
@@ -245,7 +248,7 @@ All fields that Jira keeps in its change history are available. Select them with
 - field names or ids, with case and spaces ignored: `status`, `"Due date"`, `duedate`, `customfield_10020`, `cf[10020]`;
 - globs: `"Date-In*"`;
 - groups: `@workflow`, `@people`, `@dates`, `@content`, `@planning`, `@links`, `@time`, `@other`, and `@all` for every field;
-- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) `scope` (issues that joined or left a scope) and `stalled` (the `stalled` attention rule, see below).
+- pseudo-fields: `created` (new issues), `comment` (comments are not in the changelog, so `jiradiff` reads them separately) `scope` (issues that joined or left a scope), `stalled` (the `stalled` attention rule, see below) and `slow` (the flow verdicts: the `slow_for_column` rule and the cards that passed quickly; without it the history is not read).
 
 `Rank`, `RemoteWorkItemLink`, `RemoteIssueLink` and `WorklogId` are hidden by default because they are frequent and rarely useful. Name one in `--fields`, or use `--all-fields`, to show it.
 
@@ -271,6 +274,7 @@ These rules mark a change for attention. `jiradiff rules` lists them.
 | `unassigned` | Assignee removed from an issue that is not done |
 | `new_high_priority` | New issue with one of the site's two highest priorities (on sites with three or more priorities) |
 | `stalled` | In progress with no change and no comment for `--stalled-days` days (default 5) at the end of the window. Checked only when the window ends now |
+| `slow_for_column` | In an in-progress column for much longer than the cards done there in the last `--history` (default 12 weeks). See below |
 
 The rules only look at the fields you selected.
 
@@ -283,6 +287,21 @@ The message says how long, and since when the issue has been in its status, or o
 
 - `--stalled-days <n>` sets the days; `--stalled-days 0` turns the rule off. Also `stalledDays` in the config file or a view.
 - The rule is the pseudo-field `stalled` (in `@workflow`): `--exclude stalled` hides it, and a `--fields` list hides it unless it names `stalled` or `@workflow`.
+
+#### Slow for its column
+
+`slow_for_column` compares a card's time in the column it is in at the end of the window with the cards that went through that column and were done in the history period (`--history`, default the 12 weeks before `--until`; see [Flow history](#flow-history)). Only columns that hold an in-progress status count; without a board, each status is a column.
+
+- **The card's time** is its total in the column over all its visits since it was last reopened, so a card that bounces between Review and In Progress does not restart its clock. A done that lasted less than 24 hours (a card dragged to Done by mistake) does not count as a reopening.
+- **Usual** is the middle half of the done cards' totals in that column (25th to 75th percentile). We show the typical time (the median) and the usual range, not the average: a few very long stays pull the average up, so most cards would look fast. The JSON also has the mean (`meanSeconds`).
+- **Slow** means all of: above the 85th percentile, at least twice the median, and at least 4 hours. Judged only where at least 10 done cards give a usual time; otherwise the flow section says "not enough history". A card with a gap in its changelog is not judged.
+- The message: `6d 4h in Review over 2 visits; usual 1d to 2d` ("over N visits" only for more than one). These items come after the change items and before the stalled ones, slowest first (by the ratio to the median, then by time). A slow card that did not change in the window is listed too (`T`, with no changes). Printed outputs and HTML show the 20 slowest per scope; JSON and the viewer have all.
+- **A stalled card that is also slow** gets one item, the stalled one, with the usual time added. Its time is then the same total in the column: `No activity for 10d · 13d in column In Progress; usual 1d to 3d`.
+- **Passed quickly** is not an attention item: a card that left an in-progress column for good in the window, below the 15th percentile of the done cards there, for example `ABC-108 Review in 3m; usual 1d to 2d`. A quick pass often means a skipped step, or a card moved on after the work was done elsewhere; the output says only how long it was there.
+- **The flow section** (text, Markdown and HTML, below the attention list) gives, per scope, the usual time per in-progress column and the cards that passed quickly. It is one line, or two with quick passes; nothing without a history.
+- These say how long, not why: reasons outside Jira (waiting for a review, people away) are not recorded.
+- The verdicts are the pseudo-field `slow` (in `@workflow`), like `stalled`. `--history 0`, `--exclude slow`, or a `--fields` list without `slow` or `@workflow` turn them off, and the history is then not read.
+- **Past windows** work: the times are replayed from the changelog at `--until`, and later moves do not count. The history read finds every card in progress at a past `--until` (it changed status since, or is still in progress). Limits: the history is read with the scope's JQL as it matches now, so a card that left the scope since is missing; and the stalled rule does not run for past windows, so a past slow card always has a `slow_for_column` item.
 - It is checked only when the window ends now (the default `--until`). For a window in the past, a warning says it was not checked: Jira tells when an issue was last updated, not whether it was updated before `--until`.
 
 ### Config file and saved views
@@ -425,7 +444,7 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 
 | Tool | Does |
 |---|---|
-| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary and the attention list, for large scopes. |
+| `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes. |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
 | `list_fields` | Field names for `fields`/`exclude`; with a scope and window, only the fields that changed there |
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
@@ -473,9 +492,9 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
   "window": { "since": "2026-11-25T09:00:00+00:00", "until": "...", "timezone": "Europe/London" },
   "scopes": [{ "id": "board:42", "kind": "board", "title": "...", "jql": "...", "boardId": 42, "boardType": "kanban", "columns": [{ "name": "To Do", "statusIds": ["10000"] }] }],
   "fields": { "include": null, "exclude": [], "ignoreBots": false, "showReverted": false },  // the field selection
-  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "byScope": [...] },
+  "summary": { "issues": 18, "newIssues": 3, "movedToDone": 5, "joinedScope": 1, "leftScope": 0, "comments": 11, "attention": 2, "stalled": 1, "slow": 2, "byScope": [...] },  // byScope[] has "slow" too
   "stalledDays": 5,                    // the stalled rule's days; null when it was not checked (off, not selected, or a window in the past)
-  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],  // stalled items last, longest first
+  "attention": [{ "issueKey": "SUP-907", "code": "reopened", "message": "Reopened: Done → In Progress", ... }],  // change items, then slow_for_column (slowest first), then stalled (longest first)
   "issues": [{
     "key": "APP-305", "id": "10305", "url": "...", "projectKey": "APP", "summary": "...", "issueType": "Story", "priority": "Medium",
     "status": "Done", "statusId": "10001", "statusCategory": "done", "assignee": "...",  // values at the end of the window
@@ -499,17 +518,89 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
     "stalled": {                                                                             // only on stalled issues
       "lastActivityAt": "...", "seconds": 864000,                                            // last change, comment or creation; whole seconds since, to the end of the window
       "status": "In Progress", "statusEnteredAt": "...", "statusSeconds": 1123200,           // time in the current status (null when unknown)
-      "column": "In Progress", "columnEnteredAt": "...", "columnSeconds": 1123200            // board scopes: time in the current column
+      "column": "In Progress", "columnEnteredAt": "...", "columnSeconds": 1123200            // board scopes: time in the current column (current visit; for the total see flow.seconds)
     },
-    "unchanged": true                                                                        // only on issues listed just for being stalled: "changes" and "comments" are empty
+    "flow": {                                                                                // only when the history judged the card
+      "column": "Review", "seconds": 532800, "visits": 2,                                    // total whole seconds in the column over its visits since it was last reopened
+      "verdict": "slow",                                                                     // slow | usual: in the column at the end of the window; fast: left it for good in the window
+      "ratio": 4.11,                                                                         // seconds / the column's median, 2 decimals; null when the median is 0
+      "usual": { "n": 13, "p25Seconds": 86400, "medianSeconds": 129600, "p75Seconds": 172800, "p85Seconds": 178560 }  // the done cards of the column
+    },
+    "unchanged": true                                                                        // only on issues listed just for being stalled or slow: "changes" and "comments" are empty
+  }],
+  "flow": [{                                                                                 // only when the history was read: per scope
+    "scopeId": "board:42", "since": "...", "until": "...", "historyDays": 84,                // the history period: cards done in it make the baseline
+    "issuesRead": 418, "truncated": false, "minCards": 10,                                   // cards of the scope in the history; cut at --history-max; done cards a column needs
+    "columns": [{ "column": "Review", "n": 64, "enough": true,                               // in-progress columns; enough: n >= minCards ("not enough history" otherwise)
+      "p15Seconds": 30000, "p25Seconds": 93600, "medianSeconds": 140400, "p75Seconds": 187200, "p85Seconds": 266400, "meanSeconds": 160000 }],  // null when n is 0
+    "slow": [{ "issueKey": "APP-311", "summary": "...", "url": "...", "assignee": "...", "column": "Review", "seconds": 532800, "visits": 2, "verdict": "slow", "ratio": 4.11, "usual": {...} }],  // slowest first
+    "fast": [{ "issueKey": "APP-330", ..., "column": "Review", "seconds": 180, "verdict": "fast", ... }]  // passed quickly in the window
   }],
   "warnings": []
 }
 ```
 
-`issues[]` also holds stalled issues that did not change (`unchanged: true`, `changes: []`). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
+`issues[]` also holds stalled and slow issues that did not change (`unchanged: true`, `changes: []`). A stalled card that is also slow has a `stalled` item, not a `slow_for_column` one; find every slow card with `issues[].flow.verdict == "slow"` or `flow[].slow`. Each card is judged once, by its primary scope (`flow[].slow` lists what each scope's own history judged). Count changed issues with `summary.issues` / `byScope[].issues`, or filter out `unchanged`.
 
 All times are ISO 8601 with the offset of `window.timezone`.
+
+## Check it against your Jira: `jiradiff doctor`
+
+Several features rest on how Jira Cloud answers: the JQL it accepts, the date format and time zone of JQL dates, the bulk changelog endpoint, the names of status categories, Flagged and link changes. `jiradiff doctor` tests each of these with your credentials and prints PASS, WARN, FAIL or SKIP per check, with one line of evidence; a WARN or FAIL also says which feature it affects and what to do.
+
+```sh
+jiradiff doctor -b 42             # or -F, -p, -q, --view, as for a diff
+jiradiff doctor -b 42 -o json     # for agents: id, title, status, detail, feature, hint, requests, ms
+jiradiff doctor -b 42 --raw-errors   # Jira's error texts in full, to diagnose locally
+```
+
+It is read-only, like every command: only GET requests and the read-only POST queries the diff sends (search, count, bulk changelog); anything else (another method or path, another host, dot segments in the path) is refused before it is sent and never retried, and redirects are not followed. It runs the same client, scope resolution and JQL builders as a diff, on a small sample (the 20 issues updated most recently), so a normal board costs about 20 to 30 requests; the last line says how many. The exit code is 1 when a check fails, else 0.
+
+| Check | What it tests |
+|---|---|
+| `site` | The credentials and the site: who the API user is |
+| `timezone` | The profile time zone is returned and known (JQL dates are written in it) |
+| `metadata` | Fields and priorities (the priority rules need three or more) |
+| `status-categories` | Every status's category key is `new`, `indeterminate` or `done`, and the category names the JQL uses |
+| `scope` | The scope resolves: board type, its filter's JQL, columns and their statuses |
+| `board-jql` | The board's JQL with its kanban sub-filter (or `sprint in openSprints()`) is accepted |
+| `jql-window` | The window search (`updated >= "yyyy/MM/dd HH:mm"`) with the fields jiradiff asks for, the left-scope search, the page size |
+| `jql-date-zone` | Jira reads JQL dates in the profile time zone: an issue is found by its own `updated` time |
+| `jql-local` | jiradiff's own JQL reader agrees with Jira on the sample (used for joined and left) |
+| `changelog-bulk` | The bulk changelog endpoint, entries per page; else the per-issue fallback and its cost |
+| `changelog-complete` | Bulk and per-issue changelogs agree; status changes form an unbroken chain to the current status |
+| `jql-stalled` | `statusCategory = "In Progress"` is accepted and matches the issues in that category, compared with the key form `statusCategory = indeterminate` |
+| `jql-history` | The 12-week history JQL (`status CHANGED AFTER`, `statusCategory != "Done"`): accepted, card count against the cap, time per page |
+| `updated-moves` | `updated` is at or after the newest comment and changelog entry (fields hidden by default, such as Rank, ignored); names the fields of newer entries |
+| `dates` | Dates are readable; `duedate` is `YYYY-MM-DD` in fields and changelogs |
+| `flagged` | How a change of the field named Flagged appears in the changelog, as the flagged rule reads it; look-alike fields are named, never their values |
+| `links` | How a Link change appears, against the "is blocked by" detection; the site's link type names |
+| `rate-limit` | 429 or 5xx answers during the run |
+
+The output names issue keys, status, field and link type names only: no credentials, summaries, comments or other issue contents (a link's target key shows as `<key>`), and not the site's name (only whether it is an atlassian.net site; `site` in JSON). Of Jira's error messages it shows only the status, the request (`POST /rest/api/3/search/jql`) and the doctor's own words that occur in the message, such as `Jira names: statusCategory, In Progress`; all other text is dropped, since it may hold values from your data. A scope that cannot be resolved is described without names (for example "ambiguous: 2 matches"). `--raw-errors` shows Jira's error texts in full, for reading them yourself; the last line then says that the output may contain names from your Jira and should be read before it is shared. Paste it when you report a problem. An example, on a site that refuses the bulk changelog:
+
+```text
+jiradiff 0.3.0 doctor: read-only checks against your Jira
+
+ PASS  site                Signed in to an atlassian.net site; Jira returned the API user's account  1 req · 182 ms
+ PASS  timezone            Profile time zone Europe/Berlin; JQL dates are written in it
+ PASS  metadata            412 fields; 5 priorities, highest first: Highest > High > Medium > Low > Lowest  2 reqs · 240 ms
+ PASS  status-categories   38 statuses: 7 new, 24 indeterminate, 7 done; category names "In Progress" and "Done" as the JQL uses them  1 req · 130 ms
+ PASS  scope               board 42: kanban, filter JQL read, 5 columns with 9 statuses, sub-filter  3 reqs · 410 ms
+ ...
+ WARN  changelog-bulk      Bulk changelog refused (404); the per-issue read worked: 21 requests for 20 issues, 311 entries  21 reqs · 1630 ms
+                          affects: Every diff and the flow history: the changelogs of all issues read
+                          do: Each issue then costs a request of its own: a diff of 300 issues about 300 requests, a 12-week history several hundred. Ask your Jira admin about POST /rest/api/3/changelog/bulkfetch, or use shorter windows and --history 0.
+ ...
+ SKIP  flagged             No Flagged change in the sample or on currently flagged issues
+ PASS  links               Field "Link", text "This issue is blocked by <key>"; link types: is blocked by/blocks, clones/is cloned by, relates to/relates to  2 reqs · 380 ms
+ PASS  rate-limit          No 429 or 5xx in 38 requests
+
+18 checks: 15 pass, 1 warn, 0 fail, 2 skip · 38 requests (24 GET, 14 read-only POST) · 6.2 s · nothing was changed in Jira
+Paste this output when you report a problem: it holds no credentials, summaries or comments.
+```
+
+Some assumptions cannot be tested without changing Jira, so the doctor only observes them on existing issues: that a comment or an edit moves `updated` (`updated-moves`), and how Flagged and links are written (`flagged` and `links` SKIP when the scope has no such change).
 
 ## How it works, and limits
 
@@ -517,7 +608,7 @@ All times are ISO 8601 with the offset of `window.timezone`.
 2. Search `(<scope JQL>) AND updated >= <since>`. Also search the scope's projects (from the board, or from `project = ...` in the JQL) for changed issues that no longer match.
 3. Fetch the full changelog of those issues (`POST /rest/api/3/changelog/bulkfetch`, with a per-issue fallback), plus their comments.
    With the `stalled` rule on, one more search per scope reads the in-progress issues that did not change lately: `(<scope JQL, with a kanban board's sub-filter>) AND statusCategory = "In Progress" AND updated <= <until − N days> ORDER BY updated ASC`. Jira's `updated` moves on every change, comment and edit, so the search finds the issues quiet that long (but see the limits below: anything else that moves `updated` keeps an issue out); their changelog and comments, fetched with the others in the same bulk request, then decide exactly. The search is capped by `--max-issues` (oldest update first, with a warning), and skipped when the rule is off, not selected, or the window ends in the past.
-   The flow history (the usual time per column, slow cards) is one more search per scope, see [Flow history](#flow-history). Only `jiradiff explain` reads it so far.
+   The flow history (the usual time per column, slow cards, quick passes) is one more search per scope, and one bulk changelog read for the cards the window read did not fetch; see [Flow history](#flow-history). The diff and `jiradiff explain` read it.
 4. Per issue and field, take the changelog items inside the window. The start value is the "from" of the first item, and the end value is the "to" of the last item. Values shown "at the end of the window" (status, assignee, summary) undo any changes made after `--until`.
 
 Limits:
@@ -534,14 +625,15 @@ Limits:
 
 ### Flow history
 
-The flow analysis, which is being built, compares a card's time in a column with the usual time there. That needs a history beyond the window: one more read per scope. **Only `jiradiff explain` reads it so far**; the diff accepts the options, so that configs and links keep working when it reads it too.
+The flow verdicts ([Slow for its column](#slow-for-its-column)) and `jiradiff explain` compare a card's time in a column with the usual time there. That needs a history beyond the window: one more read per scope, on by default in the diff. The diff skips it with `--history 0` or when the pseudo-field `slow` is not selected; `jiradiff fields` never reads it.
 
 - `--history <duration>` sets how far back it goes: `12w` by default, `84d` or `8w` also work; `--history 0` turns it off; from 1 hour to 10 years. Also `history` in the config file or a view, `history` in the `serve` query and in MCP arguments.
 - `--history-max <n>` caps the cards per scope (default 3000); the cards updated most recently are kept, and a warning says when the cap cuts. Also `historyMax` in the `serve` query and `history_max` in MCP.
 - The search is `(<scope JQL>) AND (status CHANGED AFTER "<until − history>" OR statusCategory = "In Progress" OR (duedate IS NOT EMPTY AND statusCategory != "Done")) ORDER BY updated DESC`, on the scope's JQL without a kanban board's sub-filter, which hides old done cards. The date is written `yyyy/MM/dd HH:mm`, in the API user's profile time zone, like the other JQL dates. It asks for fields only, without comments, and then the full changelogs through the bulk request. Cards the window read already fetched are not read again.
 - Cost, an estimate not yet measured on a real site: on a 200-card board with about 15 cards done a week, 12 weeks are about 450 cards, so about 5 search pages and 2 to 15 changelog pages, about 7 to 20 requests. When Jira refuses the bulk changelog request, each card costs a request of its own (about 450); a warning gives the count.
 - Nothing is written to disk. `jiradiff serve` (and `jiradiff mcp`) keep each scope's history in memory, for 8 scopes at most: for 6 hours it is reused as it is; after that only the cards updated since the last read are read and merged in; once a day the scope is read again in full, which drops the cards that left it. The command line reads it fresh each run.
-- Not yet checked on a real site: that Jira Cloud accepts `status CHANGED AFTER` with this date format and is fast on a 12-week range, and the English category names `"In Progress"` and `"Done"` (as in the stalled search).
+- In the tests' fake Jira, the default diff of one scope makes 2 more requests than before (the history search and one changelog page); with an empty history, 1.
+- Not yet checked on a real site: that Jira Cloud accepts `status CHANGED AFTER` with this date format and is fast on a 12-week range, and the English category names `"In Progress"` and `"Done"` (as in the stalled search). `jiradiff doctor` checks these on yours (`jql-history`, `jql-stalled`).
 
 ## Develop
 
@@ -594,8 +686,10 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/suggest.ts` | "Did you mean" suggestions |
 | `src/jql.ts` | Field values at a past time, and a small JQL evaluator for scope membership |
 | `src/collect.ts` | Fetch candidate issues, changelogs and comments |
+| `src/doctor.ts` | `jiradiff doctor`: read-only checks of jiradiff's assumptions against the user's Jira |
 | `src/diff.ts` | Replay the changelog and compute the net change per field |
 | `src/timeinstatus.ts` | Time in each status and board column, from the full changelog |
+| `src/flowreport.ts` | The flow section of the diff report: per scope, the baseline table, slow cards and quick passes, and their wording |
 | `src/flow.ts` | Column stays, each card's total time per column, what is usual there (median, percentiles), slow or fast verdicts |
 | `src/forecast.ts` | When a card that is not done is likely done (look-alike cards: p50 and p85 dates, still-open cards counted as later), rough and not-started fallbacks, and the risk to its due date |
 | `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
