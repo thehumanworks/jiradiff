@@ -113,7 +113,8 @@ Output
       --stalled-days <n>    Needs attention: in-progress issues with no change or
                             comment for n days (default 5; 0 turns it off;
                             only when the window ends now)
-      --history <d>         How far back the flow history goes (default 12w;
+      --history <d>         Done cards over this period give the usual time per
+                            column, for "slow for its column" (default 12w;
                             0 turns it off). Read only, never saved to disk
       --history-max <n>     Card limit per scope for the history (default 3000)
       --no-color            No ANSI colours (also NO_COLOR=1)

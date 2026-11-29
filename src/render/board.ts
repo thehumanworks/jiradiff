@@ -9,6 +9,7 @@ import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
 import type { StatusCategory } from "../types.ts";
 import { clip, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
+import { usualPhrase } from "../flow.ts";
 import { formatElapsed } from "../time.ts";
 import { plural } from "./common.ts";
 import { compose, scopeRule, type Part } from "./visual.ts";
@@ -32,6 +33,8 @@ export interface Card {
   /** On a moved card: the time it spent in the column it left ("6d 4h"), when known. */
   time?: string;
   attention: number;
+  /** The card is slow for the column it is in (see IssueDiff.flow). */
+  slow?: boolean;
   /** Index of the issue in report.issues; null for unchanged cards. */
   issue: number | null;
 }
@@ -157,17 +160,26 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       summary: sanitize(d.summary, true),
       url: d.url,
       attention: d.attention.length,
+      ...(d.flow?.verdict === "slow" ? { slow: true } : {}),
       issue: i,
       back: false,
       move: null,
       detail: "",
     };
     if (d.unchanged) {
-      // Stalled: unchanged, so drawn like an unchanged card, with its attention mark and how long it has been quiet.
+      // Stalled or slow: unchanged, so drawn like an unchanged card, with its attention mark, how
+      // long it has been quiet, and its time in the column against the usual.
+      const f = d.flow?.verdict === "slow" ? d.flow : null;
       place(end, {
         ...base,
         kind: "same",
-        note: join([d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"]),
+        note: join([
+          d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null,
+          f
+            ? `${formatElapsed(f.seconds)}${f.visits > 1 ? `, ${f.visits} visits` : ""}; ${usualPhrase(f.usual).replace(" to ", "–")}`
+            : null,
+          d.assignee ?? "Unassigned",
+        ]),
       });
     } else if (d.leftScopeIds.includes(scopeId)) {
       place(start, { ...base, kind: "gone", note: join(["left the board", d.status ? `now ${d.status}` : null]) });
@@ -322,7 +334,9 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   const barChar = selected ? (p.on ? "▌" : ">") : c.kind === "same" ? " " : p.backgrounds ? "▌" : "│";
   const bar: Part = [barChar, selected ? "selBar" : l.bar, on];
   const attn = c.attention ? ` !${c.attention} ` : "";
-  const keyW = Math.max(1, w - 3 - strWidth(attn));
+  // The ghost of a moved card is where the card was: not slow there.
+  const slow = c.slow && c.kind !== "gone" ? (attn ? " T" : " T ") : "";
+  const keyW = Math.max(1, w - 3 - strWidth(slow) - strWidth(attn));
   const first = compose(
     p,
     [
@@ -331,6 +345,7 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
       [" ", null, on],
       selected ? [clip(c.key, keyW), "selKey"] : [clip(c.key, keyW), l.key, on],
       [" ".repeat(Math.max(0, keyW - strWidth(clip(c.key, keyW)))), null, on],
+      [slow, "attn", on],
       [attn, "attn", on],
     ],
     w,
@@ -573,7 +588,9 @@ export function boardLegend(p: Painter, width: number): string {
       ["▶ ", "after"],
       ["move  ", "muted"],
       ["!n ", "attn"],
-      ["needs attention", "muted"],
+      ["needs attention  ", "muted"],
+      ["T ", "attn"],
+      ["slow", "muted"],
     ],
     width,
   );

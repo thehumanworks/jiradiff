@@ -2,11 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { stalledFor } from "../src/attention.ts";
 import { diffIssue } from "../src/diff.ts";
 import { makeSelector, type FieldSelection } from "../src/fields.ts";
-import { trimStalled } from "../src/report.ts";
+import { buildReport, trimStalled } from "../src/report.ts";
+import { renderText } from "../src/render/text.ts";
 import { stalledDaysToCheck } from "../src/service.ts";
 import type { IssueRecord } from "../src/types.ts";
 import { BOARD, H, STATUSES, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue } from "./sample.ts";
+import { doneCards, sampleReport, slowIssue, stalledIssue } from "./sample.ts";
 
 const at = (h: number): number => T0 + h * H;
 const codes = (rec: ReturnType<typeof issue>, ctx = context()): string[] =>
@@ -179,5 +180,117 @@ describe("stalled", () => {
     expect(trimmed.issues.map((d) => d.key)).not.toContain("ABC-106");
     expect(trimmed.stalledHidden).toEqual({ "board:1": 1 });
     expect(trimStalled(trimmed, 1)).toBe(trimmed);
+  });
+});
+
+describe("slow for its column", () => {
+  /** A report of `issues` (the window read) with a history of `history` plus `issues`, on the sample board. */
+  const report = (
+    issues: IssueRecord[],
+    history: IssueRecord[],
+    sel: Partial<FieldSelection> = {},
+    stalledDays = 5,
+  ) => {
+    const ctx = context({ stalledDays }, sel);
+    return buildReport({
+      site: "https://example.atlassian.net",
+      mode: "net",
+      ctx,
+      now: ctx.until,
+      warnings: [],
+      fields: { include: null, exclude: [] },
+      issues,
+      history: [
+        {
+          scopeId: "board:1",
+          since: ctx.until - 84 * 24 * H,
+          until: ctx.until,
+          issues: [...issues, ...history],
+          truncated: false,
+          issuesRead: 0,
+          requests: 0,
+        },
+      ],
+    });
+  };
+  const text = (r: ReturnType<typeof report>): string =>
+    renderText(r, { color: false, brief: true, textLines: 0, width: 200 });
+
+  test("a stalled card that is also slow gets one item, with its total time in the column over its visits", () => {
+    const bounced = stalledIssue({
+      created: T0 - 30 * 24 * H,
+      histories: [
+        hist(T0 - 20 * 24 * H, [statusItem("1", "2")]),
+        hist(T0 - 14 * 24 * H, [statusItem("2", "3")]),
+        hist(T0 - 12 * 24 * H, [statusItem("3", "2")]),
+      ],
+    });
+    const r = report([bounced], doneCards());
+    expect(r.attention.map((a) => [a.issueKey, a.code, a.message])).toEqual([
+      ["ABC-106", "stalled", "No activity for 10d · 19d in column In Progress over 2 visits; usual 1d to 3d"],
+    ]);
+    expect(r.issues[0]!.flow).toMatchObject({ column: "In Progress", seconds: 19 * 86400, visits: 2, verdict: "slow" });
+    expect(r.summary).toMatchObject({ stalled: 1, slow: 1, attention: 1 });
+    // Without the stalled rule, the same card gets a slow_for_column item.
+    expect(report([bounced], doneCards(), {}, 0).attention.map((a) => a.message)).toEqual([
+      "19d in In Progress over 2 visits; usual 1d to 3d",
+    ]);
+  });
+
+  test("a column with fewer than 10 done cards says not enough history and judges nobody", () => {
+    const r = report([], [slowIssue(), ...doneCards().slice(0, 9)]);
+    expect(r.attention).toEqual([]);
+    expect(r.flow![0]!.columns.map((c) => [c.column, c.n, c.enough, c.medianSeconds])).toEqual([
+      ["In Progress", 9, false, 108000],
+      ["Review", 9, false, 129600],
+    ]);
+    expect(text(r)).toContain(
+      "Flow  cards done in the last 12w: In Progress not enough history (9 of 10 done cards) · Review not enough history (9 of 10 done cards)",
+    );
+    // A board column no done card visited is listed too.
+    expect(report([], []).flow![0]!.columns.map((c) => [c.column, c.n, c.medianSeconds])).toEqual([
+      ["In Progress", 0, null],
+      ["Review", 0, null],
+    ]);
+  });
+
+  test("the pseudo-field slow selects the flow verdicts, as stalled does its rule", () => {
+    const flowOf = (sel: Partial<FieldSelection>) => report([], [slowIssue(), ...doneCards()], sel).flow;
+    expect(flowOf({})).toHaveLength(1);
+    expect(flowOf({ include: ["@workflow"] })).toHaveLength(1);
+    expect(flowOf({ include: ["slow"] })).toHaveLength(1);
+    expect(flowOf({ exclude: ["slow"] })).toBeUndefined();
+    expect(flowOf({ include: ["Status"] })).toBeUndefined();
+  });
+
+  test("a past window judges at its end: the card's later moves do not count", () => {
+    const later = slowIssue();
+    later.histories.push(hist(T0 + 72 * H, [statusItem("3", "4")]));
+    later.status = STATUSES[3]!;
+    const r = report([], [later, ...doneCards()]);
+    expect(r.attention.map((a) => [a.issueKey, a.message])).toEqual([
+      ["ABC-107", "6d 4h in Review over 2 visits; usual 1d to 2d"],
+    ]);
+    expect(r.issues[0]).toMatchObject({ key: "ABC-107", status: "Review", unchanged: true });
+  });
+
+  test("printed outputs list the 20 slowest per scope; JSON has all", () => {
+    const many = Array.from({ length: 22 }, (_, k) =>
+      issue({
+        id: `${300 + k}`,
+        key: `ABC-${300 + k}`,
+        status: STATUSES[2]!,
+        created: T0 - 60 * 24 * H,
+        histories: [hist(T0 - (10 + k) * 24 * H, [statusItem("1", "3")])],
+      }),
+    );
+    const r = report([], [...many, ...doneCards()]);
+    expect(r.attention).toHaveLength(22);
+    expect(r.attention[0]!.issueKey).toBe("ABC-321"); // slowest first
+    const out = text(r);
+    expect(out).toContain("ABC-321  32d in Review");
+    expect(out).not.toContain("ABC-300 ");
+    expect(out).toContain("and 2 more slow (the 20 slowest are listed; JSON has all)");
+    expect(trimStalled(r).issues).toHaveLength(20);
   });
 });

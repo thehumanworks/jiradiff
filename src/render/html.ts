@@ -10,11 +10,12 @@ import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
 import type { Seg } from "../textdiff.ts";
-import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
+import { fastPhrase } from "../flowreport.ts";
+import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
 import { sanitize } from "./ansi.ts";
 import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } from "./board.ts";
 import { plural, timeSuffix } from "./common.ts";
-import { scopeExtras, stalledMoreLines } from "./text.ts";
+import { FAST_SHOWN, historyLength, scopeExtras, stalledMoreLines } from "./text.ts";
 import { issueView, type Cell, type Hunk, type IssueView, type Letter, type Row } from "./visual.ts";
 
 export interface HtmlOptions {
@@ -56,7 +57,17 @@ const LETTER_TITLE: Record<Letter, string> = {
   J: "Joined the scope",
   L: "Left the scope",
   S: "Stalled: no change in the window",
+  T: "Slow for its column: no change in the window",
 };
+
+/** The badges of an issue or card: slow for its column, and the attention count. */
+function badges(attention: number, slow: boolean): string {
+  const b = [
+    slow ? `<span class="badge slow" title="Slow for its column">slow</span>` : "",
+    attention ? `<span class="badge" title="Needs attention">!${attention}</span>` : "",
+  ].join("");
+  return `<span class="badges">${b}</span>`;
+}
 
 function segs(list: Seg[]): string {
   return list.map((s) => (s.em ? `<mark>${esc(s.text)}</mark>` : esc(s.text))).join("");
@@ -94,7 +105,7 @@ function issue(v: IssueView, boardLink: string | null): string {
   const facts = [d.issueType, d.priority, d.status, d.assignee ?? "Unassigned"]
     .filter(Boolean)
     .map((s) => esc(s!, true));
-  const attn = d.attention.length ? `<span class="badge" title="Needs attention">!${d.attention.length}</span>` : "";
+  const attn = badges(d.attention.length, d.flow?.verdict === "slow");
   return [
     `<article class="issue${d.attention.length ? " attn" : ""}" id="${issueId(d.key)}">`,
     `<header class="ih"><span class="letter ${v.letter}" title="${LETTER_TITLE[v.letter]}">${v.letter}</span>`,
@@ -126,7 +137,7 @@ function card(c: Card, scope: number, ownsId: boolean): string {
   const inner = [
     mark ? `<span class="mk" aria-hidden="true">${mark}</span>` : `<span class="mk"></span>`,
     `<code>${esc(c.key, true)}</code>`,
-    c.attention ? `<span class="badge">!${c.attention}</span>` : "<span></span>",
+    badges(c.attention, Boolean(c.slow) && c.kind !== "gone"),
     `<span class="sum">${esc(c.summary || "(no summary)", true)}</span>`,
     c.move ? moveChip(c.move) : "",
     note ? `<span class="nt">${esc(note, true)}</span>` : "",
@@ -254,6 +265,7 @@ function summary(r: Report): string {
     [s.leftScope, "left"],
     [s.comments, s.comments === 1 ? "comment" : "comments"],
     [s.stalled, "stalled"],
+    [s.slow, "slow"],
     [s.attention, s.attention === 1 ? "needs attention" : "need attention", true],
   ];
   const tiles = stats
@@ -274,7 +286,46 @@ function summary(r: Report): string {
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
-  out.push("</section>");
+  out.push(flowSection(r), "</section>");
+  return out.join("");
+}
+
+/**
+ * Per scope with a history: the usual time per in-progress column as a small table (the middle
+ * half of the done cards, the median and the 85th percentile), and the cards that passed a column
+ * quickly in the window.
+ */
+function flowSection(r: Report): string {
+  if (!r.flow?.length) return "";
+  const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v), true));
+  const inReport = new Set(r.issues.map((d) => d.key));
+  const out = [`<h2>Flow</h2>`];
+  for (const f of r.flow) {
+    const title =
+      r.scopes.length > 1 ? `${esc(r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId, true)}: ` : "";
+    const rows = f.columns.map((c) =>
+      c.enough
+        ? `<tr><th scope="row">${esc(c.column, true)}</th><td>${c.n}</td><td>${t(c.p25Seconds)}–${t(c.p75Seconds)}</td><td>${t(c.medianSeconds)}</td><td>${t(c.p85Seconds)}</td></tr>`
+        : `<tr><th scope="row">${esc(c.column, true)}</th><td>${c.n}</td><td colspan="3" class="muted">not enough history (needs ${f.minCards} done cards)</td></tr>`,
+    );
+    out.push(
+      `<table class="flow"><caption>${title}Time in column of the cards done in the last ${historyLength(f.historyDays)}${f.truncated ? ` (history cut at ${f.issuesRead} cards)` : ""}</caption>`,
+      `<thead><tr><th scope="col">Column</th><th scope="col">Cards</th><th scope="col">Usual</th><th scope="col">Median</th><th scope="col">85% within</th></tr></thead>`,
+      `<tbody>${rows.join("") || `<tr><td colspan="5" class="muted">Not enough history.</td></tr>`}</tbody></table>`,
+    );
+    if (f.fast.length) {
+      const items = f.fast.slice(0, FAST_SHOWN).map((c) => {
+        const key = `<code>${esc(c.issueKey, true)}</code>`;
+        const link = inReport.has(c.issueKey) ? `<a href="#${issueId(c.issueKey)}">${key}</a>` : ext(c.url, key);
+        return `<li>${link} ${esc(fastPhrase(c), true)}</li>`;
+      });
+      const more =
+        f.fast.length > FAST_SHOWN
+          ? `<li class="muted">and ${f.fast.length - FAST_SHOWN} more (JSON has all)</li>`
+          : "";
+      out.push(`<p class="fast-h">Passed quickly</p><ul class="fast">${items.join("")}${more}</ul>`);
+    }
+  }
   return out.join("");
 }
 
@@ -363,7 +414,7 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
       blocks.join(""),
       `</div></div>`,
       `<div class="panel board" id="board">`,
-      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="mv" aria-hidden="true"><span class="from">A</span><span class="arr">→</span><span class="to">B</span></span> moved from column A to column B; when all the columns fit, the ghost and the card share a row, joined by an arrow · <span class="badge">!n</span> needs attention · tap a card for its changes</p>`,
+      `<p class="legend"><span class="t-add">+</span> new or joined · <span class="t-add">→</span> moved here · <span class="t-chg">←</span> moved back · <span class="t-chg">~</span> changed · <span class="t-del">−</span> was here: moved away or left · <span class="mv" aria-hidden="true"><span class="from">A</span><span class="arr">→</span><span class="to">B</span></span> moved from column A to column B; when all the columns fit, the ghost and the card share a row, joined by an arrow · <span class="badge">!n</span> needs attention · <span class="badge slow">slow</span> slow for its column · tap a card for its changes</p>`,
       boards.map((b, i) => board(b, i, r)).join(""),
       `</div>`,
     );
@@ -522,15 +573,29 @@ details.index{position:sticky;top:calc(var(--nav-h) + 16px);max-height:calc(100v
 .issue{border:1px solid var(--line);border-radius:var(--r);margin:16px 0;overflow:hidden;scroll-margin-top:calc(var(--nav-h) + 12px);background:var(--bg)}
 .issue.flash,.card.flash{outline:2px solid var(--attn);outline-offset:2px}
 .ih{background:var(--panel);padding:14px 16px;display:grid;grid-template-columns:auto auto 1fr;gap:6px 10px;align-items:center}
-.ih .badge{justify-self:end}
+.ih .badges{justify-self:end}
 .ih h3{grid-column:1/-1;font-size:17px;font-weight:500;letter-spacing:-.015em;line-height:1.35;margin:0}
 .ih .facts{grid-column:1/-1;margin:0;color:var(--muted);font-size:13px}
 .ih .key{font:500 12px var(--mono);color:var(--muted);text-decoration:none}
 .ih .key:hover{color:var(--fg)}
 .letter{display:inline-grid;place-items:center;flex:none;width:20px;height:20px;border-radius:4px;font:600 11px/1 var(--mono)}
 .letter.N{background:var(--add-bg);color:var(--add-fg)}.letter.M{background:var(--chg-bg);color:var(--chg)}
-.letter.J{color:var(--join);box-shadow:inset 0 0 0 1px var(--join)}.letter.L{color:var(--left);box-shadow:inset 0 0 0 1px var(--left)}.letter.S{color:var(--attn);box-shadow:inset 0 0 0 1px var(--attn)}
+.letter.J{color:var(--join);box-shadow:inset 0 0 0 1px var(--join)}.letter.L{color:var(--left);box-shadow:inset 0 0 0 1px var(--left)}.letter.S,.letter.T{color:var(--attn);box-shadow:inset 0 0 0 1px var(--attn)}
 .badge{display:inline-block;background:var(--note-bg);color:var(--attn);font:600 11px/18px var(--mono);border-radius:4px;padding:0 6px;white-space:nowrap}
+.badges{display:inline-flex;gap:4px;justify-self:end}
+.badge.slow{background:transparent;box-shadow:inset 0 0 0 1px var(--attn)}
+table.flow{width:100%;table-layout:fixed;border-collapse:collapse;margin:0 0 12px;font:12px/1.5 var(--mono);overflow-wrap:normal}
+table.flow caption{text-align:left;color:var(--muted);padding:0 0 6px;font:13px/1.5 var(--sans)}
+table.flow th,table.flow td{padding:6px 4px;border-top:1px solid var(--line);text-align:left;vertical-align:top}
+table.flow thead th{font-weight:500;color:var(--muted);border-top:0}
+table.flow th:first-child{width:26%;font-family:var(--sans);font-weight:500;overflow-wrap:anywhere}
+table.flow :is(th,td):nth-child(2){width:14%}
+table.flow :is(th,td):nth-child(3){width:20%}
+table.flow :is(th,td):nth-child(n+4){width:20%}
+table.flow td:not([colspan]){white-space:nowrap}
+.fast-h{margin:12px 0 4px;color:var(--muted);font:500 11px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}
+.fast{margin:0 0 12px;padding:0 0 0 18px}
+.fast li{margin:2px 0}
 .inotes{padding:0 16px 12px;background:var(--panel)}
 .hunk{padding:12px 16px 14px;border-top:1px solid var(--line)}
 .hunk h4{display:flex;flex-wrap:wrap;gap:2px 12px;justify-content:space-between;align-items:baseline;margin:0 0 8px;font:500 11px/1.5 var(--mono);letter-spacing:.06em;text-transform:uppercase}

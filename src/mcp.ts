@@ -91,7 +91,9 @@ export const TOOLS: Tool[] = [
     description:
       "What changed in Jira between two times for boards, saved filters, projects or JQL: per issue, the net change of each field " +
       "(status and board column, assignee, due dates, description, ...), issues that are new, joined or left the scope, comments, " +
-      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, ...). Read-only. Default window: the last 24 hours. " +
+      "and 'needs attention' flags (due date slipped, reopened, moved back, blocked, stalled in progress, slow for its column, ...). " +
+      "With a history (default 12 weeks), `flow` per scope gives the usual time per in-progress column (median and percentiles of done cards), the slow cards and the ones that passed a column quickly; " +
+      "issues[].flow judges one card. Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
       "Use brief=true on large scopes to get only the summary and the attention list.",
     inputSchema: {
@@ -110,7 +112,7 @@ export const TOOLS: Tool[] = [
           enum: ["json", "markdown", "text", "board"],
           description: "Output format. Default json.",
         },
-        brief: bool("Only the summary and the 'needs attention' list."),
+        brief: bool("Only the summary, the 'needs attention' list and the flow section."),
         all_cards: bool("format=board: also list unchanged cards, not only their count per column."),
         max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
         stalled_days: {
@@ -416,6 +418,7 @@ export class McpServer {
             summary: full.summary,
             stalledDays: full.stalledDays,
             attention: full.attention,
+            ...(full.flow ? { flow: full.flow } : {}),
             warnings: full.warnings,
           },
           null,

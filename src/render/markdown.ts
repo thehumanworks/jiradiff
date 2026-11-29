@@ -4,7 +4,7 @@ import type { IssueDiff } from "../diff.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
-import { scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
+import { flowLines, scopeExtras, stalledMoreLines, summaryLine } from "./text.ts";
 
 export interface MarkdownOptions {
   brief: boolean;
@@ -32,6 +32,8 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   const tz = r.window.timezone;
   const stalled = d.attention.find((a) => a.code === "stalled");
   if (stalled) out.push(`- **Stalled:** ${esc(stalled.message)}`);
+  const slow = d.attention.find((a) => a.code === "slow_for_column");
+  if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
   for (const c of d.changes) {
     const col = describeColumn(c);
     out.push(
@@ -76,6 +78,9 @@ export function renderMarkdown(report: Report, opts: MarkdownOptions): string {
     for (const l of stalledMoreLines(r)) out.push(`- _${esc(l)}_`);
     out.push("");
   }
+  const flow = flowLines(r);
+  for (const l of flow) out.push(`**${esc(l.label)}:** ${esc(l.text)}  `);
+  if (flow.length) out.push("");
   if (opts.brief) return out.join("\n").trimEnd() + "\n";
 
   if (r.mode === "log") {

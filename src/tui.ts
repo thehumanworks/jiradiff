@@ -649,7 +649,7 @@ export class Viewer {
         this.p,
         [
           [
-            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · !n needs attention",
+            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · T slow for its column, no change · !n needs attention",
             "muted",
           ],
         ],

@@ -1,6 +1,8 @@
 // Terminal output, optionally coloured.
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
+import { usualPhrase } from "../flow.ts";
+import { fastPhrase } from "../flowreport.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
@@ -40,19 +42,57 @@ export function summaryLine(r: Report): string {
   if (s.leftScope) parts.push(`${s.leftScope} left`);
   if (s.comments) parts.push(plural(s.comments, "comment"));
   if (s.stalled) parts.push(`${s.stalled} stalled`);
+  if (s.slow) parts.push(`${s.slow} slow`);
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
 }
 
-/** "and 12 more stalled" lines for the stalled issues a display copy left out (see trimStalled). */
+/** "and 12 more stalled" (and "slow") lines for the issues a display copy left out (see trimStalled). */
 export function stalledMoreLines(r: Report): string[] {
-  return Object.entries(r.stalledHidden ?? {}).map(([id, n]) => {
-    const title = r.scopes.length > 1 ? ` in ${r.scopes.find((s) => s.id === id)?.title ?? id}` : "";
-    return `and ${n} more stalled${title} (the ${STALLED_SHOWN} longest are listed; JSON has all)`;
-  });
+  const lines = (hidden: Record<string, number> | undefined, what: string, which: string): string[] =>
+    Object.entries(hidden ?? {}).map(([id, n]) => {
+      const title = r.scopes.length > 1 ? ` in ${r.scopes.find((s) => s.id === id)?.title ?? id}` : "";
+      return `and ${n} more ${what}${title} (the ${STALLED_SHOWN} ${which} are listed; JSON has all)`;
+    });
+  return [...lines(r.slowHidden, "slow", "slowest"), ...lines(r.stalledHidden, "stalled", "longest")];
 }
 
-/** Scope header counts: new, done, joined, left, stalled. */
+/** Fast passes shown per scope in printed outputs. */
+export const FAST_SHOWN = 5;
+
+/**
+ * The flow section, a line or two per scope: the usual time per in-progress column from the
+ * cards done in the history, and the cards that passed a column quickly in the window. Nothing
+ * without a history read.
+ */
+export function flowLines(r: Report): Array<{ label: string; text: string }> {
+  const out: Array<{ label: string; text: string }> = [];
+  for (const f of r.flow ?? []) {
+    const title = r.scopes.length > 1 ? ` · ${r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId}` : "";
+    const cols = f.columns.map((c) =>
+      c.enough && c.p25Seconds !== null && c.p75Seconds !== null
+        ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds })} (${plural(c.n, "card")})`
+        : `${c.column} not enough history (${c.n} of ${f.minCards} done cards)`,
+    );
+    const head = `cards done in the last ${historyLength(f.historyDays)}${f.truncated ? `, ${f.issuesRead} cards read (cut at --history-max)` : ""}`;
+    out.push({ label: `Flow${title}`, text: `${head}: ${cols.length ? cols.join(" · ") : "not enough history"}` });
+    if (f.fast.length) {
+      const shown = f.fast.slice(0, FAST_SHOWN).map((c) => `${c.issueKey} ${fastPhrase(c)}`);
+      const more = f.fast.length > FAST_SHOWN ? ` · and ${f.fast.length - FAST_SHOWN} more (JSON has all)` : "";
+      out.push({ label: "Passed quickly", text: `${shown.join(" · ")}${more}` });
+    }
+  }
+  return out;
+}
+
+/** "12w", "10d", "36h": the history length in its largest whole unit. */
+export function historyLength(days: number): string {
+  if (days >= 7 && Number.isInteger(days / 7)) return `${days / 7}w`;
+  if (Number.isInteger(days)) return `${days}d`;
+  return formatDuration(days * 86_400_000);
+}
+
+/** Scope header counts: new, done, joined, left, stalled, slow. */
 export function scopeExtras(s: ScopeSummary): string[] {
   return [
     s.newIssues ? `${s.newIssues} new` : "",
@@ -60,6 +100,7 @@ export function scopeExtras(s: ScopeSummary): string[] {
     s.joinedScope ? `${s.joinedScope} joined` : "",
     s.leftScope ? `${s.leftScope} left` : "",
     s.stalled ? `${s.stalled} stalled` : "",
+    s.slow ? `${s.slow} slow` : "",
   ].filter(Boolean);
 }
 
@@ -128,6 +169,8 @@ function issueBlock(
   lines.push(`    ${p.dim(`${facts} · ${d.url}`)}`);
   const stalled = d.attention.find((a) => a.code === "stalled");
   if (stalled) lines.push(`    ${p.cyan("Stalled".padEnd(nameWidth))} ${stalled.message}`);
+  const slow = d.attention.find((a) => a.code === "slow_for_column");
+  if (slow) lines.push(`    ${p.cyan("Slow".padEnd(nameWidth))} ${slow.message}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
     const label = (c.edited ? "Comment edited" : "Comment").padEnd(nameWidth);
@@ -155,6 +198,9 @@ export function renderText(report: Report, opts: TextOptions): string {
     }
     for (const l of stalledMoreLines(r)) out.push(`  ${p.dim(l)}`);
   }
+  const flow = flowLines(r);
+  if (flow.length) out.push("");
+  for (const l of flow) out.push(`${p.bold(l.label)}  ${p.dim(l.text)}`);
 
   if (opts.brief) return out.join("\n");
 

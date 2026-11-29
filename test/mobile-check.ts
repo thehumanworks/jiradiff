@@ -14,7 +14,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderHtml } from "../src/render/html.ts";
-import { H, T0, hist, human, issue, item } from "./helpers.ts";
+import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue } from "./sample.ts";
 
 type Page = any;
@@ -39,8 +39,11 @@ function sampleHtml(): string {
         summary: "Rate-limit the public search API so that one client cannot starve the others during peak hours",
         url: "https://example.atlassian.net/browse/ABC-105",
         status: { id: "3", name: "Review", category: "indeterminate" },
+        created: T0 - 9 * 24 * H,
         priority: { id: "2", name: "High" },
         histories: [
+          hist(T0 - 8 * 24 * H, [statusItem("1", "2")], human("Bob Ray")),
+          hist(T0 - 20 * H, [statusItem("2", "3")], human("Bob Ray")),
           hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
           hist(
             T0 + 11 * H,
@@ -58,6 +61,7 @@ function sampleHtml(): string {
       stalledIssue(),
     ],
     { stalledDays: 5 },
+    true,
   );
   // A long column name: in the column header and in the move chips of the cards that left or entered it.
   r.scopes[0]!.columns![1]!.name = "In Progress (waiting for the security and compliance review)";

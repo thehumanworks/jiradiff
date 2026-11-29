@@ -31,8 +31,11 @@ export interface Hunk {
   notes: string[];
 }
 
-/** N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity, nothing changed). */
-export type Letter = "N" | "M" | "J" | "L" | "S";
+/**
+ * N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity,
+ * nothing changed), T slow (listed for its time in its column, nothing changed).
+ */
+export type Letter = "N" | "M" | "J" | "L" | "S" | "T";
 
 export interface IssueView {
   diff: IssueDiff;
@@ -243,7 +246,9 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
     (h ? h.notes : notes).push(sanitize(a.message, true));
   }
   const letter: Letter = d.unchanged
-    ? "S"
+    ? d.stalled
+      ? "S"
+      : "T"
     : d.isNew
       ? "N"
       : d.leftScopeIds.length
@@ -424,7 +429,14 @@ function hunkLines(p: Painter, h: Hunk, o: LayoutOptions): string[] {
   return out;
 }
 
-export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL", S: "attn" };
+export const LETTER_ROLE: Record<Letter, Role> = {
+  N: "letterN",
+  M: "letterM",
+  J: "letterJ",
+  L: "letterL",
+  S: "attn",
+  T: "attn",
+};
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */
 export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[] {

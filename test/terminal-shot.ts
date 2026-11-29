@@ -9,7 +9,7 @@
 import { parseArgs } from "node:util";
 import { Painter } from "../src/render/ansi.ts";
 import { Viewer, type ViewMode } from "../src/tui.ts";
-import { H, T0, hist, human, issue, item } from "./helpers.ts";
+import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport, stalledIssue } from "./sample.ts";
 
 const { values: o, positionals } = parseArgs({
@@ -41,13 +41,17 @@ const report = sampleReport(
       summary: "Rate-limit the public search API",
       url: "https://example.atlassian.net/browse/ABC-105",
       status: { id: "3", name: "Review", category: "indeterminate" },
+      created: T0 - 9 * 24 * H,
       histories: [
+        hist(T0 - 8 * 24 * H, [statusItem("1", "2")], human("Bob Ray")),
+        hist(T0 - 20 * H, [statusItem("2", "3")], human("Bob Ray")),
         hist(T0 + 10 * H, [item("priority", "3", "2", { fromText: "Medium", toText: "High" })], human("Bob Ray")),
       ],
     }),
     stalledIssue(),
   ],
   { stalledDays: 5 },
+  true,
 );
 const extras = { counts: new Map([["board:1", [5, 7, 4, 12]]]), cards: new Map(), warnings: [] };
 const viewer = new Viewer(report, new Painter("truecolor", theme), {

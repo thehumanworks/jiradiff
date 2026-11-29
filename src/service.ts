@@ -147,10 +147,11 @@ export interface Settings {
 export const DEFAULT_STALLED_DAYS = 5;
 
 /**
- * Whether the diff reads the history (see `collectHistory`). Off until a part of the report uses
- * it, so that the read costs nothing yet; `load` callers can also ask for it with `needsHistory`.
+ * Whether the diff reads the history (see `collectHistory`) for its flow verdicts (slow_for_column,
+ * passed quickly). It is skipped with --history 0, or when the pseudo-field `slow` is not selected;
+ * `load` callers can also ask for it, or not, with `needsHistory`.
  */
-export const HISTORY_IN_DIFF = false;
+export const HISTORY_IN_DIFF = true;
 
 const HISTORY_MIN_MS = 3_600_000;
 const HISTORY_MAX_MS = 10 * 365 * 86_400_000;
@@ -298,7 +299,7 @@ export interface Loaded {
 }
 
 export interface LoadOptions {
-  /** Read the history (when --history is not 0). Default: `HISTORY_IN_DIFF`. */
+  /** Read the history (when --history is not 0). Default: `HISTORY_IN_DIFF`, when the fields select `slow`. */
   needsHistory?: boolean;
   /** serve keeps the history in memory between reports. */
   historyCache?: HistoryCache;
@@ -352,7 +353,7 @@ export async function load(
   warnings.push(...collected.warnings);
 
   let history: ScopeHistory[] | undefined;
-  if ((opts.needsHistory ?? HISTORY_IN_DIFF) && settings.history > 0) {
+  if ((opts.needsHistory ?? (HISTORY_IN_DIFF && selector(PSEUDO_FIELDS.slow))) && settings.history > 0) {
     const h = await collectHistory(
       client,
       scopes,
@@ -424,7 +425,7 @@ export interface LoadedReport {
   settings: Settings;
   /** Fetches what the board view needs: counts per column, or every card with --all-cards. */
   boardExtras: () => Promise<BoardExtras>;
-  /** The history read per scope, when it ran (see `Loaded.history`). Not in the report yet. */
+  /** The history read per scope, when it ran (see `Loaded.history`); the report's `flow` is built from it. */
   history?: ScopeHistory[];
 }
 
@@ -444,6 +445,7 @@ export async function loadReport(
     warnings: l.warnings,
     fields: { include: l.settings.include, exclude: l.settings.exclude },
     now: l.now,
+    history: l.history,
   });
   const boardExtras = async (): Promise<BoardExtras> => {
     const extras = await collectBoardExtras(l.client, l.scopes, {
@@ -464,7 +466,7 @@ export async function runChangedFields(
   log: (s: string) => void,
   makeClient?: ClientFactory,
 ): Promise<Listing> {
-  const l = await load(args, config, log, makeClient);
+  const l = await load(args, config, log, makeClient, { needsHistory: false });
   type Stat = {
     field: string;
     fieldId: string | null;

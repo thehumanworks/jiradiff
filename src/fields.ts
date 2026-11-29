@@ -40,6 +40,8 @@ export const PSEUDO_FIELDS = {
   scope: { key: "scope", name: "Scope", group: "workflow" as FieldGroup },
   /** The "stalled" attention rule: in-progress issues with no activity for --stalled-days. */
   stalled: { key: "stalled", name: "Stalled", group: "workflow" as FieldGroup },
+  /** The flow verdicts: the "slow_for_column" rule and the cards that passed a column quickly (needs --history). */
+  slow: { key: "slow", name: "Slow", group: "workflow" as FieldGroup },
 };
 
 export function norm(s: string | undefined | null): string {
