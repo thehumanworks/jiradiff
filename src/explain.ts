@@ -756,14 +756,15 @@ export function explainText(e: CardExplanation): string {
   if (f) {
     if (f.method === "none") L.push(`forecast none | ${cell(f.note)}`);
     else {
-      const later = (t: number | null): string =>
-        t !== null ? at(t) : f.laterThanAt === null ? "-" : `later than ${at(f.laterThanAt)}`;
+      // An unknown percentile: the earliest it can be, with the open look-alikes at their time seen open.
+      const later = (t: number | null, low: number | null): string =>
+        t !== null ? at(t) : low === null ? "-" : `at least ${at(low)}`;
       const from =
         f.method === "rough"
           ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dh(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`
           : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted || f.backInToDo ? "started in the history" : `still open ${dh(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
       L.push(
-        `forecast p50 ${later(f.p50At)} | p85 ${later(f.p85At)} | ${from}${f.notStarted ? " | not started: as if work started now" : f.backInToDo ? ` | back in ${cell(f.column)}: as if work started again now` : ""}`,
+        `forecast p50 ${later(f.p50At, f.p50LowAt)} | p85 ${later(f.p85At, f.p85LowAt)} | ${from}${f.notStarted ? " | not started: as if work started now" : f.backInToDo ? ` | back in ${cell(f.column)}: as if work started again now` : ""}`,
       );
     }
     if (f.due)
@@ -789,7 +790,8 @@ const TIME_KEYS = new Set([
   "p50At",
   "p85At",
   "laterThanAt",
-  "knownUntilAt",
+  "p50LowAt",
+  "p85LowAt",
   "dueAt",
 ]);
 

@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
-import { baseline } from "../../src/flow.ts";
+import { baseline, type ToDone } from "../../src/flow.ts";
 import { type DueRiskKind, dueRisk, type Forecast, forecastCard } from "../../src/forecast.ts";
 import type { ChangeHistory, IssueRecord } from "../../src/types.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "../helpers.ts";
@@ -63,6 +63,11 @@ function checkShape(f: Forecast, now: number): void {
     expect(f.laterThanAt!).toBeGreaterThanOrEqual(now);
     if (f.p50At !== null) expect(f.p50At).toBeLessThanOrEqual(f.laterThanAt!);
   }
+  // A lower bound exactly where its percentile is unknown, never before now, in order.
+  expect(f.p50LowAt === null).toBe(f.p50At !== null);
+  expect(f.p85LowAt === null).toBe(f.p85At !== null);
+  for (const t of [f.p50LowAt, f.p85LowAt]) if (t !== null) expect(t).toBeGreaterThanOrEqual(now);
+  if (f.p50LowAt !== null && f.p85LowAt !== null) expect(f.p50LowAt).toBeLessThanOrEqual(f.p85LowAt);
   expect(f.elapsedSeconds).toBeGreaterThanOrEqual(0);
 }
 
@@ -108,6 +113,27 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
       expect(g.stillOpen).toBe(f.stillOpen + 1);
       expect(later(g.p50At)).toBeGreaterThanOrEqual(later(f.p50At));
       expect(later(g.p85At)).toBeGreaterThanOrEqual(later(f.p85At));
+    }
+
+    // Each still-open look-alike done exactly when it was last seen open: the percentiles become
+    // known and equal the former lower bounds (by construction: the same values, interpolated alike).
+    if (f.method === "look_alike" && f.stillOpen > 0) {
+      const toDo = f.notStarted || f.backInToDo;
+      const e = toDo ? 0 : f.elapsedSeconds;
+      const looks = (x: ToDone): boolean =>
+        x.toDoneSeconds === null &&
+        x.issueId !== target.id &&
+        (x.openSeconds ?? 0) >= e &&
+        b.until - (x.openSeconds ?? 0) * 1000 + e * 1000 > b.since;
+      const finish = (list: ToDone[]): ToDone[] =>
+        list.map((x) => (looks(x) ? { issueId: x.issueId, staySeconds: 0, toDoneSeconds: x.openSeconds! } : x));
+      const b3 = toDo
+        ? { ...b, startToDone: finish(b.startToDone) }
+        : { ...b, toDone: new Map([...b.toDone, [f.column, finish(b.toDone.get(f.column) ?? [])]]) };
+      const h = forecastCard(target, b3, columns, NOW, statuses)!;
+      expect([h.method, h.stillOpen, h.lookAlikes]).toEqual(["look_alike", 0, f.lookAlikes + f.stillOpen]);
+      if (f.p50At === null) expect(h.p50At).toBe(f.p50LowAt);
+      if (f.p85At === null) expect(h.p85At).toBe(f.p85LowAt);
     }
 
     // A later due day never gives a higher risk.
