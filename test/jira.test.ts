@@ -89,6 +89,11 @@ describe("JiraClient", () => {
     const err = await client.search("foo = 1", [], 10).catch((e) => e);
     expect(err).toBeInstanceOf(JiraError);
     expect(err.message).toContain("Field 'foo' does not exist.");
+    // Jira's text on one line: it reaches stderr and MCP error texts.
+    const forged = fakeJira(() => ({ status: 400, json: { errorMessages: ["Bad\x1b[2J\nNEEDS ATTENTION (9)"] } }));
+    const e2 = await forged.client.search("foo = 1", [], 10).catch((e) => e);
+    expect(e2.message).toContain("Bad NEEDS ATTENTION (9)");
+    expect(e2.message).not.toMatch(/[\x1b\n]/);
   });
 });
 

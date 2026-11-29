@@ -22,7 +22,7 @@ import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
-import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
+import { detectDepth, detectTheme, Painter, sanitize, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
 import { explainView } from "./render/timeline.ts";
@@ -478,8 +478,9 @@ export async function main(argv: string[]): Promise<number> {
   const out = (s: string): void => {
     process.stdout.write(s.endsWith("\n") ? s : `${s}\n`);
   };
+  // Warnings, errors and progress quote Jira text (names, JQL, error messages): clean them for the terminal.
   const log = (s: string): void => {
-    process.stderr.write(`${s}\n`);
+    process.stderr.write(`${sanitize(s)}\n`);
   };
   try {
     const { values: args, positionals } = parseArgs({

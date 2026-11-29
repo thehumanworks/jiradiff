@@ -351,16 +351,35 @@ export function fit(s: string, w: number): string {
 }
 
 /**
- * Remove what could break or take over the terminal: escape sequences and control characters.
- * Tabs become two spaces. With `oneLine`, line breaks become spaces too.
+ * Characters that reorder or hide text without showing: bidi controls (U+061C, U+200E/F,
+ * U+202A–E, U+2066–9), zero-width space, word joiner and invisible operators (U+200B,
+ * U+2060–4), U+180E, U+FEFF and interlinear annotation (U+FFF9–B). Zero-width joiner and
+ * non-joiner (U+200C/D) stay: emoji and some scripts need them, and they hide nothing.
+ */
+const INVISIBLE = /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u180e\ufeff\ufff9-\ufffb]/gu;
+// Tag characters (U+E0000–7F), which can spell text no one sees, except in the three RGI
+// subdivision flags (England, Scotland, Wales).
+const TAGS =
+  /(\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f})|[\u{e0000}-\u{e007f}]/gu;
+
+/**
+ * Remove what could break or take over the terminal: escape sequences, control characters and
+ * characters that reorder or hide text (INVISIBLE, TAGS). An escape string that is not ended
+ * stops at the line break, so it cannot take the lines after it. Tabs become two spaces; CR, CR LF, NEL
+ * (U+0085) and U+2028/9 become line breaks. With `oneLine`, line breaks become spaces too.
  */
 export function sanitize(s: string, oneLine = false): string {
   let t = s
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+    // OSC, DCS, SOS, PM and APC strings, to BEL or ST (or the end of the line).
+    .replace(/\x1b[\]PX^_][^\x07\x1b\n\r\x85\u2028\u2029]*(?:\x07|\x1b\\)?/g, "")
     .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
-    .replace(/\r\n?/g, "\n")
+    // Other escape sequences: ESC, intermediates, a final byte.
+    .replace(/\x1b[ -/]*[0-~]/g, "")
+    .replace(/\r\n?|[\x85\u2028\u2029]/g, "\n")
     .replace(/\t/g, "  ")
-    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "")
+    .replace(INVISIBLE, "")
+    .replace(TAGS, (_m, flag: string | undefined) => flag ?? "");
   if (oneLine) t = t.replace(/\s*\n\s*/g, " ");
   return t;
 }

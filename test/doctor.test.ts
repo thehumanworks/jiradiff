@@ -231,7 +231,8 @@ describe("jiradiff doctor", () => {
               `O'Brien's filter "SecretLabel" is invalid`,
               "« SecretProject » n'existe pas",
             ],
-            errors: { jql: "SecretUnquoted is not a user" },
+            // With C1, bidi and tag characters, which --raw-errors must not print.
+            errors: { jql: "SecretUnquoted is not a user\x9b2J\u202e\u{e0041}" },
           },
         };
       if (p === "/rest/api/3/issueLinkType")
@@ -282,11 +283,18 @@ describe("jiradiff doctor", () => {
     // --raw-errors: Jira's text in full, and the last line says to read it before sharing.
     const raw = await run(errorsFrom, {}, true);
     expect(byId(raw)["board-jql"]!.detail).toContain(`O'Brien's filter "SecretLabel" is invalid; « SecretProject »`);
-    expect(byId(raw)["board-jql"]!.detail).toContain("jql: SecretUnquoted is not a user");
+    expect(byId(raw)["board-jql"]!.detail).toContain("jql: SecretUnquoted is not a user2J");
+    expect(byId(raw)["board-jql"]!.detail).not.toMatch(/[\x80-\x9f\u202e\u{e0041}]/u);
     expect(renderDoctorText(raw, new Painter("none"))).toMatch(
       /may contain names from your Jira\. Read this output before you share it\.$/,
     );
     expect(JSON.parse(renderDoctorJson(raw)).rawErrors).toBe(true);
+
+    // A cut text never splits a character in two: here an emoji at the cut of the zone name.
+    const zone = await run((_m, p) =>
+      p === "/rest/api/3/myself" ? { json: { accountId: "acc-1", timeZone: `${"a".repeat(58)}😀bb` } } : undefined,
+    );
+    expect(byId(zone).timezone!.detail).toBe(`The profile time zone "${"a".repeat(58)}…" is not a known IANA zone`);
   });
 
   test("the guard refuses writes, other paths and dot segments before fetching, and no retry", async () => {

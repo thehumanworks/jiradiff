@@ -449,9 +449,9 @@ export class McpServer {
       return { content: (Array.isArray(out) ? out : [out]).map((t) => ({ type: "text", text: t })) };
     } catch (err) {
       if (err instanceof UsageError || err instanceof JiraError || err instanceof NotFoundError)
-        return { content: [{ type: "text", text: err.message }], isError: true };
+        return { content: [{ type: "text", text: sanitize(err.message) }], isError: true };
       return {
-        content: [{ type: "text", text: `jiradiff error: ${(err as Error).message ?? String(err)}` }],
+        content: [{ type: "text", text: `jiradiff error: ${sanitize((err as Error).message ?? String(err))}` }],
         isError: true,
       };
     }
