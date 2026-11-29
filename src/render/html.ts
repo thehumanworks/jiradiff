@@ -9,6 +9,14 @@
 import { createHash } from "node:crypto";
 import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
+import {
+  REWORK_CARDS_SHOWN,
+  reworkHeading,
+  reworkLabel,
+  reworkParts,
+  reworkShown,
+  type ScopeRework,
+} from "../rework.ts";
 import type { Seg } from "../textdiff.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
@@ -348,7 +356,14 @@ function flowSection(r: Report, flowHref?: string): string {
   const unjudged = r.flow.flatMap((f) =>
     f.dueJudged === false ? [`<p class="muted">${scopeTitle(f.scopeId)}Due dates: ${DUE_NOT_JUDGED}</p>`] : [],
   );
-  const compare = r.flow.flatMap((f) => (f.compare ? [compareBlock(f.compare, scopeTitle(f.scopeId))] : []));
+  const compare = r.flow.flatMap((f) =>
+    f.compare
+      ? [
+          compareBlock(f.compare, scopeTitle(f.scopeId)),
+          ...(f.rework ? [reworkBlock(f.rework, scopeTitle(f.scopeId), link)] : []),
+        ]
+      : [],
+  );
   const out = [
     ...(due.length ? [`<h2>Due dates</h2>`, ...due] : []),
     ...(compare.length ? [`<h2>Compared with before</h2>`, ...compare] : []),
@@ -442,6 +457,27 @@ function compareBlock(c: ScopeTrend, title: string): string {
     usual ? `<p class="cmp-f"><b>No notable change:</b> ${esc(usual, true)}</p>` : "",
     tooFew ? `<p class="cmp-f"><b>Too few to show a drop:</b> ${esc(tooFew, true)}</p>` : "",
     notEnough ? `<p class="cmp-f"><b>Not enough history:</b> ${esc(notEnough, true)}</p>` : "",
+  ].join("");
+}
+
+/** Rework for one scope: the heading, then a row per column with moves back and one for reopened cards, their keys linked. */
+function reworkBlock(w: ScopeRework, title: string, link: (c: { issueKey: string; url: string }) => string): string {
+  const { rows, more } = reworkShown(w);
+  const items = rows.map((r) => {
+    const keys = r.cards
+      .slice(0, REWORK_CARDS_SHOWN)
+      .map((c) => `${link(c)}${c.moves > 1 ? ` ×${c.moves}` : ""}`)
+      .join(", ");
+    const extra = r.cards.length > REWORK_CARDS_SHOWN ? `, and ${r.cards.length - REWORK_CARDS_SHOWN} more` : "";
+    const [now, verdict] = reworkParts(r);
+    const cls = r.verdict === "higher" ? ` class="attn"` : r.verdict === "lower" ? ` class="chg"` : "";
+    return `<li${cls}><span><b>${esc(reworkLabel(r), true)}</b> ${esc(now, true)}${keys ? `: ${keys}${esc(extra, true)}` : ""}${esc(verdict, true)}</span></li>`;
+  });
+  if (more)
+    items.push(`<li class="muted">Back from ${esc(`and ${plural(more, "more column")} (JSON has all)`, true)}</li>`);
+  return [
+    `<p class="cmp-h">${title}Rework: ${esc(reworkHeading(w), true)}</p>`,
+    items.length ? `<ul class="cmp">${items.join("")}</ul>` : "",
   ].join("");
 }
 

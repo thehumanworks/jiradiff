@@ -16,6 +16,7 @@ import {
 } from "./flow.ts";
 import type { DueRiskKind, ForecastMethod } from "./forecast.ts";
 import { formatElapsed } from "./time.ts";
+import type { ScopeRework } from "./rework.ts";
 import type { ScopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
 import type { Clock } from "./workingtime.ts";
@@ -89,6 +90,8 @@ export interface ScopeFlow {
   fast: FlowCard[];
   /** Compared with before: this window against earlier windows of the same length (see trend.ts). Set by the report. */
   compare?: ScopeTrend;
+  /** Rework: moves back per column and reopened done cards, against the same earlier windows (see rework.ts). Set by the report. */
+  rework?: ScopeRework;
   /**
    * Due dates: the open cards with a due date this scope judges (its primary cards), with their
    * forecast and the risk to the due date, most at risk first (see `compareDue`). Set by the

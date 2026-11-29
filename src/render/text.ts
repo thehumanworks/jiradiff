@@ -4,6 +4,7 @@ import type { FieldChange, IssueDiff } from "../diff.ts";
 import { usualPhrase } from "../flow.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import type { DueRiskKind } from "../forecast.ts";
+import { reworkHeading, reworkLabel, reworkShown, type ScopeRework } from "../rework.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
@@ -179,6 +180,7 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
     const title = r.scopes.length > 1 ? ` · ${r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId}` : "";
     out.push(...dueLines(f, title));
     if (f.compare) out.push(...compareLines(f.compare, title));
+    if (f.rework) out.push(...reworkLines(f.rework, title));
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
         ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }, dayOf(r)).replace(/^usual /, "")} (${plural(c.n, "card")})`
@@ -246,6 +248,24 @@ export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
     ),
     ...(usual ? [{ label: "No notable change", text: usual }] : []),
     ...tail,
+  ];
+}
+
+/**
+ * Rework, after "Compared with before": a heading, then a line per column with moves back (the
+ * flagged ones first, at most REWORK_COLUMNS_SHOWN) and one for reopened cards; with none, the
+ * heading alone.
+ */
+export function reworkLines(w: ScopeRework, title = ""): FlowLine[] {
+  const { rows, more } = reworkShown(w);
+  const tone = (v: string): FlowLine["tone"] => (v === "higher" ? "attention" : v === "lower" ? "change" : undefined);
+  return [
+    { label: `Rework${title}`, text: reworkHeading(w) },
+    ...rows.map((r): FlowLine => {
+      const t = tone(r.verdict);
+      return { label: reworkLabel(r), text: r.text, ...(t ? { tone: t } : {}) };
+    }),
+    ...(more ? [{ label: "Back from", text: `and ${plural(more, "more column")} (JSON has all)` }] : []),
   ];
 }
 

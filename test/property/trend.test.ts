@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import * as hegel from "@hegeldev/hegel";
 import * as gs from "@hegeldev/hegel/generators";
+import { countRework, reworkEvents, scopeRework } from "../../src/rework.ts";
 import { cardEvents, countWindow, scopeTrend } from "../../src/trend.ts";
 import type { ChangeHistory, IssueRecord } from "../../src/types.ts";
 import { BOARD, H, hist, issue, STATUSES, statusItem, T0 } from "../helpers.ts";
@@ -79,3 +80,33 @@ test("shifting every time shifts the windows and changes nothing else", () =>
     expect(strip(b)).toBe(strip(a));
     expect(b.earlier.map((w) => w.until - shift)).toEqual(a.earlier.map((w) => w.until));
   }, settings(300)));
+
+test("rework: cards back never exceed cards out, nor the moves back that Compared with before counts", () =>
+  hegel.test((tc) => {
+    const cards = drawCards(tc);
+    const until = T0 + tc.draw(gs.integers({ minValue: 0, maxValue: 4 })) * 12 * H;
+    const length = tc.draw(gs.integers({ minValue: 1, maxValue: 6 })) * 12 * H;
+    const ev = cards.map((c) => cardEvents(c, BOARD.columns, until, statuses));
+    const rw = cards.map((c) => reworkEvents(c, BOARD.columns, until, statuses));
+    const w = countRework(rw, until - length, until, ["In Progress", "Review"]);
+    const t = countWindow(ev, until - length, until);
+    if (w.columns === null) return; // a gap may hide a move: unknown
+    const back = rw.flatMap((c) => c.out.filter((o) => o.back && o.at > until - length && o.at <= until));
+    for (const c of w.columns) expect(c.count).toBeLessThanOrEqual(c.of);
+    expect(w.columns.reduce((n, c) => n + c.count, 0)).toBeLessThanOrEqual(back.length);
+    expect(back.length).toBeLessThanOrEqual(t.movedBack);
+    expect(w.reopened!.count).toBeLessThanOrEqual(Math.min(w.reopened!.of, t.reopened));
+    // The report's rows agree with the window counts.
+    const trend = scopeTrend(cards, BOARD.columns, {
+      since: until - length,
+      until,
+      historySince: until - 12 * 7 * D,
+      truncated: false,
+      statuses,
+    });
+    const r = scopeRework(cards, BOARD.columns, trend, statuses);
+    for (const c of w.columns) {
+      const row = r.columns.find((x) => x.column === c.column)!;
+      expect([row.count, row.of, row.cards.length]).toEqual([c.count, c.of, c.count]);
+    }
+  }, settings(500)));

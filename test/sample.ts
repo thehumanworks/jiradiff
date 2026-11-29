@@ -153,7 +153,8 @@ export function dueCards(): IssueRecord[] {
 /**
  * For previews of "Compared with before", history only: 5 to 8 cards done on each of the 83 days
  * before the window (start to done 1 to 3 days), and none in the window. Against the same weekday
- * before, the window then has fewer done, fewer started and less in progress than usual.
+ * before, the window then has fewer done, fewer started and less in progress than usual. Every
+ * third day one card goes back from Review to In Progress once before it is done (rework).
  */
 export function trendCards(): IssueRecord[] {
   const out: IssueRecord[] = [];
@@ -174,6 +175,9 @@ export function trendCards(): IssueRecord[] {
           histories: [
             hist(doneAt - cycle, [statusItem("1", "2")]),
             hist(doneAt - cycle / 3, [statusItem("2", "3")]),
+            ...(j === 1 && day % 3 === 0
+              ? [hist(doneAt - cycle / 4, [statusItem("3", "2")]), hist(doneAt - cycle / 6, [statusItem("2", "3")])]
+              : []),
             hist(doneAt, [statusItem("3", "4")]),
           ],
         }),
@@ -181,6 +185,29 @@ export function trendCards(): IssueRecord[] {
     }
   }
   return out;
+}
+
+/**
+ * For previews of rework, history only: 4 cards that went back from Review to In Progress in the
+ * window (and are still there), so that with trendCards, Back from Review is more than usual.
+ */
+export function reworkCards(): IssueRecord[] {
+  return [0, 1, 2, 3].map((i) => {
+    const id = 2001 + i;
+    return issue({
+      id: String(id),
+      key: `ABC-${id}`,
+      summary: `Reworked card ${id}`,
+      url: `https://example.atlassian.net/browse/ABC-${id}`,
+      status: { id: "2", name: "In Progress", category: "indeterminate" },
+      created: T0 - 5 * 24 * H,
+      histories: [
+        hist(T0 - 30 * H, [statusItem("1", "2")]),
+        hist(T0 - 24 * H + i * H, [statusItem("2", "3")]),
+        hist(T0 + (2 + i) * H, [statusItem("3", "2")]),
+      ],
+    });
+  });
 }
 
 /**

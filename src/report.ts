@@ -19,6 +19,7 @@ import {
 } from "./flowreport.ts";
 import type { Baseline } from "./flow.ts";
 import { scopeTitle } from "./scope.ts";
+import { scopeRework } from "./rework.ts";
 import { scopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope } from "./types.ts";
 import { clockOf, type WorkingJson, workingJson } from "./workingtime.ts";
@@ -249,19 +250,18 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   for (const r of results) for (const i of r.h.issues) if (!firstHistory.has(i.id)) firstHistory.set(i.id, r.scope.id);
   const primary = (i: IssueRecord): string | undefined => byIssueId.get(i.id)?.primaryScopeId ?? firstHistory.get(i.id);
   return results.map(({ flow, scope, h }) => {
-    const compare = scopeTrend(
-      h.issues.filter((i) => primary(i) === scope.id),
-      scope.columns?.length ? scope.columns : undefined,
-      {
-        since: ctx.since,
-        until: ctx.until,
-        historySince: h.since,
-        truncated: h.truncated,
-        ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
-        statuses: ctx.statuses,
-        ...clock,
-      },
-    );
+    const mineH = h.issues.filter((i) => primary(i) === scope.id);
+    const columns = scope.columns?.length ? scope.columns : undefined;
+    const compare = scopeTrend(mineH, columns, {
+      since: ctx.since,
+      until: ctx.until,
+      historySince: h.since,
+      truncated: h.truncated,
+      ...(h.completeSince !== undefined ? { completeSince: h.completeSince } : {}),
+      statuses: ctx.statuses,
+      ...clock,
+    });
+    const rework = scopeRework(mineH, columns, compare, ctx.statuses);
     const named = (c: FlowCard): FlowCard => {
       const d = byKey.get(c.issueKey);
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
@@ -278,6 +278,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       slow: flow.slow.filter(mine).map(named),
       fast: flow.fast.filter(mine).map(named),
       compare,
+      rework,
       ...(dueCards ? { due: dueCards } : {}),
       ...(unjudged ? { dueJudged: false as const } : {}),
     };

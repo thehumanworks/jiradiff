@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
-import { dueLines, renderText } from "../src/render/text.ts";
+import { dueLines, flowLines, renderText } from "../src/render/text.ts";
 import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
@@ -9,8 +9,9 @@ import { renderHtml } from "../src/render/html.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
+import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -265,6 +266,47 @@ describe("renderers", () => {
     expect(new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 40).join("\n")).toContain(
       `Done  `,
     );
+    // Rework, after Compared with before, in every output.
+    const back = "1 of 2 that left (50%): ABC-103; usual 0% to 17%: no notable change";
+    expect(ctext).toContain(
+      `\nRework  cards that went back to an earlier column, and done cards reopened, in the last 24h, against 11 earlier windows; usual = lowest to highest share\nBack from Review  ${back}\nFlow  `,
+    );
+    expect(renderMarkdown(c, { brief: true, textLines: 4 })).toContain(`**Back from Review:** ${back}`);
+    expect(chtml).toContain(
+      `<li><span><b>Back from Review</b> 1 of 2 that left (50%): <a href="#issue-ABC-103"><code>ABC-103</code></a>; usual 0% to 17%`,
+    );
+    for (const s of [
+      renderBoards(c, plain, { width: 160, brief: true }),
+      renderVisual(c, plain, { width: 160, split: true, brief: true, context: 2, maxRows: 30 }),
+      new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 60).join("\n"),
+    ])
+      expect(s).toContain(`Back from Review  ${back}`);
+    const rj = JSON.parse(renderJson(c)).flow[0].rework;
+    expect(rj.columns[0]).toMatchObject({ column: "Review", count: 1, of: 2, share: 0.5, verdict: "usual" });
+    expect(rj.earlier).toHaveLength(11);
+    expect(rj.earlier[0]).toMatchObject({ since: expect.stringMatching(/^2026-/), reopened: { of: 7 } });
+    // More rework than usual: in the attention tone, first.
+    const more = sampleReport([stalledIssue()], { stalledDays: 5 }, true, [...trendCards(), ...reworkCards()]);
+    const flagged =
+      "5 of 6 that left (83%): ABC-103, ABC-2001, ABC-2002, ABC-2003, ABC-2004; usual 0% to 17%: more than usual";
+    expect(renderText(more, { color: false, brief: true, textLines: 4, width: 300 })).toContain(
+      `\nBack from Review  ${flagged}\n`,
+    );
+    expect(flowLines(more).find((l) => l.label === "Back from Review")?.tone).toBe("attention");
+    expect(renderHtml(more, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<li class="attn"><span><b>Back from Review</b> 5 of 6 that left (83%): <a href="#issue-ABC-103">`,
+    );
+    // Working time changes durations, never the counts.
+    const worked = sampleReport(
+      [stalledIssue()],
+      {
+        stalledDays: 5,
+        working: { days: parseWorkingDays("mon-fri"), hours: parseWorkingHours("9-17"), timezone: "UTC" },
+      },
+      true,
+      trendCards(),
+    );
+    expect(JSON.parse(renderJson(worked)).flow[0].rework).toEqual(rj);
     // The plain sample's history is thin (a card done every few days): done and started are too few to show a drop.
     const thinText = renderText(r, { color: false, brief: true, textLines: 4, width: 300 });
     expect(thinText).toContain(
