@@ -107,6 +107,7 @@ test("column stats: percentiles are ordered and within the range; a longer time 
       minCards: 10,
       columns: [s],
       toDone: new Map(),
+      startToDone: [],
     };
     const time = (sec: number): ColumnTime => ({
       column: "Review",
