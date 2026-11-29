@@ -153,6 +153,28 @@ describe("scope comparison", () => {
     );
     expect(foldedUsual(thin)).not.toMatch(/done|started/);
     expect(thin.measures.find((m) => m.measure === "reopened")).not.toHaveProperty("tooFewToShowDrop");
+    // Exactly 3 earlier: 3 - 3 = 0 could still be flagged lower, so no note.
+    const three = scopeTrend(
+      [
+        ...Array.from({ length: 11 }, (_, k) => doneAt(`T${k}`, T0 + D / 2 - (k + 1) * WEEK_MS, 3)).flat(),
+        ...doneAt("N", T0 + D / 2, 3),
+      ],
+      BOARD.columns,
+      opts,
+    );
+    expect(done(three)).toMatchObject({ verdict: "usual" });
+    expect(done(three)).not.toHaveProperty("tooFewToShowDrop");
+    // Started higher, with its lowest earlier window under 3: a flag, no note.
+    const busy = ["P1", "P2", "P3"].map((k) => card(k, [[T0 + H, "1", "2"]]));
+    const up = scopeTrend(
+      [...Array.from({ length: 11 }, (_, k) => doneAt(`T${k}`, T0 + D / 2 - (k + 1) * WEEK_MS, 2)).flat(), ...busy],
+      BOARD.columns,
+      opts,
+    );
+    const started = up.measures.find((m) => m.measure === "started")!;
+    expect(started).toMatchObject({ value: 3, verdict: "higher" });
+    expect(started).not.toHaveProperty("tooFewToShowDrop");
+    expect(foldedTooFew(up)).toMatch(/^done 0 \(usual 2\): too few/);
   });
 
   test("a window shorter than a day, or a short or cut history, gives no verdict", () => {

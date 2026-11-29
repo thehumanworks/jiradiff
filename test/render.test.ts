@@ -264,6 +264,19 @@ describe("renderers", () => {
     expect(new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 40).join("\n")).toContain(
       `Done  `,
     );
+    // The plain sample's history is thin (a card done every few days): done and started are too few to show a drop.
+    const thinText = renderText(r, { color: false, brief: true, textLines: 4, width: 300 });
+    expect(thinText).toContain(
+      "\nToo few to show a drop  done 1 (usual 0 to 1) · started 0 (usual 0 to 1): too few cards per 24h to show a drop; compare 7d for a trend\n",
+    );
+    expect(thinText).toMatch(/\. No notable change: reopened 0 \(usual 0\) · moved back 1 \(usual 0\) · in progress/);
+    expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(
+      "<b>Too few to show a drop:</b> done 1 (usual 0 to 1)",
+    );
+    const week = sampleReport([stalledIssue()], { stalledDays: 5, since: T0 + 24 * H - 7 * 24 * H }, true);
+    expect(renderText(week, { color: false, brief: true, textLines: 4, width: 300 })).toContain(
+      "too few cards per 7d to show a drop; compare a longer window for a trend",
+    );
     // Without a history: no flow section and no change to the daily diff.
     const none = renderText(sampleReport(), { color: false, brief: false, textLines: 4, width: 160 });
     expect(none).not.toMatch(/Flow|Passed quickly|slow/);

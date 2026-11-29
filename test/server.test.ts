@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import {
   argsFromQuery,
   controlsHtml,
+  explainForm,
+  MAX_CACHED,
   queryFromArgs,
   scopeKey,
   serve,
@@ -10,12 +12,15 @@ import {
   type Backend,
   type Running,
 } from "../src/server.ts";
-import { UsageError, type DiffArgs } from "../src/service.ts";
+import { explainText } from "../src/explain.ts";
+import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
+import { sampleExplanation } from "./explain-sample.ts";
 import { formatDateTime } from "../src/time.ts";
 import { sampleReport, trendCards } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
+const explainCalls: Array<[string, DiffArgs]> = [];
 const backend: Backend = {
   async report(args) {
     calls.push(args);
@@ -27,6 +32,13 @@ const backend: Backend = {
   },
   async lookup(command) {
     return { command };
+  },
+  async explain(key, args) {
+    explainCalls.push([key, args]);
+    if (key === "APP-999") throw new NotFoundError("APP-999 does not exist, or the API user cannot see it.");
+    if (key === "OPS-1") throw new UsageError("OPS-1 is not in Team board (board 42).");
+    if (key === "FLAKY-1" && explainCalls.filter(([k]) => k === key).length === 1) throw new Error("Jira hiccup");
+    return { explanation: sampleExplanation(), tz: "UTC", warnings: ["capped <b>"] };
   },
   async pickers() {
     return {
@@ -137,6 +149,13 @@ describe("access", () => {
     const page = await (await get("/?board=trend", cookie)).text();
     const styles = [...page.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!);
     expect(styles.length).toBe(2);
+    // The explain page too: its one style element is hashed, and it has no script.
+    const explain = await get("/explain?key=APP-311&board=42", cookie);
+    expect(explain.headers.get("content-security-policy")).toBe(csp);
+    const xp = await explain.text();
+    styles.push(...[...xp.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
+    expect(styles.length).toBe(3);
+    expect(xp).not.toContain("<script");
     for (const css of styles)
       expect(styleSrc).toContain(`'sha256-${createHash("sha256").update(css).digest("base64")}'`);
   });
@@ -186,6 +205,74 @@ describe("pages and API", () => {
     await get("/api/diff?board=cache-me", bearer);
     await get("/api/diff?board=cache-me", bearer);
     expect(calls.length - before).toBe(1);
+  });
+});
+
+describe("explain", () => {
+  test("report keys link to the explanation with the scope, not the window; the page is a heat map within the CSP", async () => {
+    const report = await (await get("/?board=42&since=last-visit&history=8w", cookie)).text();
+    expect(report).toContain('<a class="key" href="/explain?key=ABC-101&amp;board=42&amp;history=8w"');
+    const r = await get("/explain?key=app-311&board=42&history=8w", cookie);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-security-policy")).toContain("script-src");
+    const html = await r.text();
+    expect(explainCalls.at(-1)).toEqual(["APP-311", expect.objectContaining({ board: ["42"], history: "8w" })]);
+    expect(html).toContain("<h2>Where the time went</h2>");
+    expect(html).toMatch(/<rect [^>]*class="h4"><title>Review: Tue 17 Nov 14:02/);
+    expect(html).toContain('href="/?board=42&amp;history=8w">Back to the report</a>');
+    expect(html).toContain('<input type="hidden" name="board" value="42">');
+    expect(html).toContain("capped &lt;b&gt;");
+    expect(html).not.toContain("<script");
+  });
+
+  test("API: JSON by default, the agent text with format=text, and the error shapes", async () => {
+    const j = await get("/api/explain?key=APP-311&board=42", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    expect(await j.json()).toMatchObject({ schemaVersion: 1, key: "APP-311", warnings: ["capped <b>"] });
+    const text = await get("/api/explain?key=APP-311&board=42&format=text", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    // The text for agents byte for byte, then the warnings as lines.
+    expect(await text.text()).toBe(`${explainText(sampleExplanation())}warning capped <b>\n`);
+    const missing = await get("/api/explain?key=APP-999&board=42", bearer);
+    expect([missing.status, await missing.json()]).toEqual([
+      404,
+      { error: "APP-999 does not exist, or the API user cannot see it." },
+    ]);
+    expect((await get("/api/explain?key=OPS-1&board=42", bearer)).status).toBe(400);
+    expect((await (await get("/api/explain?board=42", bearer)).json()).error).toContain("Give the issue key");
+    expect((await get("/api/explain?key=APP-311&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/explain?key=APP-311")).status).toBe(401);
+    const page = await get("/explain?key=APP-999&board=42", cookie);
+    expect(page.status).toBe(404);
+    expect(await page.text()).toContain("APP-999 does not exist");
+    expect((await get("/explain", cookie)).status).toBe(400);
+  });
+
+  test("the cache: another zone is another question; a failure is not kept", async () => {
+    const count = (): number => explainCalls.filter(([k]) => k === "APP-77").length;
+    await get("/api/explain?key=APP-77&board=42&tz=UTC", bearer);
+    await get("/api/explain?key=app-77&board=42&tz=UTC", bearer);
+    expect(count()).toBe(1);
+    await get("/api/explain?key=APP-77&board=42&tz=Europe/Berlin", bearer);
+    expect(count()).toBe(2);
+    expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(500);
+    expect((await get("/api/explain?key=FLAKY-1&board=42", bearer)).status).toBe(200);
+    // At most MAX_CACHED answers are kept: one more drops the oldest, within the cache time too.
+    const asked = (key: string): number => explainCalls.filter(([k]) => k === key).length;
+    for (let i = 0; i <= MAX_CACHED; i++) await get(`/api/explain?key=CAP-${i}&board=42`, bearer);
+    await get(`/api/explain?key=CAP-${MAX_CACHED}&board=42`, bearer);
+    expect(asked(`CAP-${MAX_CACHED}`)).toBe(1);
+    await get("/api/explain?key=CAP-1&board=42", bearer);
+    expect(asked("CAP-1")).toBe(1);
+    await get("/api/explain?key=CAP-0&board=42", bearer);
+    expect(asked("CAP-0")).toBe(2);
+  });
+
+  test("the key form keeps the scope and escapes the key", () => {
+    const form = explainForm(`"><script>x</script>`, new URLSearchParams("board=42&key=old&tz=UTC"));
+    expect(form).toContain('value="&quot;&gt;&lt;script&gt;x&lt;/script&gt;"');
+    expect(form).not.toContain("<script>");
+    expect(form).toContain('<input type="hidden" name="board" value="42"><input type="hidden" name="tz" value="UTC">');
   });
 });
 

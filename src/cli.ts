@@ -25,8 +25,10 @@ import { renderMarkdown } from "./render/markdown.ts";
 import { detectDepth, detectTheme, Painter, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
+import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
 import { runViewer } from "./tui.ts";
+import { HistoryCache } from "./collect.ts";
 import { McpServer, runMcpStdio } from "./mcp.ts";
 import { newToken, queryFromArgs, serve, startLink } from "./server.ts";
 import { didYouMean, suggest } from "./suggest.ts";
@@ -52,7 +54,7 @@ Usage
                                           --raw-errors shows Jira's error texts
                                           in full (may name your data; read
                                           before sharing)
-  jiradiff explain <KEY> [scope] [--until <time>] [-o text|json]
+  jiradiff explain <KEY> [scope] [--until <time>] [-o visual|text|json]
                                           Where one card's time went in its
                                           current cycle: time per column vs
                                           the usual time, moves back, and
@@ -147,6 +149,10 @@ Explain a card (jiradiff explain)
   and what Jira cannot tell. -o json gives the same as JSON. A condition
   is named as the main one only when it covers 40% of the time since the
   card started; conditions overlap, so their shares can exceed 100%.
+  On a terminal it draws the card's path instead (-o visual): each visit
+  on one time axis, coloured by its column's share of the time, the
+  conditions as bands, and each column's total against the usual range.
+  -o text forces the text for agents; in a pipe it is the default.
 
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
@@ -326,13 +332,25 @@ async function runExplain(
   out: (s: string) => void,
   log: (s: string) => void,
 ): Promise<void> {
-  const format = (args.format ?? "text").toLowerCase();
-  if (!["text", "txt", "json"].includes(format))
-    throw new UsageError(`explain prints text or json; --format ${args.format} is for the diff.`);
+  // On a terminal, the picture for people; in a pipe (or with -o text), the text for agents.
+  const isTTY = Boolean(process.stdout.isTTY);
+  const format = (args.format ?? (isTTY ? "visual" : "text")).toLowerCase();
+  if (!["text", "txt", "json", "visual"].includes(format))
+    throw new UsageError(`explain prints text, visual or json; --format ${args.format} is for the diff.`);
   if (rest.length !== 1) throw new UsageError("explain takes one issue key: jiradiff explain APP-311 -b 42.");
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(40, positiveInt(args.width, "--width", 120));
   const { explanation, tz, warnings } = await loadExplanation(rest[0]!, args, config, log);
   if (format === "json") return out(explainJson(explanation, tz, warnings));
   for (const w of warnings) log(`Warning: ${w}`);
+  if (format === "visual") {
+    const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    const asNow = !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now";
+    return out(
+      `${explainView(explanation, painter, { width: width ?? (process.stdout.columns || 100), tz, asNow }).join("\n")}\n`,
+    );
+  }
   out(explainText(explanation));
 }
 
@@ -393,12 +411,26 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   const extras = await boardExtras();
   const split = settings.display === "split" ? true : settings.display === "unified" ? false : null;
   const maxRows = positiveInt(args["text-lines"], "--text-lines", 400);
+  // The e key: one card's explanation at the window's end, with the history kept between cards.
+  // Nothing is logged while the viewer owns the screen.
+  const historyCache = new HistoryCache();
   await runViewer(report, new Painter(detectDepth(colorMode, true), theme), {
     split,
     context: 3,
     maxRows: Math.max(1, maxRows),
     mode: settings.display === "board" ? "board" : "diff",
     extras,
+    explain: async (key) => ({
+      ...(await loadExplanation(
+        key,
+        { ...args, until: args.until ?? new Date(report.window.until).toISOString() },
+        config,
+        () => {},
+        undefined,
+        { historyCache },
+      )),
+      asNow: !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now",
+    }),
   });
   for (const w of report.warnings) log(`Warning: ${w}`);
 }

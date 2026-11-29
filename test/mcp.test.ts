@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JiraClient, type FetchLike } from "../src/jira.ts";
-import { McpServer, PROTOCOL_VERSIONS, TOOLS, diffArgsFrom } from "../src/mcp.ts";
+import { diffArgsFrom, explainToolText, McpServer, PROTOCOL_VERSIONS, TOOLS } from "../src/mcp.ts";
 
 const server = (): McpServer =>
   new McpServer({
@@ -51,6 +51,7 @@ describe("MCP protocol", () => {
     const r = (await server().handle({ jsonrpc: "2.0", id: 5, method: "tools/list" })) as any;
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
+      "jira_explain",
       "list_boards",
       "list_filters",
       "list_projects",
@@ -195,6 +196,16 @@ describe("MCP jira_diff with a history", () => {
       if (path === "/rest/api/3/myself") return json({ accountId: "me", timeZone: "UTC" });
       if (path === "/rest/api/3/status") return json(["1", "2", "3"].map(status));
       if (path === "/rest/api/3/search/jql") {
+        if (String(body.jql).includes('key = "ABC-50"'))
+          return json({
+            issues: [
+              {
+                id: "50",
+                key: "ABC-50",
+                fields: { summary: "Card 50", status: status("2"), created: iso(now - 40 * 24 * H) },
+              },
+            ],
+          });
         if (!String(body.jql).includes("CHANGED AFTER")) return json({ issues: [] });
         return json({
           issues: cards.map((c) => ({
@@ -208,6 +219,7 @@ describe("MCP jira_diff with a history", () => {
         return json({
           issueChangeLogs: cards.map((c) => ({ issueId: c.id, changeHistories: c.logs })),
         });
+      if (path.startsWith("/rest/api/3/issue/ABC-404")) return new Response("{}", { status: 404 });
       return json([]);
     };
     const s = new McpServer({
@@ -242,6 +254,33 @@ describe("MCP jira_diff with a history", () => {
     expect(text).toContain(
       "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d 4h to 1d 13h (10 cards)",
     );
+    // jira_explain: the text for agents by default, JSON on request, from the cached history.
+    const explain = async (args: Record<string, unknown>) =>
+      ((await call(s, "jira_explain", { jql: ["project = ABC"], ...args })) as any).result;
+    calls.length = 0;
+    const agentText = (await explain({ key: "abc-50" })).content[0].text;
+    expect(agentText).toStartWith("card ABC-50 | Card 50 |");
+    expect(agentText).toMatch(/^verdict slow \| In Progress 10d 0h vs usual /m);
+    expect(calls.filter((c) => c === "/rest/api/3/changelog/bulkfetch")).toEqual([]); // the history is reused
+    const asJson = JSON.parse((await explain({ key: "ABC-50", format: "json" })).content[0].text);
+    expect(asJson).toMatchObject({ schemaVersion: 1, key: "ABC-50", verdict: { kind: "slow" }, warnings: [] });
+    const missing = await explain({ key: "ABC-404" });
+    expect([missing.isError, missing.content[0].text]).toEqual([
+      true,
+      "ABC-404 does not exist, or the API user cannot see it.",
+    ]);
+    expect((await explain({})).content[0].text).toContain("jira_explain needs key");
+    expect((await explain({ key: "ABC-50", format: "board" })).isError).toBe(true);
+    // Warnings follow in a second block, one line each, without terminal escapes.
+    expect(explainToolText("card\n", [])).toBe("card\n");
+    const warned = explainToolText("card\n", ["a \x1b[2J\x1b]8;;http://x\x07b", "c"]);
+    expect(warned[0]).toBe("card\n");
+    const lines = (warned[1] as string).split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toStartWith("warning a ");
+    expect(lines[1]).toBe("warning c");
+    for (const l of lines) expect(l).not.toMatch(/[\x00-\x1f\x7f]/);
+
     // --history 0: no history read, no flow.
     calls.length = 0;
     expect(JSON.parse(await run({ history: "0" })).flow).toBeUndefined();

@@ -5,6 +5,8 @@
 //
 //   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
 //   GET  /api/diff            the same report as JSON (the --format json shape)
+//   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
+//   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -18,14 +20,19 @@ import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
+import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
+import { sanitize } from "./render/ansi.ts";
+import { renderExplainPage } from "./render/explainhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import type { Report } from "./report.ts";
 import {
+  NotFoundError,
   UsageError,
   envClient,
   isLastVisit,
+  loadExplanation,
   loadReport,
   runLookup,
   settingsFrom,
@@ -45,6 +52,14 @@ export interface Backend {
   report(args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }>;
   lookup(command: string, args: DiffArgs, rest: string[]): Promise<unknown>;
   pickers(): Promise<Pickers>;
+  /** One card's explanation (`jiradiff explain`). Without it, the server reads Jira for it. */
+  explain?(key: string, args: DiffArgs): Promise<Explained>;
+}
+
+export interface Explained {
+  explanation: CardExplanation;
+  tz: string;
+  warnings: string[];
 }
 
 export interface ServeOptions {
@@ -66,6 +81,8 @@ export interface ServeOptions {
 const COOKIE = "jiradiff_token";
 const LOOKUPS = ["boards", "filters", "projects", "versions", "statuses", "users", "fields", "views", "rules"];
 const MAX_BODY = 1_000_000;
+/** Reports and explanations kept in memory at most. */
+export const MAX_CACHED = 100;
 
 /** A random access token, for when none is given. */
 export function newToken(): string {
@@ -143,6 +160,31 @@ export function queryFromArgs(a: DiffArgs): URLSearchParams {
   one("history", a.history);
   one("historyMax", a["history-max"]);
   return q;
+}
+
+/**
+ * The options an explanation uses: the scope, --until, the zone and the history. The window's
+ * start does not matter to it (and since=last-visit works only for the report).
+ */
+export function explainArgs(a: DiffArgs): DiffArgs {
+  return {
+    board: a.board,
+    filter: a.filter,
+    project: a.project,
+    jql: a.jql,
+    where: a.where,
+    view: a.view,
+    until: a.until ?? a.to,
+    tz: a.tz,
+    history: a.history,
+    "history-max": a["history-max"],
+  };
+}
+
+/** The query of an explanation's page or API address: the key, then the options it uses. */
+export function explainQuery(key: string, a: DiffArgs): string {
+  const q = queryFromArgs(explainArgs(a));
+  return `key=${encodeURIComponent(key)}${q.toString() ? `&${q}` : ""}`;
 }
 
 /** The link `jiradiff serve` prints: the options as a query, then the token, encoded so any token survives. */
@@ -225,6 +267,9 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache:
       const { report, boardExtras } = await loadReport(args, o.config, log, makeClient, { historyCache });
       const extras = report.mode === "net" ? await boardExtras() : undefined;
       return { report, extras };
+    },
+    explain(key, args) {
+      return loadExplanation(key, args, o.config, log, makeClient, { historyCache });
     },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
@@ -315,7 +360,7 @@ export function controlsHtml(a: DiffArgs, p: Pickers | null, views: string[], op
 
 interface Cached {
   at: number;
-  value: Promise<{ report: Report; extras?: BoardExtras }>;
+  value: Promise<unknown>;
 }
 
 /** A tiny limiter: at most `n` reports are computed at the same time, to spare Jira. */
@@ -403,22 +448,36 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       typeof body === "string" ? body : JSON.stringify(body, null, 2),
     );
 
-  const report = (args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }> => {
-    const key = JSON.stringify(args);
+  /** The same question within the cache time is answered from memory; at most two run at a time. */
+  const memo = <T>(key: string, run: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key);
     const age = hit ? Date.now() - hit.at : -1;
     // A negative age means the clock went back: the entry's age is unknown, so it is not reused.
-    if (hit && age >= 0 && age < ttl) return hit.value;
-    const value = limit(() => backend.report(args));
+    if (hit && age >= 0 && age < ttl) return hit.value as Promise<T>;
+    const value = limit(run);
     cache.set(key, { at: Date.now(), value });
     value.catch(() => cache.delete(key));
-    if (cache.size > 100) {
+    if (cache.size > MAX_CACHED) {
       for (const [k, v] of cache) {
         const a = Date.now() - v.at;
         if (a < 0 || a >= ttl) cache.delete(k);
       }
+      // Callers choose the keys (any issue key): within the cache time too, the oldest go first.
+      for (const k of cache.keys()) {
+        if (cache.size <= MAX_CACHED) break;
+        cache.delete(k);
+      }
     }
     return value;
+  };
+  const report = (args: DiffArgs): Promise<{ report: Report; extras?: BoardExtras }> =>
+    memo(JSON.stringify(args), () => backend.report(args));
+  const explain = (key: string, args: DiffArgs): Promise<Explained> => {
+    const a = explainArgs(args);
+    const k = key.trim().toUpperCase();
+    return memo(JSON.stringify(["explain", k, a]), () =>
+      backend.explain ? backend.explain(k, a) : loadExplanation(k, a, o.config, log, o.makeClient, { historyCache }),
+    );
   };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
@@ -427,6 +486,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
   };
   const failure = (err: unknown): { status: number; message: string } => {
     if (err instanceof UsageError) return { status: 400, message: err.message };
+    if (err instanceof NotFoundError) return { status: 404, message: err.message };
     if (err instanceof JiraError) return { status: 502, message: `Jira: ${err.message}` };
     log(`serve: ${(err as Error).stack ?? String(err)}`);
     return { status: 500, message: `Something went wrong: ${(err as Error).message ?? String(err)}` };
@@ -494,6 +554,29 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/explain") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "json").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use json or text.`);
+          const key = q.get("key")?.trim();
+          if (!key) throw new UsageError("Give the issue key: /api/explain?key=APP-311&board=42.");
+          const x = await explain(key, argsFromQuery(q));
+          // The text for agents, then any warnings as "warning ..." lines (as jira_explain's second block).
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              explainText(x.explanation) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
+          return json(res, 200, explainJson(x.explanation, x.tz, x.warnings));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (api) {
         const name = url.pathname.slice(5);
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
@@ -508,6 +591,41 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         } catch (err) {
           const f = failure(err);
           return json(res, f.status, { error: f.message });
+        }
+      }
+
+      if (url.pathname === "/explain") {
+        const q = url.searchParams;
+        const args = argsFromQuery(q);
+        const key = q.get("key")?.trim() ?? "";
+        const form = explainForm(key, q);
+        try {
+          if (!key) throw new UsageError("Give the issue key of the card to explain, e.g. APP-311.");
+          const x = await explain(key, args);
+          const scope = queryFromArgs(explainArgs(args)).toString();
+          return html(
+            res,
+            200,
+            renderExplainPage(x.explanation, {
+              tz: x.tz,
+              asNow: !(args.until ?? "").trim() || args.until!.trim().toLowerCase() === "now",
+              warnings: x.warnings,
+              reportHref: scope ? `/?${scope}` : "/",
+              apiHref: `/api/explain?${explainQuery(x.explanation.key, args)}`,
+              controls: form,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: where the time went",
+              controls: form,
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p>`,
+            }),
+          );
         }
       }
 
@@ -614,6 +732,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           brief: false,
           extras,
           controls: note + controlsHtml(args, p, views, false),
+          explainHref: (key) => `/explain?${explainQuery(key, args)}`,
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
@@ -633,6 +752,15 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       if (!res.headersSent) send(res, f.status, "text/plain; charset=utf-8", `${f.message}\n`);
     }
   };
+}
+
+/** The small form on the explain page: another key, with the same scope and options. */
+export function explainForm(key: string, q: URLSearchParams): string {
+  const keep = [...q]
+    .filter(([k, v]) => k !== "key" && v && /^[A-Za-z]+$/.test(k))
+    .map(([k, v]) => `<input type="hidden" name="${esc(k, true)}" value="${esc(v, true)}">`)
+    .join("");
+  return `<form class="xp-key" method="get" action="/explain">${keep}<label>Issue key<input name="key" value="${esc(key, true)}" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="APP-311"></label><button type="submit">Explain</button></form>`;
 }
 
 function hostOf(origin: string): string | null {

@@ -8,15 +8,18 @@ import { HistoryCache } from "./collect.ts";
 import { fieldCatalogListing, viewsListing, type Listing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
-import { Painter } from "./render/ansi.ts";
+import { Painter, sanitize } from "./render/ansi.ts";
 import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
+import { explainJson, explainText } from "./explain.ts";
 import {
+  NotFoundError,
   UsageError,
   envClient,
   hasScopeArgs,
+  loadExplanation,
   loadReport,
   runChangedFields,
   runLookup,
@@ -38,6 +41,11 @@ export interface McpOptions {
   log?: (s: string) => void;
   /** The flow history per scope, kept between calls. Default: a new one per server. */
   historyCache?: HistoryCache;
+}
+
+/** jira_explain's text: the text for agents, then its warnings, sanitised, in a second text block. */
+export function explainToolText(body: string, warnings: string[]): string | string[] {
+  return warnings.length ? [body, warnings.map((w) => `warning ${sanitize(w, true)}`).join("\n")] : body;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -129,6 +137,37 @@ export const TOOLS: Tool[] = [
           description: "Card limit per scope for the history (default 3000).",
         },
       },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "jira_explain",
+    title: "Where one card's time went",
+    description:
+      "Explains one card's current cycle from its full changelog, against the usual time per column on its scope (the done cards of the history, default 12 weeks): " +
+      "the time in each column over all visits with the usual range and a verdict (slow, fast, usual, unknown), the visits in time order (columns[].spans), moves back, " +
+      "and the time while flagged, in a blocked status, blocked by a link or unassigned, with who and when. A condition is named as the main one only when it covers 40% of the elapsed time; " +
+      "it says 'while', never 'because'. Read-only. " +
+      "format=text (default) is compact text for agents: a fixed line order, 'key value' pairs and '|' columns, UTC times, durations in d and h. " +
+      "format=json gives the same with ISO times in the time zone and timeline spans for drawing. " +
+      "Give the scope that holds the card (boards, filters, projects, jql or view).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: str("The issue key, e.g. APP-311."),
+        ...SCOPE,
+        until: str("Explain the card as it was at this time. Same formats as jira_diff's until. Default: now."),
+        timezone: WINDOW.timezone,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        history: str("How far back the usual times go, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
+      required: ["key"],
       additionalProperties: false,
     },
     annotations: READ_ONLY,
@@ -340,7 +379,8 @@ export class McpServer {
             serverInfo: { name: "jiradiff", title: "Jira diff", version: VERSION },
             instructions:
               "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
-              "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names.",
+              "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
+              "jira_explain KEY (with the scope) tells where one card's time went.",
           });
         }
         case "ping":
@@ -373,9 +413,10 @@ export class McpServer {
     const tool = TOOLS.find((t) => t.name === name);
     if (!tool) throw new RpcError(-32602, `Unknown tool: ${name}. Tools: ${TOOLS.map((t) => t.name).join(", ")}.`);
     try {
-      return { content: [{ type: "text", text: await this.run(name, args) }] };
+      const out = await this.run(name, args);
+      return { content: (Array.isArray(out) ? out : [out]).map((t) => ({ type: "text", text: t })) };
     } catch (err) {
-      if (err instanceof UsageError || err instanceof JiraError)
+      if (err instanceof UsageError || err instanceof JiraError || err instanceof NotFoundError)
         return { content: [{ type: "text", text: err.message }], isError: true };
       return {
         content: [{ type: "text", text: `jiradiff error: ${(err as Error).message ?? String(err)}` }],
@@ -384,7 +425,8 @@ export class McpServer {
     }
   }
 
-  private async run(name: string, a: Json): Promise<string> {
+  /** A tool's text; a list is several text blocks (the text for agents, then its warnings). */
+  private async run(name: string, a: Json): Promise<string | string[]> {
     const config = this.o.config;
     const lookup = async (command: string, args: DiffArgs, rest: string[] = []): Promise<string> => {
       const l = await runLookup(command, args, rest, this.log, this.makeClient);
@@ -425,6 +467,24 @@ export class McpServer {
           null,
           2,
         );
+      }
+      case "jira_explain": {
+        const key = text(a.key);
+        if (!key) throw new UsageError("jira_explain needs key, the issue key, e.g. APP-311.");
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const { explanation, tz, warnings } = await loadExplanation(
+          key,
+          diffArgsFrom(a),
+          config,
+          this.log,
+          this.makeClient,
+          {
+            historyCache: this.historyCache,
+          },
+        );
+        if (format === "json") return explainJson(explanation, tz, warnings);
+        return explainToolText(explainText(explanation), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);
