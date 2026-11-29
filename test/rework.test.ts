@@ -218,6 +218,8 @@ describe("the flag rule", () => {
       high: 0.6667,
       windows: 3,
     });
+    // An even number of windows: the mean of the two middle shares (1/3 and 1/2).
+    expect(judgeShare({ count: 1, of: 3 }, [...thirds, { count: 1, of: 2 }]).usual!.median).toBe(0.4167);
   });
   test("needs 6 earlier windows with a card, and a card now", () => {
     const five = six(1, 10).slice(1);
@@ -273,6 +275,25 @@ describe("the report", () => {
     expect(r.columns[0]!.text).toContain("; not enough history (the history holds 2 earlier 24h windows");
     expect(reworkHeading(r)).toContain("not compared (not enough history)");
     expect(report(weeks(4, 10, 5)).columns[0]!.reason).toBe("5 earlier windows with a card leaving Review; 6 needed");
+    // Reopened twice in a 7d window: one card, two moves; 2 earlier windows with a card done.
+    const twice = report(
+      [
+        card("A", [
+          [T0 - 5 * D, "3", "4"],
+          [T0 - 3 * D, "4", "2"],
+          [T0 - 2 * D, "2", "4"],
+          [T0, "4", "2"],
+        ]),
+        card("B", [[T0 - 8 * D, "3", "4"]]),
+        card("C", [[T0 - 15 * D, "3", "4"]]),
+      ],
+      12,
+      T0 - 6 * D,
+    );
+    expect(twice.reopened!.cards[0]!.moves).toBe(2);
+    expect(twice.reopened!.text).toBe(
+      "1 of 1 done or reopened (100%): A ×2; not enough history (2 earlier windows with a card done or reopened; 6 needed)",
+    );
     expect(report(weeks(4, 10, 1)).columns[0]!.reason).toBe("1 earlier window with a card leaving Review; 6 needed");
     const nothing = report(weeks(0, 0));
     expect(nothing.columns.map((c) => c.reason)).toEqual([
