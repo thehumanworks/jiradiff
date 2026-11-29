@@ -2,7 +2,8 @@
 
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import { usualPhrase } from "../flow.ts";
-import { fastPhrase } from "../flowreport.ts";
+import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
+import type { DueRiskKind } from "../forecast.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
@@ -56,22 +57,103 @@ export function summaryLine(r: Report): string {
   if (s.comments) parts.push(plural(s.comments, "comment"));
   if (s.stalled) parts.push(`${s.stalled} stalled`);
   if (s.slow) parts.push(`${s.slow} slow`);
+  if (s.dueAtRisk) parts.push(`${s.dueAtRisk} due at risk`);
   parts.push(`${s.attention} need attention`);
   return parts.join(" · ");
 }
 
-/** "and 12 more stalled" (and "slow") lines for the issues a display copy left out (see trimStalled). */
-export function stalledMoreLines(r: Report): string[] {
+/** "and 12 more stalled" (and "slow", "overdue or at risk") lines for the issues a display copy left out (see trimStalled). */
+export function stalledMoreLines(r: Report, due = true): string[] {
   const lines = (hidden: Record<string, number> | undefined, what: string, which: string): string[] =>
     Object.entries(hidden ?? {}).map(([id, n]) => {
       const title = r.scopes.length > 1 ? ` in ${r.scopes.find((s) => s.id === id)?.title ?? id}` : "";
       return `and ${n} more ${what}${title} (the ${STALLED_SHOWN} ${which} are listed; JSON has all)`;
     });
-  return [...lines(r.slowHidden, "slow", "slowest"), ...lines(r.stalledHidden, "stalled", "longest")];
+  return [
+    ...(due ? lines(r.dueHidden, "overdue or at risk", "most at risk") : []),
+    ...lines(r.slowHidden, "slow", "slowest"),
+    ...lines(r.stalledHidden, "stalled", "longest"),
+  ];
 }
 
-/** Fast passes shown per scope in printed outputs. */
+/** Fast passes shown per scope in printed outputs; also the cards shown per due-date group. */
 export const FAST_SHOWN = 5;
+/** Keys shown on a folded due-date line (on track, unknown). */
+export const DUE_KEYS_SHOWN = 10;
+
+const DUE_LABEL: Record<DueRiskKind, string> = {
+  overdue: "Overdue",
+  likely_late: "Likely late",
+  at_risk: "At risk",
+  on_track: "On track",
+  unknown: "Unknown",
+};
+
+/** A scope's due dates by risk, in the order shown: overdue, likely late, at risk (listed), on track, unknown (folded). Empty groups left out. */
+export function dueGroups(
+  f: ScopeFlow,
+): Array<{ risk: DueRiskKind; label: string; folded: boolean; cards: DueCard[] }> {
+  const order: DueRiskKind[] = ["overdue", "likely_late", "at_risk", "on_track", "unknown"];
+  return order
+    .map((risk) => ({
+      risk,
+      label: `${DUE_LABEL[risk]} (${(f.due ?? []).filter((c) => c.risk === risk).length})`,
+      folded: risk === "on_track" || risk === "unknown",
+      cards: (f.due ?? []).filter((c) => c.risk === risk),
+    }))
+    .filter((g) => g.cards.length);
+}
+
+/** The flow section's line for a past window with open cards that have a due date. */
+export const DUE_NOT_JUDGED = "judged only for a window that ends now";
+
+/** Keys shown per risk when due dates at risk are folded (brief outputs). */
+export const DUE_FOLDED_KEYS = 5;
+
+/**
+ * Brief outputs: the due_date_at_risk items folded to one line per risk, most at risk first,
+ * with the count and the first keys: "Overdue (80)  ABC-1, ABC-2, …, and 75 more (JSON has all)".
+ * Empty without such items. Pass the untrimmed report: a trimmed one has left some out.
+ */
+export function dueFolded(r: Report): Array<{ label: string; text: string; count: number }> {
+  const items = r.attention.filter((a) => a.code === "due_date_at_risk");
+  return (["overdue", "likely_late", "at_risk"] as const).flatMap((risk) => {
+    const keys = items.filter((a) => a.risk === risk).map((a) => a.issueKey);
+    if (!keys.length) return [];
+    const text = keys.slice(0, DUE_FOLDED_KEYS).join(", ") + moreThan(keys.length, DUE_FOLDED_KEYS, ", ");
+    return [{ label: `${DUE_LABEL[risk]} (${keys.length})`, text, count: keys.length }];
+  });
+}
+
+/** "and 3 more (JSON has all)" after the first `shown` of `n`, or nothing. */
+export function moreThan(n: number, shown: number, sep = " · "): string {
+  return n > shown ? `${sep}and ${n - shown} more (JSON has all)` : "";
+}
+
+/** The due-date part of a scope's flow section: a heading, a line per risk group. Nothing when no open card has a due date. */
+export function dueLines(f: ScopeFlow, title = ""): FlowLine[] {
+  if (f.dueJudged === false) return [{ label: `Due dates${title}`, text: DUE_NOT_JUDGED }];
+  if (!f.due?.length) return [];
+  const out: FlowLine[] = [
+    {
+      label: `Due dates${title}`,
+      text: `${plural(f.due.length, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}`,
+    },
+  ];
+  for (const g of dueGroups(f)) {
+    const text = g.folded
+      ? g.cards
+          .slice(0, DUE_KEYS_SHOWN)
+          .map((c) => c.issueKey)
+          .join(", ") + moreThan(g.cards.length, DUE_KEYS_SHOWN, ", ")
+      : g.cards
+          .slice(0, FAST_SHOWN)
+          .map((c) => `${c.issueKey} ${c.message}`)
+          .join(" · ") + moreThan(g.cards.length, FAST_SHOWN);
+    out.push({ label: g.label, text, ...(g.folded ? {} : { tone: "attention" as const }) });
+  }
+  return out;
+}
 
 /**
  * The flow section, a line or two per scope: the usual time per in-progress column from the
@@ -83,6 +165,7 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
   for (const f of r.flow ?? []) {
     if (scopeId !== undefined && f.scopeId !== scopeId) continue;
     const title = r.scopes.length > 1 ? ` · ${r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId}` : "";
+    out.push(...dueLines(f, title));
     if (f.compare) out.push(...compareLines(f.compare, title));
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
@@ -93,7 +176,7 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
     out.push({ label: `Flow${title}`, text: `${head}: ${cols.length ? cols.join(" · ") : "not enough history"}` });
     if (f.fast.length) {
       const shown = f.fast.slice(0, FAST_SHOWN).map((c) => `${c.issueKey} ${fastPhrase(c)}`);
-      const more = f.fast.length > FAST_SHOWN ? ` · and ${f.fast.length - FAST_SHOWN} more (JSON has all)` : "";
+      const more = moreThan(f.fast.length, FAST_SHOWN);
       out.push({ label: "Passed quickly", text: `${shown.join(" · ")}${more}` });
     }
   }
@@ -159,7 +242,7 @@ export function historyLength(days: number): string {
   return formatDuration(days * 86_400_000);
 }
 
-/** Scope header counts: new, done, joined, left, stalled, slow. */
+/** Scope header counts: new, done, joined, left, stalled, slow, due at risk. */
 export function scopeExtras(s: ScopeSummary): string[] {
   return [
     s.newIssues ? `${s.newIssues} new` : "",
@@ -168,6 +251,7 @@ export function scopeExtras(s: ScopeSummary): string[] {
     s.leftScope ? `${s.leftScope} left` : "",
     s.stalled ? `${s.stalled} stalled` : "",
     s.slow ? `${s.slow} slow` : "",
+    s.dueAtRisk ? `${s.dueAtRisk} due at risk` : "",
   ].filter(Boolean);
 }
 
@@ -238,6 +322,8 @@ function issueBlock(
   if (stalled) lines.push(`    ${p.cyan("Stalled".padEnd(nameWidth))} ${stalled.message}`);
   const slow = d.attention.find((a) => a.code === "slow_for_column");
   if (slow) lines.push(`    ${p.cyan("Slow".padEnd(nameWidth))} ${slow.message}`);
+  const due = d.attention.find((a) => a.code === "due_date_at_risk");
+  if (due) lines.push(`    ${p.cyan("Due risk".padEnd(nameWidth))} ${due.message}`);
   if (d.flow?.verdict === "fast") lines.push(`    ${p.cyan("Passed quickly".padEnd(nameWidth))} ${fastPhrase(d.flow)}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
@@ -256,15 +342,20 @@ export function renderText(report: Report, opts: TextOptions): string {
 
   for (const w of r.warnings) out.push(p.yellow(`Warning: ${w}`));
 
+  // Brief: due dates at risk folded to a line per risk (from the untrimmed report, so the counts are whole).
+  const folded = opts.brief ? dueFolded(report) : [];
+  const listed = folded.length ? r.attention.filter((a) => a.code !== "due_date_at_risk") : r.attention;
   if (r.attention.length) {
-    out.push("", p.red(p.bold(`NEEDS ATTENTION (${r.attention.length})`)));
-    const keyWidth = Math.max(...r.attention.map((a) => a.issueKey.length));
-    for (const a of r.attention) {
+    // Every item, listed or not: the "and N more" lines (or the folded counts) say what is not listed.
+    out.push("", p.red(p.bold(`NEEDS ATTENTION (${report.attention.length})`)));
+    const keyWidth = Math.max(...listed.map((a) => a.issueKey.length), ...folded.map((f) => f.label.length));
+    for (const f of folded) out.push(`  ${p.bold(f.label.padEnd(keyWidth))}  ${f.text}`);
+    for (const a of listed) {
       out.push(
         `  ${p.bold(a.issueKey.padEnd(keyWidth))}  ${a.message}  ${p.dim(`${truncate(a.summary, 50)} · ${a.assignee ?? "Unassigned"}`)}`,
       );
     }
-    for (const l of stalledMoreLines(r)) out.push(`  ${p.dim(l)}`);
+    for (const l of stalledMoreLines(r, !folded.length)) out.push(`  ${p.dim(l)}`);
   }
   const flow = flowLines(r);
   if (flow.length) out.push("");

@@ -37,6 +37,8 @@ export interface Card {
   attention: number;
   /** The card is slow for the column it is in (see IssueDiff.flow). */
   slow?: boolean;
+  /** The card's due date is at risk: a due_date_at_risk item (overdue, likely late or at risk). */
+  due?: boolean;
   /** Index of the issue in report.issues; null for unchanged cards. */
   issue: number | null;
 }
@@ -158,12 +160,14 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       others.length ? sanitize(fields, true) : null,
       d.comments.length ? plural(d.comments.length, "comment") : null,
     ]);
+    const dueItem = d.attention.find((a) => a.code === "due_date_at_risk");
     const base = {
       key: d.key,
       summary: sanitize(d.summary, true),
       url: d.url,
       attention: d.attention.length,
       ...(d.flow?.verdict === "slow" ? { slow: true } : {}),
+      ...(dueItem ? { due: true } : {}),
       issue: i,
       back: false,
       move: null,
@@ -179,7 +183,11 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
             .replace(" to ", "–")
             .replace(/^usual /, "")
         : null;
-      const rest = [d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"];
+      const rest = [
+        dueItem ? dueNote(dueItem.message) : null,
+        d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null,
+        d.assignee ?? "Unassigned",
+      ];
       place(end, {
         ...base,
         kind: "same",
@@ -341,8 +349,9 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   const barChar = selected ? (p.on ? "▌" : ">") : c.kind === "same" ? " " : p.backgrounds ? "▌" : "│";
   const bar: Part = [barChar, selected ? "selBar" : l.bar, on];
   const attn = c.attention ? ` !${c.attention} ` : "";
-  // The ghost of a moved card is where the card was: not slow there.
-  const slow = c.slow && c.kind !== "gone" ? (attn ? " T" : " T ") : "";
+  // The ghost of a moved card is where the card was: not slow there, and not the card whose due date is at risk.
+  const marks = c.kind === "gone" ? "" : `${c.slow ? " T" : ""}${c.due ? " D" : ""}`;
+  const slow = marks && !attn ? `${marks} ` : marks;
   const keyW = Math.max(1, w - 3 - strWidth(slow) - strWidth(attn));
   const first = compose(
     p,
@@ -579,8 +588,21 @@ export function layoutBoard(p: Painter, b: BoardView, o: BoardLayoutOptions): { 
   return { lines, cards };
 }
 
-/** One line explaining the card marks. */
-export function boardLegend(p: Painter, width: number): string {
+/**
+ * A card note's due part, from the due_date_at_risk message ("due 27 Nov; half the comparable
+ * cards took until 28 Nov or later: likely late"): its risk and its due day, "likely late · due 27 Nov".
+ */
+export function dueNote(message: string): string {
+  const day = message.split(";")[0]!;
+  const risk = message.slice(Math.max(message.lastIndexOf(": "), message.lastIndexOf("; ")) + 2);
+  return `${risk} · ${day}`;
+}
+
+/** Whether a report's boards show the due-date mark (D): some card has a due_date_at_risk item. */
+export const hasDueMark = (r: Report): boolean => r.attention.some((a) => a.code === "due_date_at_risk");
+
+/** One line explaining the card marks; `due` adds the due-date mark (D). */
+export function boardLegend(p: Painter, width: number, due = false): string {
   return compose(
     p,
     [
@@ -601,6 +623,12 @@ export function boardLegend(p: Painter, width: number): string {
       ["needs attention  ", "muted"],
       ["T ", "attn"],
       ["slow", "muted"],
+      ...(due
+        ? ([
+            ["  D ", "attn"],
+            ["due", "muted"],
+          ] as Part[])
+        : []),
     ],
     width,
   );
@@ -615,11 +643,12 @@ export interface BoardRenderOptions {
 /** The report as boards, for printing. */
 export function renderBoards(report: Report, p: Painter, o: BoardRenderOptions): string {
   const r = trimStalled(report);
-  const top = renderText(r, { color: p.on, brief: true, textLines: 0, width: o.width });
+  // The untrimmed report: renderText trims it the same way, and folds due dates from all of them.
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.scopes) {
-    out.push("", scopeRule(p, r, s.id, o.width), boardLegend(p, o.width));
+    out.push("", scopeRule(p, r, s.id, o.width), boardLegend(p, o.width, hasDueMark(r)));
     const board = buildBoard(r, s.id, { extras: o.extras });
     if (board.note) out.push(compose(p, [[` ${board.note}`, "muted"]], o.width));
     out.push("", ...layoutBoard(p, board, { width: o.width }).lines);

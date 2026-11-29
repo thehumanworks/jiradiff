@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
-import { renderText } from "../src/render/text.ts";
+import { dueLines, renderText } from "../src/render/text.ts";
+import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
 import { renderHtml } from "../src/render/html.ts";
@@ -9,7 +10,7 @@ import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -279,7 +280,98 @@ describe("renderers", () => {
     );
     // Without a history: no flow section and no change to the daily diff.
     const none = renderText(sampleReport(), { color: false, brief: false, textLines: 4, width: 160 });
-    expect(none).not.toMatch(/Flow|Passed quickly|slow/);
+    expect(none).not.toMatch(/Flow|Passed quickly|slow|[Dd]ue (dates|risk|at risk)/);
     expect(JSON.parse(renderJson(sampleReport()))).not.toHaveProperty("flow");
+    expect(JSON.parse(renderJson(sampleReport())).summary).not.toHaveProperty("dueAtRisk");
+    expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toMatch(/due-h|badge due/);
+  });
+
+  test("due dates per group: 5 cards listed, then 10 keys folded, then how many more", () => {
+    const due = (risk: DueCard["risk"], n: number, from: number): DueCard[] =>
+      Array.from(
+        { length: n },
+        (_, i) => ({ issueKey: `ABC-${from + i}`, risk, message: `due ${i + 1} Dec` }) as DueCard,
+      );
+    const f = { historyDays: 84, due: [...due("overdue", 6, 1), ...due("unknown", 11, 20)] } as ScopeFlow;
+    expect(dueLines(f).map((l) => `${l.label}  ${l.text}`)).toEqual([
+      "Due dates  17 open cards with a due date, forecast from the cards done in the last 12w",
+      "Overdue (6)  ABC-1 due 1 Dec · ABC-2 due 2 Dec · ABC-3 due 3 Dec · ABC-4 due 4 Dec · ABC-5 due 5 Dec · and 1 more (JSON has all)",
+      "Unknown (11)  ABC-20, ABC-21, ABC-22, ABC-23, ABC-24, ABC-25, ABC-26, ABC-27, ABC-28, ABC-29, and 1 more (JSON has all)",
+    ]);
+  });
+
+  test("due dates show in every output: the attention items, the flow section's part, D on the board", () => {
+    const tricky = { ...dueCards()[0]!, summary: `<img src=x onerror="alert(1)">` };
+    const r = sampleReport([], { untilIsNow: true, jiraTimeZone: "UTC" }, true, [tricky, ...dueCards().slice(1)]);
+    const late = "ABC-112 due 27 Nov; half the comparable cards took until 28 Nov or later: likely late";
+    const text = renderText(r, { color: false, brief: false, textLines: 4, width: 200 });
+    expect(text).toContain("· 3 due at risk · ");
+    expect(text).toMatch(/NEEDS ATTENTION \(\d+\)\n {2}ABC-111 {2}due 24 Nov; overdue {2}/);
+    expect(text).toContain(
+      [
+        "Due dates  5 open cards with a due date, forecast from the cards done in the last 12w",
+        "Overdue (1)  ABC-111 due 24 Nov; overdue",
+        `Likely late (1)  ${late}`,
+        "At risk (1)  ABC-115 due 29 Nov; half the comparable cards took until 28 Nov or later, the slowest of them until 30 Nov or later: at risk",
+        "Unknown (2)  ABC-116, ABC-114",
+      ].join("\n"),
+    );
+    expect(text).toMatch(/Due risk +due 27 Nov; half the comparable/);
+    const md = renderMarkdown(r, { brief: false, textLines: 4 });
+    expect(md).toContain(`**Likely late (1):** ${late}`);
+    expect(md).toContain("- **Due risk:** due 24 Nov; overdue");
+    const plain = new Painter("none");
+    const board = renderBoards(r, plain, { width: 130, brief: false });
+    expect(board).toMatch(/ABC-111 +D !1\n.*\n.*\n +overdue · due 24 Nov · Bob/);
+    expect(renderBoards(r, plain, { width: 160, brief: false })).toContain("T slow  D due\n");
+    expect(renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 })).toMatch(
+      / D ABC-112 .* ! 1 {2}no change/,
+    );
+    const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });
+    expect(viewer.frame(200, 60).join("\n")).toContain(`Likely late (1)  ${late}`);
+    expect(new Viewer(r, plain, { split: null, context: 3, maxRows: 400, mode: "board" }).frame(160, 40)[1]).toContain(
+      "T slow  D due",
+    );
+    const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
+    expect(html).toContain(`<h2>Due dates</h2><p class="due-h">5 open cards with a due date`);
+    expect(html).toContain(
+      `<p class="due-g">Likely late (1)</p><ul class="due-l"><li><a href="#issue-ABC-112"><code>ABC-112</code></a> due 27 Nov; half`,
+    );
+    expect(html).toMatch(/<p class="due-f"><b>Unknown \(2\):<\/b> <a [^>]*><code>ABC-116<\/code><\/a>, /);
+    expect(html).toContain(`<span class="letter D" title="Due date at risk: no change in the window">D</span>`);
+    expect(html).toContain(`<span class="badge due" title="Due date at risk">due</span>`);
+    expect(html).toContain(`<li><b>3</b><span>due at risk</span></li>`);
+    expect(html).toContain("<style>\n.letter.D{"); // its styles only on pages that show it
+    expect(html).not.toContain("<img src=x");
+    expect(html).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+    const j = JSON.parse(renderJson(r));
+    expect(j.schemaVersion).toBe(1);
+    expect(j.summary.dueAtRisk).toBe(3);
+    expect(j.flow[0].due.map((c: { risk: string }) => c.risk)).toEqual([
+      "overdue",
+      "likely_late",
+      "at_risk",
+      "unknown",
+      "unknown",
+    ]);
+    expect(j.flow[0].due[0]).toMatchObject({
+      dueDate: "2026-11-24",
+      dueAt: "2026-11-25T00:00:00+00:00",
+      risk: "overdue",
+    });
+    expect(j.issues.find((d: { key: string }) => d.key === "ABC-112").due).toMatchObject({ risk: "likely_late" });
+    // A past window: one muted line instead, and dueJudged false.
+    const past = sampleReport([], { jiraTimeZone: "UTC" }, true, dueCards());
+    const line = "Due dates  judged only for a window that ends now";
+    expect(renderMarkdown(past, { brief: true, textLines: 4 })).toContain(
+      "**Due dates:** judged only for a window that ends now",
+    );
+    expect(renderHtml(past, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<h2>Flow</h2><p class="muted">Due dates: judged only for a window that ends now</p>`,
+    );
+    expect(new Viewer(past, plain, { split: null, context: 3, maxRows: 400 }).frame(200, 60).join("\n")).toContain(
+      line,
+    );
+    expect(JSON.parse(renderJson(past)).flow[0]).toMatchObject({ dueJudged: false });
   });
 });
