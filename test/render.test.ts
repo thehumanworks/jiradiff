@@ -1,17 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
-import { dueLines, renderText } from "../src/render/text.ts";
+import { dueLines, flowLines, renderText } from "../src/render/text.ts";
 import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
+import { reworkDetail, type ReworkRow, type ScopeRework } from "../src/rework.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
 import { cleanReport } from "../src/render/clean.ts";
-import { renderHtml } from "../src/render/html.ts";
+import { esc, renderHtml } from "../src/render/html.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
+import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { dueCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -266,6 +268,47 @@ describe("renderers", () => {
     expect(new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 40).join("\n")).toContain(
       `Done  `,
     );
+    // Rework, after Compared with before, in every output.
+    const back = "1 of 2 that left (50%): ABC-103; usual 0% to 17%: no notable change";
+    expect(ctext).toContain(
+      `\nRework  moved back or reopened, against 11 earlier windows\nBack from Review  ${back}\nFlow  `,
+    );
+    expect(renderMarkdown(c, { brief: true, textLines: 4 })).toContain(`**Back from Review:** ${back}`);
+    expect(chtml).toContain(
+      `<li><span><b>Back from Review</b> 1 of 2 that left (50%): <a href="#issue-ABC-103"><code>ABC-103</code></a>; usual 0% to 17%`,
+    );
+    for (const s of [
+      renderBoards(c, plain, { width: 160, brief: true }),
+      renderVisual(c, plain, { width: 160, split: true, brief: true, context: 2, maxRows: 30 }),
+      new Viewer(c, plain, { split: null, context: 3, maxRows: 400 }).frame(160, 60).join("\n"),
+    ])
+      expect(s).toContain(`Back from Review  ${back}`);
+    const rj = JSON.parse(renderJson(c)).flow[0].rework;
+    expect(rj.columns[0]).toMatchObject({ column: "Review", count: 1, of: 2, share: 0.5, verdict: "usual" });
+    expect(rj.earlier).toHaveLength(11);
+    expect(rj.earlier[0]).toMatchObject({ since: expect.stringMatching(/^2026-/), reopened: { of: 7 } });
+    // More rework than usual: in the attention tone, first.
+    const more = sampleReport([stalledIssue()], { stalledDays: 5 }, true, [...trendCards(), ...reworkCards()]);
+    const flagged =
+      "5 of 6 that left (83%): ABC-103, ABC-2001, ABC-2002, ABC-2003, ABC-2004; usual 0% to 17%: more than usual";
+    expect(renderText(more, { color: false, brief: true, textLines: 4, width: 300 })).toContain(
+      `\nBack from Review  ${flagged}\n`,
+    );
+    expect(flowLines(more).find((l) => l.label === "Back from Review")?.tone).toBe("attention");
+    expect(renderHtml(more, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<li class="attn"><span><b>Back from Review</b> 5 of 6 that left (83%): <a href="#issue-ABC-103">`,
+    );
+    // Working time changes durations, never the counts.
+    const worked = sampleReport(
+      [stalledIssue()],
+      {
+        stalledDays: 5,
+        working: { days: parseWorkingDays("mon-fri"), hours: parseWorkingHours("9-17"), timezone: "UTC" },
+      },
+      true,
+      trendCards(),
+    );
+    expect(JSON.parse(renderJson(worked)).flow[0].rework).toEqual(rj);
     // The plain sample's history is thin (a card done every few days): done and started are too few to show a drop.
     const thinText = renderText(r, { color: false, brief: true, textLines: 4, width: 300 });
     expect(thinText).toContain(
@@ -295,6 +338,70 @@ describe("renderers", () => {
     // No section to lead to: the label is plain text, not a link to a missing id.
     expect(noHistory).toContain(`<span class="rl">At risk</span>`);
     expect(noHistory).toContain(`<span class="rl">Changed</span>`);
+  });
+
+  test("rework rows: capped columns and keys, a bounce mark, fewer in the change tone, the scope's title", () => {
+    const base = sampleReport([stalledIssue()], { stalledDays: 5 }, true, trendCards());
+    const row = (column: string, verdict: ReworkRow["verdict"], n: number): ReworkRow => {
+      const r = {
+        column,
+        count: n,
+        of: 10,
+        share: n / 10,
+        cards: Array.from({ length: n }, (_, i) => ({
+          issueKey: `ABC-${300 + i}`,
+          url: `https://example.atlassian.net/browse/ABC-${300 + i}`,
+          moves: i === 0 ? 2 : 1,
+        })),
+        usual: { low: 0.1, median: 0.1, high: 0.1, windows: 8 },
+        verdict,
+        attention: verdict === "higher",
+        text: "",
+      };
+      return { ...r, text: reworkDetail(r) };
+    };
+    const rework: ScopeRework = {
+      windowMs: 24 * H,
+      columns: [
+        row("A", "higher", 6),
+        row("E", "lower", 0),
+        row("B", "higher", 4),
+        row("C", "higher", 4),
+        row("D", "higher", 4),
+      ],
+      reopened: null,
+      earlier: [],
+    };
+    const r = {
+      ...base,
+      scopes: [...base.scopes, { ...base.scopes[0]!, id: "board:2", title: "Other board" }],
+      flow: [{ ...base.flow![0]!, rework }],
+    } as Report;
+    const lines = flowLines(r);
+    expect(lines.find((l) => l.label.startsWith("Rework"))?.label).toBe(`Rework · ${base.scopes[0]!.title}`);
+    expect(lines.find((l) => l.label === "Back from E")).toEqual({
+      label: "Back from E",
+      text: "0 of 10 that left (0%); usual 10%: fewer than usual",
+      tone: "change",
+    });
+    const text = renderText(r, { color: false, brief: true, textLines: 4, width: 300 });
+    expect(text).toContain(
+      "\nBack from A  6 of 10 that left (60%): ABC-300 ×2, ABC-301, ABC-302, ABC-303, ABC-304, and 1 more; usual 10%: more than usual\n",
+    );
+    expect(text).toContain("\nBack from  and 2 more columns (JSON has all)\n");
+    expect(text).not.toContain("Back from C");
+    const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
+    const key = (n: number) => `<a href="https://example.atlassian.net/browse/ABC-${n}"`;
+    expect(html).toContain(
+      `${key(300)} target="_blank" rel="noopener noreferrer"><code>ABC-300</code></a> ×2, ${key(301)}`,
+    );
+    expect(html).toContain("<code>ABC-304</code></a>, and 1 more; usual 10%: more than usual");
+    expect(html).not.toContain("ABC-305");
+    expect(html).toContain(
+      `<li class="chg"><span><b>Back from E</b> 0 of 10 that left (0%); usual 10%: fewer than usual</span></li>`,
+    );
+    expect(html).toContain(`<li class="muted">Back from and 2 more columns (JSON has all)</li>`);
+    expect(html).toContain(`${esc(base.scopes[0]!.title, true)}: Rework: `);
   });
 
   test("due dates per group: 5 cards listed, then 10 keys folded, then how many more", () => {
