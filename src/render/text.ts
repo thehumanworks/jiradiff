@@ -6,6 +6,7 @@ import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import type { DueRiskKind } from "../forecast.ts";
 import { reworkHeading, reworkLabel, reworkShown, type ScopeRework } from "../rework.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
+import type { RiskLine } from "../risksummary.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
   foldedNotEnough,
@@ -40,6 +41,8 @@ export interface TextOptions {
   /** Changed lines shown per long text field. */
   textLines: number;
   width: number;
+  /** Wrap the risk summary's lines at `width` (the split, unified and board views, drawn within the width). */
+  wrapRisk?: boolean;
 }
 
 type Paint = (s: string) => string;
@@ -143,6 +146,16 @@ export function moreThan(n: number, shown: number, sep = " · "): string {
   return n > shown ? `${sep}and ${n - shown} more (JSON has all)` : "";
 }
 
+/**
+ * The due-date heading: how many open cards have a due date, what forecasts them, and how many
+ * have no forecast (their status is on no board column).
+ */
+export function dueHeading(f: ScopeFlow): string {
+  const due = f.due ?? [];
+  const bare = due.filter((c) => c.method === "none").length;
+  return `${plural(due.length, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}${bare ? ` (${bare} without a forecast)` : ""}`;
+}
+
 /** The due-date part of a scope's flow section: a heading, a line per risk group. Nothing when no open card has a due date. */
 export function dueLines(f: ScopeFlow, title = ""): FlowLine[] {
   if (f.dueJudged === false) return [{ label: `Due dates${title}`, text: DUE_NOT_JUDGED }];
@@ -150,7 +163,7 @@ export function dueLines(f: ScopeFlow, title = ""): FlowLine[] {
   const out: FlowLine[] = [
     {
       label: `Due dates${title}`,
-      text: `${plural(f.due.length, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}`,
+      text: dueHeading(f),
     },
   ];
   for (const g of dueGroups(f)) {
@@ -289,6 +302,29 @@ export function scopeExtras(s: ScopeSummary): string[] {
   ].filter(Boolean);
 }
 
+/** The risk summary's lines, label padded: "At risk  2 overdue (of 5 open cards with a due date): ABC-1, ABC-2". */
+export function riskText(
+  lines: RiskLine[],
+  paint: (l: RiskLine, part: "label" | "text", s: string) => string,
+  width = Number.POSITIVE_INFINITY,
+): string[] {
+  const w = Math.max(0, ...lines.map((l) => l.label.length));
+  // A line longer than the width wraps at spaces, under its text.
+  const room = Math.max(20, width - w - 2);
+  return lines.flatMap((l) => {
+    const rows: string[] = [];
+    let row = "";
+    for (const word of l.text.split(" ")) {
+      if (row && row.length + 1 + word.length > room) {
+        rows.push(row);
+        row = word;
+      } else row = row ? `${row} ${word}` : word;
+    }
+    rows.push(row);
+    return rows.map((t, i) => `${i ? " ".repeat(w) : paint(l, "label", l.label.padEnd(w))}  ${paint(l, "text", t)}`);
+  });
+}
+
 function header(r: Report, p: ReturnType<typeof palette>): string[] {
   const tz = r.window.timezone;
   const lines = [
@@ -376,7 +412,13 @@ export function renderText(raw: Report, opts: TextOptions): string {
   const report = cleanReport(raw);
   const r = trimStalled(report);
   const p = palette(opts.color);
-  const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];
+  const risk = riskText(
+    r.summary.risk,
+    (l, part, s) =>
+      part === "label" ? p.bold(s) : l.level === "attention" ? p.yellow(s) : l.level === "unknown" ? p.dim(s) : s,
+    opts.wrapRisk ? opts.width : undefined,
+  );
+  const out: string[] = [...header(r, p), "", ...risk, "", p.bold(summaryLine(r))];
 
   for (const w of r.warnings) out.push(p.yellow(`Warning: ${w}`));
 

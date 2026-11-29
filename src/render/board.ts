@@ -646,7 +646,7 @@ export function renderBoards(raw: Report, p: Painter, o: BoardRenderOptions): st
   const report = cleanReport(raw);
   const r = trimStalled(report);
   // The untrimmed report: renderText trims it the same way, and folds due dates from all of them.
-  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
+  const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width, wrapRisk: true });
   if (o.brief) return top;
   const out = [top];
   for (const s of r.scopes) {

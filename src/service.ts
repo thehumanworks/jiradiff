@@ -8,9 +8,11 @@ import {
   collectBoardExtras,
   collectCard,
   collectHistory,
+  mergeReads,
   type BoardExtras,
   type HistoryCache,
   type ScopeHistory,
+  type ScopeReads,
 } from "./collect.ts";
 import { NotFoundError, UsageError } from "./errors.ts";
 import { credentialsFromEnv, type FileConfig, type ViewConfig } from "./config.ts";
@@ -339,6 +341,8 @@ export interface Loaded {
   settings: Settings;
   /** The history read per scope; absent when it did not run (off, or nothing needs it). */
   history?: ScopeHistory[];
+  /** The scopes whose reads did not all come back whole (see ScopeReads). */
+  reads: ScopeReads[];
 }
 
 export interface LoadOptions {
@@ -403,6 +407,7 @@ export async function load(
   warnings.push(...collected.warnings);
 
   let history: ScopeHistory[] | undefined;
+  let reads = collected.reads;
   if ((opts.needsHistory ?? (HISTORY_IN_DIFF && selector(PSEUDO_FIELDS.slow))) && settings.history > 0) {
     const h = await collectHistory(
       client,
@@ -420,6 +425,11 @@ export async function load(
     );
     history = h.histories;
     warnings.push(...h.warnings);
+    reads = mergeReads(
+      scopes.map((s) => s.id),
+      reads,
+      h.reads,
+    );
     if (args.verbose)
       for (const s of history)
         log(
@@ -470,6 +480,7 @@ export async function load(
     now,
     settings,
     ...(history ? { history } : {}),
+    reads,
   };
 }
 
@@ -499,6 +510,7 @@ export async function loadReport(
     fields: { include: l.settings.include, exclude: l.settings.exclude },
     now: l.now,
     history: l.history,
+    reads: l.reads,
   });
   const boardExtras = async (): Promise<BoardExtras> => {
     const extras = await collectBoardExtras(l.client, l.scopes, {

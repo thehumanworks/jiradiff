@@ -6,6 +6,7 @@ import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
 import { reworkDetail, type ReworkRow, type ScopeRework } from "../src/rework.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
+import { cleanReport } from "../src/render/clean.ts";
 import { esc, renderHtml } from "../src/render/html.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
@@ -255,7 +256,7 @@ describe("renderers", () => {
     expect(renderMarkdown(c, { brief: true, textLines: 4 })).toContain(`**Done:** `);
     const chtml = renderHtml(c, { context: 2, maxRows: 60, brief: false });
     expect(chtml).toMatch(
-      /<h2>Compared with before<\/h2>.*<li class="attn"><svg class="spark"[^>]*>(<rect [^>]*\/>){12}<\/svg><span><b>Done<\/b> /,
+      /<h2 id="compared">Compared with before<\/h2>.*<li class="attn"><svg class="spark"[^>]*>(<rect [^>]*\/>){12}<\/svg><span><b>Done<\/b> /,
     );
     expect(chtml).toContain(doneLine);
     expect(chtml).toContain("<style>\n.cmp-h{"); // its styles only on pages that show it
@@ -270,7 +271,7 @@ describe("renderers", () => {
     // Rework, after Compared with before, in every output.
     const back = "1 of 2 that left (50%): ABC-103; usual 0% to 17%: no notable change";
     expect(ctext).toContain(
-      `\nRework  cards that went back to an earlier column, and done cards reopened, in the last 24h, against 11 earlier windows; usual = lowest to highest share\nBack from Review  ${back}\nFlow  `,
+      `\nRework  moved back or reopened, against 11 earlier windows\nBack from Review  ${back}\nFlow  `,
     );
     expect(renderMarkdown(c, { brief: true, textLines: 4 })).toContain(`**Back from Review:** ${back}`);
     expect(chtml).toContain(
@@ -323,10 +324,20 @@ describe("renderers", () => {
     );
     // Without a history: no flow section and no change to the daily diff.
     const none = renderText(sampleReport(), { color: false, brief: false, textLines: 4, width: 160 });
-    expect(none).not.toMatch(/Flow|Passed quickly|slow|[Dd]ue (dates|risk|at risk)/);
+    const risk = sampleReport().summary.risk.map((l) => l.text);
+    expect(risk).toEqual([
+      "unknown (no history read)",
+      "no card became blocked or flagged in the window; slow for their column unknown (no history read); stalled not checked",
+      "unknown (no history read)",
+    ]);
+    expect(none.split("\n").slice(6).join("\n")).not.toMatch(/Flow|Passed quickly|slow|[Dd]ue (dates|risk|at risk)/);
     expect(JSON.parse(renderJson(sampleReport()))).not.toHaveProperty("flow");
     expect(JSON.parse(renderJson(sampleReport())).summary).not.toHaveProperty("dueAtRisk");
-    expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toMatch(/due-h|badge due/);
+    const noHistory = renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false });
+    expect(noHistory).not.toMatch(/due-h|badge due/);
+    // No section to lead to: the label is plain text, not a link to a missing id.
+    expect(noHistory).toContain(`<span class="rl">At risk</span>`);
+    expect(noHistory).toContain(`<span class="rl">Changed</span>`);
   });
 
   test("rework rows: capped columns and keys, a bounce mark, fewer in the change tone, the scope's title", () => {
@@ -424,23 +435,61 @@ describe("renderers", () => {
       ].join("\n"),
     );
     expect(text).toMatch(/Due risk +due 27 Nov; half the comparable/);
+    // The risk summary opens every output, in the same words.
+    const atRisk = "1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): ABC-111, ABC-112, ABC-115";
+    expect(text).toContain(
+      `(board 1)\n\nAt risk  ${atRisk}\nSlow     2 slow for their column (1 in Review, 1 in In Progress)`,
+    );
     const md = renderMarkdown(r, { brief: false, textLines: 4 });
+    expect(md).toContain(
+      "**At risk:** 1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): [ABC-111](https://example.atlassian.net/browse/ABC-111), [ABC-112]",
+    );
     expect(md).toContain(`**Likely late (1):** ${late}`);
     expect(md).toContain("- **Due risk:** due 24 Nov; overdue");
     const plain = new Painter("none");
     const board = renderBoards(r, plain, { width: 130, brief: false });
     expect(board).toMatch(/ABC-111 +D !1\n.*\n.*\n +overdue · due 24 Nov · Bob/);
+    expect(board).toContain(`\nAt risk  ${atRisk}\n`);
     expect(renderBoards(r, plain, { width: 160, brief: false })).toContain("T slow  D due\n");
-    expect(renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 })).toMatch(
-      / D ABC-112 .* ! 1 {2}no change/,
+    const split = renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 });
+    expect(split).toMatch(/ D ABC-112 .* ! 1 {2}no change/);
+    expect(split).toContain(`\nAt risk  ${atRisk}\n`);
+    // Narrower than the line: it wraps at a space, under its text.
+    expect(renderVisual(r, plain, { width: 100, split: false, brief: false, context: 2, maxRows: 30 })).toContain(
+      `\nAt risk  ${atRisk.replace(" ABC-115", "\n         ABC-115")}\n`,
     );
     const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });
     expect(viewer.frame(200, 60).join("\n")).toContain(`Likely late (1)  ${late}`);
+    expect(viewer.frame(200, 60)[2]).toContain(`  At risk  ${atRisk}`);
+    // On a narrow screen each summary line wraps beside its label, every word kept.
+    expect(
+      new Viewer(r, plain, { split: null, context: 3, maxRows: 400 })
+        .frame(70, 40)
+        .slice(2, 8)
+        .map((l) => l.trimEnd()),
+    ).toEqual([
+      "  At risk  1 overdue, 1 likely late, 1 at risk (of 5 open cards with a",
+      "         │ due date): ABC-111, ABC-112, ABC-115",
+      "  Slow     2 slow for their column (1 in Review, 1 in In Progress):",
+      "         │ ABC-107, ABC-103; stalled not checked",
+      "  Changed  against the earlier 24h windows: in progress at the end",
+      "         │ more than usual (6; usual 0 to 2; as in the previous 24h)",
+    ]);
     expect(new Viewer(r, plain, { split: null, context: 3, maxRows: 400, mode: "board" }).frame(160, 40)[1]).toContain(
       "T slow  D due",
     );
     const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
-    expect(html).toContain(`<h2>Due dates</h2><p class="due-h">5 open cards with a due date`);
+    expect(html).toContain(`<h2 id="due-dates">Due dates</h2><p class="due-h">5 open cards with a due date`);
+    // A brief page has no issue articles: its keys link to Jira, not to a missing anchor.
+    const brief = renderHtml(r, { context: 2, maxRows: 60, brief: true });
+    expect(brief).not.toContain(`href="#issue-`);
+    expect(brief).toContain(
+      `<li><a href="https://example.atlassian.net/browse/ABC-111" target="_blank" rel="noopener noreferrer"><code>ABC-111</code> <span class="msg">due 24 Nov; overdue`,
+    );
+    expect(brief).toContain(`<a class="rl" href="#due-dates">At risk</a>`);
+    expect(html).toContain(
+      `<section class="summary" aria-label="Summary"><ul class="risk" aria-label="Risk summary"><li class="attention"><a class="rl" href="#due-dates">At risk</a><span class="rt">1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): <a href="#issue-ABC-111"><code>ABC-111</code></a>, `,
+    );
     expect(html).toContain(
       `<p class="due-g">Likely late (1)</p><ul class="due-l"><li><a href="#issue-ABC-112"><code>ABC-112</code></a> due 27 Nov; half`,
     );
@@ -454,6 +503,15 @@ describe("renderers", () => {
     const j = JSON.parse(renderJson(r));
     expect(j.schemaVersion).toBe(1);
     expect(j.summary.dueAtRisk).toBe(3);
+    // Ordinary text: cleaning for print changes nothing (JSON keeps the raw text).
+    expect(cleanReport(r).summary.risk).toEqual(r.summary.risk);
+    expect(j.summary.risk[0]).toEqual({
+      question: "at_risk",
+      level: "attention",
+      label: "At risk",
+      text: atRisk,
+      issueKeys: ["ABC-111", "ABC-112", "ABC-115"],
+    });
     expect(j.flow[0].due.map((c: { risk: string }) => c.risk)).toEqual([
       "overdue",
       "likely_late",

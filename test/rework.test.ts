@@ -307,7 +307,7 @@ describe("the report", () => {
     const one = report([card("A", [[T0 + H, "3", "4"]])], 12, T0, null);
     expect(one.columns).toEqual([]);
     expect(reworkHeading(one)).toEndWith(
-      ", in the last 24h, against 11 earlier windows; usual = lowest to highest share: none (0 of 1 done card reopened)",
+      "moved back or reopened, against 11 earlier windows: none (0 of 1 done card reopened)",
     );
     // A window shorter than a day: no verdict, though 8 earlier windows have cards.
     const short = report(weeks(4, 10), 12, T0 + H / 2);
@@ -323,7 +323,7 @@ describe("the report", () => {
       [T0 - 7 * D + 3 * H, "3", "4"],
     ]);
     expect(reworkHeading(report([...weeks(4, 10), gap]))).toContain(
-      "in the last 24h, against 10 earlier windows (1 more unknown: changelog gaps); usual",
+      "moved back or reopened, against 10 earlier windows (1 more unknown: changelog gaps)",
     );
   });
   test("printed rows: flagged first, columns capped, then how many more; keys capped", () => {

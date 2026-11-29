@@ -86,7 +86,7 @@ export interface ForecastOptions {
 export const NO_HISTORY_NOTE = "not enough history to forecast";
 
 /** The status the card is in at `at`: after the last change by then, before the first change, or now. */
-function statusAt(issue: IssueRecord, at: number): string | null {
+export function statusAt(issue: IssueRecord, at: number): string | null {
   const all = statusSteps(issue.histories, issue.created);
   const steps = all.filter((s) => s.at <= at);
   if (steps.length) return steps[steps.length - 1]!.toId;
@@ -420,6 +420,26 @@ export function dueRisk(forecast: Forecast | null, dueDate: string | null, timeZ
   return r("unknown", "comparable cards still open: p85 could be before or after the due day");
 }
 
+/**
+ * The risk to the due date of an open card with no forecast (its status is on no board column):
+ * overdue once the due day is over at `now`, otherwise unknown. Never at risk or on track, which
+ * need a forecast.
+ */
+export function dueWithoutForecast(dueDate: string, now: number, timeZone: string): { risk: DueRisk; message: string } {
+  const dueAt = endOfDueDay(dueDate, timeZone);
+  const over = dueAt !== null && now >= dueAt;
+  const risk: DueRisk = over
+    ? { risk: "overdue", dueDate, dueAt, reason: "due day is over" }
+    : { risk: "unknown", dueDate, dueAt, reason: "no forecast: status on no board column" };
+  return { risk, message: `${dueWords(dueDate)}; ${over ? "overdue" : "no forecast: risk unknown"}` };
+}
+
+/** "due 6 Dec": the due day as given, not moved by the zone. */
+function dueWords(dueDate: string): string {
+  const [, mo, d] = dueDate.split("-").map(Number);
+  return mo && d && MONTHS[mo - 1] ? `due ${d} ${MONTHS[mo - 1]}` : `due ${clean(dueDate)}`;
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /**
  * "30 Nov" in the zone. In working time (`working`), a time exactly at midnight closes the day
@@ -485,7 +505,7 @@ function ofPhrase(f: Forecast, n: number, daySeconds?: number): string {
 export function duePhrase(risk: DueRisk, f: Forecast, timeZone: string): string {
   // The due day is a calendar day: shown as given, not moved by the zone.
   const [, mo, d] = risk.dueDate.split("-").map(Number);
-  const due = mo && d && MONTHS[mo - 1] ? `due ${d} ${MONTHS[mo - 1]}` : `due ${clean(risk.dueDate)}`;
+  const due = dueWords(risk.dueDate);
   const words: Record<DueRiskKind, string> = {
     on_track: "on track",
     at_risk: "at risk",

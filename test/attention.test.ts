@@ -669,7 +669,7 @@ describe("due date at risk", () => {
     );
     expect(renderBoards(r, plain, { width: 200, brief: false })).toContain(folded);
     expect(renderHtml(r, { context: 2, maxRows: 60, brief: false })).toContain(
-      `<h2>Needs attention <span class="muted">26</span></h2>`,
+      `<h2 id="needs-attention">Needs attention <span class="muted">26</span></h2>`,
     );
     expect(renderMarkdown(r, { brief: true, textLines: 0 })).toContain(
       "## Needs attention\n\n- **Overdue (26):** ABC-600, ABC-601, ABC-602, ABC-603, ABC-604, and 21 more (JSON has all)\n\n",

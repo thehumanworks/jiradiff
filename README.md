@@ -28,6 +28,8 @@ In a pipe, or with `--display compact`, the output is one line per change:
 Jira diff  Wed 25 Nov 2026 09:00 → Thu 26 Nov 2026 09:00  (24h, Europe/London)
 Scope      Team Board (board 42), Support (SUP)
 
+Risk  nothing at risk, slow, newly blocked or changed
+
 18 issues changed · 3 new · 5 done · 11 comments · 2 need attention
 
 NEEDS ATTENTION (2)
@@ -282,6 +284,28 @@ With a scope, `jiradiff fields` lists every field that changed there in the wind
 
 **Bots.** `--ignore-bots` hides fields that only apps changed (Automation for Jira, Zendesk, Swarmia, ...). Bot changes stay in the replay, so start and end values stay correct. Status and resolution changes are always shown, because automation often moves work across the board.
 
+### Risk summary
+
+Every output opens with three lines that answer, from what the rest of the report already holds: are we at risk of delay, what is slow and where, and did anything change against the earlier windows.
+
+```
+At risk  1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): ABC-111, ABC-112, ABC-115
+Slow     3 slow for their column (2 in In Progress, 1 in Review): ABC-106, ABC-107, ABC-103; 1 stalled (named above)
+Changed  against the earlier 24h windows: done fewer than usual (1; usual 6 to 7; the previous 24h was usual), started fewer than usual (0; usual 5 to 8; as in the previous 24h)
+```
+
+- **At risk**: the open cards with a due date that are overdue, likely late or at risk ([Due dates at risk](#due-dates-at-risk)), counted per risk, most at risk first. With none: `none overdue or at risk: 4 on track`.
+- **Slow**: the cards slow for their column ([Slow for its column](#slow-for-its-column)) and the columns they are in, most first; the stalled cards; and the cards that became blocked or were flagged in the window. Each part names its own cards; a card already named in an earlier part is not named again (`(named above)`). It says where the time goes, not why.
+- **Changed**: the measures of [Compared with before](#compared-with-before) beyond the range of the earlier windows, with the value, the usual range, and, when the comparison knows it, whether it is sudden (`the previous 24h was usual`) or ongoing (`as in the previous 24h`). They are about the scope, not cards, so this line names no keys.
+- **Cards**: each part of a line names at most 3 cards, the worst first, then `and N more`; the attention list below has them all. In Markdown and HTML the keys link like the other keys (to the issue on the page, or to Jira on a brief page), and in HTML the line's label leads to its section (due dates, needs attention, compared with before) when the page has it.
+- **No data**: a question that cannot be answered, wholly or in part, keeps its line and says so: `unknown (no history read)`, `unknown (no open card has a due date)`, `unknown (due dates are judged only for a window that ends now)`, `none overdue or at risk: 1 on track, 4 unknown`, `stalled not checked`, `not judged: cycle time (not enough history)`, `too few cards per 24h to show a drop`, `history cut at --history-max: open cards may be missing; raise --history-max`. Its level is then `unknown`. The line is never left out, so a missing line cannot read as "nothing to see". Without due dates the At risk line is unknown, not clear: nothing says those cards will be on time.
+- **Cards not judged for slow**: a column that holds cards but has too few done cards to judge them, a card whose time in its column a gap in the changelog hides, and an in-progress card whose status is on no board column. With no slow card found: `no card stalled; none became blocked or flagged in the window; slow for their column: none in the judged columns; unknown in Blocked (not enough history)`, or `…: none among the judged cards; unknown for 1 card (gap in the changelog): ABC-700`. With slow cards, the unknown part follows them. The JSON has these cards in `flow[].unjudged` (`issueKey`, `reason` `changelog_gap` or `no_column`, `column`) and the cards per column in `flow[].columns[].openCards`.
+- **A read that failed or was cut**: when a Jira read the report depends on failed or stopped at a limit (each also gives a warning), the line it touches says what is unknown and, where there is one, what to do: `stalled unknown (the read failed)`, `blocked or flagged in the window unknown (search cut at --max-issues; raise it)`, `blocked or flagged in the window unknown for cards that left the scope (the read failed)`, `unknown (the history read failed)`, `history cut at --history-max: open cards may be missing; raise --history-max`. What was found is still shown. With several scopes, it names the scope. The JSON has these reads in `reads` (absent when every read came back whole): per scope, `search` (the window read), `left` (the read for cards that left the scope), `stalled` and `history`, each `failed` or `truncated`. A read that fails outright otherwise (the window read, the board configuration, a changelog) stops the run with an error.
+- **Blocked and flagged** are what happened in the window, as in the attention rules: the line says `none became blocked or flagged in the window`, not that no card is blocked now.
+- **Nothing found**: only when all three questions were fully judged, found nothing, and every read came back whole do the three lines become one: `Risk  nothing at risk, slow, newly blocked or changed`.
+- **Several scopes**: one summary for the report. Each card counts once, in its primary scope, as in the counts below it; the changes of Compared with before, and columns that could not be judged, name their scope; scopes that say the same thing share one part (`Team A, Team B: no notable change`). Slow cards are grouped by column name across boards.
+- Every output has it: text (full and `--brief`), compact, split, unified, board, the viewer (at the top of the diff and the board), Markdown, HTML and the served page. JSON, the API and MCP have it as `summary.risk`: one entry per line, with `question` (`at_risk`, `slow`, `changed`, or `all` for the single line), `level` (`attention`, `change` for a change that cannot delay work, `ok`, `unknown`), `label`, `text` as printed, and `issueKeys`, every card the line counts, in order, once. Jira text in it is raw, as in the rest of the JSON.
+
 ### Needs attention
 
 These rules mark a change for attention. `jiradiff rules` lists them.
@@ -343,6 +367,7 @@ Will a card make its due date? `due_date_at_risk` forecasts each open card with 
   - *unknown*: comparable cards still open could put the 85% either side of the due day, there is no forecast, or the due date is not a calendar day.
 - **Items** for overdue, likely late and at risk only, with the due phrase as the message: `due 27 Nov; half the comparable cards took until 28 Nov or later: likely late`, `due 29 Nov; half the comparable cards took until 28 Nov or later, the slowest of them until 2 Dec or later: at risk`, `due 24 Nov; overdue`. "Or later" when cards still open could only push the day later. A card with an item that did not change in the window is listed too (`D`, with no changes), and a done card never has one. Printed outputs (text, Markdown, split, unified, compact, board) and HTML show the 20 most at risk per scope and then "and N more overdue or at risk"; JSON and the viewer have all. Brief text and Markdown (`--brief`, and the MCP tool's `brief`), and the summary above the split, unified, compact and board views, fold them to one line per risk with the count and the first 5 keys: `Overdue (80)  ABC-900, ABC-930, ABC-960, ABC-910, ABC-940, and 75 more (JSON has all)`; the MCP tool's brief JSON keeps only `issueKey`, `risk`, `dueDate` and `message` in `flow[].due`.
 - **In the flow section**, per scope, before the rest: `Due dates  5 open cards with a due date, forecast from the cards done in the last 12w`, then one line per group: overdue, likely late and at risk with each card's due phrase (5 per group, then "and N more"), then on track and unknown folded to their keys (10, then "and N more"). JSON has all. Nothing when no open card has a due date.
+- **No forecast**: an open card whose status is on no board column has no forecast. It is *overdue* once its due day is over (`due 10 Nov; overdue`), and *unknown* before (`due 20 Dec; no forecast: risk unknown`), and counts like the other cards. The heading says how many have no forecast: `22 open cards with a due date, forecast from the cards done in the last 12w (1 without a forecast)`.
 - **Each card once**, by its primary scope, from that scope's history, like the slow cards.
 - It is the pseudo-field `forecast` (in `@workflow`): `--exclude forecast` turns it off. It needs the history and `slow`, so `--history 0` or `--exclude slow` turn it off too.
 - **Only when the window ends now**: the due dates read are today's, and a past `--until` would judge them against a forecast of then. For a past window the flow section says `Due dates  judged only for a window that ends now` (JSON: `"dueJudged": false` on the scope's `flow[]` entry), when an open card of the scope has a due date.
@@ -377,7 +402,7 @@ Not enough history  cycle time (1 done card with a known start; 5 needed)
 Reopened and Moved back above count moves for the whole scope. **Rework** follows them, per column and as shares, with the cards behind them:
 
 ```
-Rework  cards that went back to an earlier column, and done cards reopened, in the last 24h, against 11 earlier windows; usual = lowest to highest share
+Rework  moved back or reopened, against 11 earlier windows
 Back from Review  5 of 6 that left (83%): ABC-103, ABC-2001, ABC-2002, ABC-2003, ABC-2004; usual 0% to 17%: more than usual
 Reopened  1 of 4 done or reopened (25%): ABC-930; usual 0% to 20%: no notable change
 ```
@@ -902,6 +927,7 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/render/timeline.ts` | The explanation drawn: the timeline model (visits and gaps in time order, heat steps) and the terminal picture (`-o visual`, the viewer's `e`) |
 | `src/render/explainhtml.ts` | The explain page of `jiradiff serve` (`/explain`): heat map in HTML and inline SVG |
 | `src/attention.ts` | "Needs attention" rules |
+| `src/risksummary.ts` | The risk summary that opens every output: at risk, slow, changed; its wording and the empty cases |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |
 | `src/render/text.ts`, `markdown.ts`, `json.ts` | Compact text, Markdown and JSON output |

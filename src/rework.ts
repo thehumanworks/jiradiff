@@ -317,9 +317,8 @@ export function reworkShown(w: ScopeRework): { rows: ReworkRow[]; more: number }
 }
 
 /**
- * The heading: "cards that went back to an earlier column, and done cards reopened, in the last 7d, against 11
- * earlier windows; usual = lowest to highest share". With nothing
- * to show: "...: none (no card moved back; 0 of 5 done cards reopened)".
+ * The heading: "moved back or reopened, against 11 earlier windows". With nothing to show:
+ * "...: none (no card moved back; 0 of 5 done cards reopened)".
  */
 export function reworkHeading(w: ScopeRework): string {
   const len = spanLabel(w.windowMs);
@@ -330,10 +329,10 @@ export function reworkHeading(w: ScopeRework): string {
   }
   const known = w.earlier.filter((e) => e.reopened !== null).length;
   const unknown = w.earlier.length - known;
-  const what = w.limit
-    ? "not compared (not enough history)"
-    : `against ${known} earlier ${known === 1 ? "window" : "windows"}${unknown ? ` (${unknown} more unknown: changelog gaps)` : ""}; usual = lowest to highest share`;
-  const head = `cards that went back to an earlier column, and done cards reopened, in the last ${len}, ${what}`;
+  // Short, to fit one line of a narrow viewer: the window and "usual" are in Compared with before's heading.
+  const head = w.limit
+    ? "moved back or reopened: not compared (not enough history)"
+    : `moved back or reopened, against ${known} earlier ${known === 1 ? "window" : "windows"}${unknown ? ` (${unknown} more unknown: changelog gaps)` : ""}`;
   if (reworkShown(w).rows.length) return head;
   const n = w.reopened?.of ?? 0;
   const done = `0 of ${n} done ${n === 1 ? "card" : "cards"} reopened`;
