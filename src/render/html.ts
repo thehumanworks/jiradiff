@@ -18,6 +18,7 @@ import {
   type ScopeRework,
 } from "../rework.ts";
 import { riskSegments } from "../risksummary.ts";
+import { UNPLANNED_CARDS_SHOWN, type ScopeUnplanned, unplannedParts, unplannedShown } from "../unplanned.ts";
 import type { Seg } from "../textdiff.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration, formatElapsed } from "../time.ts";
@@ -414,6 +415,9 @@ function flowSection(
       ? [
           compareBlock(f.compare, scopeTitle(f.scopeId)),
           ...(f.rework ? [reworkBlock(f.rework, scopeTitle(f.scopeId), link)] : []),
+          ...(f.unplanned && unplannedShown(f.unplanned)
+            ? [unplannedBlock(f.unplanned, scopeTitle(f.scopeId), link)]
+            : []),
         ]
       : [],
   );
@@ -541,6 +545,19 @@ function reworkBlock(w: ScopeRework, title: string, link: (c: { issueKey: string
     `<p class="cmp-h">${title}Rework: ${esc(reworkHeading(w), true)}</p>`,
     items.length ? `<ul class="cmp">${items.join("")}</ul>` : "",
   ].join("");
+}
+
+/** Unplanned work for one scope: one row after Rework, its keys linked. */
+function unplannedBlock(
+  u: ScopeUnplanned,
+  title: string,
+  link: (c: { issueKey: string; url: string }) => string,
+): string {
+  const [now, , verdict] = unplannedParts(u);
+  const keys = u.cards.slice(0, UNPLANNED_CARDS_SHOWN).map(link).join(", ");
+  const extra = u.cards.length > UNPLANNED_CARDS_SHOWN ? `, and ${u.cards.length - UNPLANNED_CARDS_SHOWN} more` : "";
+  const cls = u.verdict === "higher" ? ` class="attn"` : u.verdict === "lower" ? ` class="chg"` : "";
+  return `<ul class="cmp"><li${cls}><span><b>${title}Unplanned</b> ${esc(now, true)}${keys && !u.gapCards ? `: ${keys}${esc(extra, true)}` : ""}${esc(verdict, true)}</span></li></ul>`;
 }
 
 function logList(r: Report): string {

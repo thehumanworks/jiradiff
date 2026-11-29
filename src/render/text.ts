@@ -5,6 +5,7 @@ import { usualPhrase } from "../flow.ts";
 import { fastPhrase, type DueCard, type ScopeFlow } from "../flowreport.ts";
 import type { DueRiskKind } from "../forecast.ts";
 import { reworkHeading, reworkLabel, reworkShown, type ScopeRework } from "../rework.ts";
+import { type ScopeUnplanned, unplannedShown } from "../unplanned.ts";
 import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../report.ts";
 import type { RiskLine } from "../risksummary.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
@@ -194,6 +195,7 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
     out.push(...dueLines(f, title));
     if (f.compare) out.push(...compareLines(f.compare, title));
     if (f.rework) out.push(...reworkLines(f.rework, title));
+    if (f.unplanned && unplannedShown(f.unplanned)) out.push(unplannedLine(f.unplanned, title));
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
         ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }, dayOf(r)).replace(/^usual /, "")} (${plural(c.n, "card")})`
@@ -315,6 +317,12 @@ export function reworkLines(w: ScopeRework, title = ""): FlowLine[] {
     }),
     ...(more ? [{ label: "Back from", text: `and ${plural(more, "more column")} (JSON has all)` }] : []),
   ];
+}
+
+/** Unplanned work, after Rework: one line, in the attention tone when more than usual. */
+export function unplannedLine(u: ScopeUnplanned, title = ""): FlowLine {
+  const tone: FlowLine["tone"] = u.verdict === "higher" ? "attention" : u.verdict === "lower" ? "change" : undefined;
+  return { label: `Unplanned${title}`, text: u.text, ...(tone ? { tone } : {}) };
 }
 
 /** "12w", "10d", "36h": the history length in its largest whole unit. */

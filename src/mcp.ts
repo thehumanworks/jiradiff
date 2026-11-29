@@ -14,6 +14,7 @@ import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
 import { BRIEFING_LIMIT, briefingJson, briefingLimit, briefingText } from "./briefing.ts";
+import { UNPLANNED_LIMIT, unplannedJson, unplannedToolText } from "./unplannedtool.ts";
 import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
 import {
   EPICS_SHOWN,
@@ -146,6 +147,7 @@ export const TOOLS: Tool[] = [
       "With a history (default 12 weeks), `flow` per scope gives the usual time per in-progress column (median and percentiles of done cards), the slow cards and the ones that passed a column quickly, and `flow[].compare` this window against earlier windows of the same length " +
       "(done, cycle time, reopened, moved back, started, in progress; each with verdict higher, lower, usual or not_enough_history); " +
       "`flow[].rework` per board column the share of cards that left it and went back to an earlier column, and the share of done cards reopened, each against the same earlier windows (count of, cards, verdict); " +
+      "`flow[].unplanned` the share of the cards started in the window that began within a day of their creation, against the same earlier windows, with the candidates (jira_unplanned explains them); " +
       "issues[].flow judges one card. When the window ends now, `flow[].due` lists the open cards with a due date, most at risk first " +
       "(risk overdue, likely_late, at_risk, unknown or on_track, from cards done in the history); cards that are overdue, likely_late or at_risk get a due_date_at_risk attention item. Read-only. Default window: the last 24 hours. " +
       "format=json (default) is the full report; markdown or text read well; board draws the board's columns with the cards that changed. " +
@@ -211,6 +213,44 @@ export const TOOLS: Tool[] = [
           minimum: 0,
           description: "Days without activity for 'stalled' (default 5, 0 turns it off).",
         },
+        history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "jira_unplanned",
+    title: "Unplanned work candidates",
+    description:
+      "Unplanned work on a board or scope, from the changelog: the cards started in the window (first move into an In Progress status) at most a day after their creation (a working day under working time), " +
+      "the share they make of the cards started in the window against the same share in earlier windows of the same length (usual range, verdict more than usual, fewer than usual, no notable change, or not enough history), " +
+      "and per candidate its evidence: key, title, issue type, priority, reporter, labels, created, started and by whom, the delay between, status at the end of the window, parent. " +
+      "Each candidate is marked clear or ambiguous by fixed rules, with the reason in words. ambiguous means the changelog also shows a sign of planned work: " +
+      "a sub-task, or the child of a card that was in progress when it was created (planned work split up); created and started by the same person within 15 minutes (a planned card written down late); " +
+      "moved in from another project; created within a minute of 4 or more other cards by the same reporter (a bulk create or import); or a rule could not run (sign not_checked, with the reason: reporter or account id unknown, parent not in the history read). clear means every rule ran and showed no such sign, not proof. " +
+      "Signs of unplanned work (a bug or incident type, priority raised before the start, one of the two highest priorities) are listed as evidence and never decide. " +
+      "jiradiff makes no judgement beyond these marks: deciding which candidates are really unplanned, ambiguous ones above all, is left to you. " +
+      "What could not be read (a changelog gap that may hide a start, too short a history, a failed or cut history read) is said in words. " +
+      `Text: at most \`limit\` candidates per scope (default ${UNPLANNED_LIMIT}), then "and N more"; format=json has all (schemaVersion 1). The same reads as jira_diff, nothing more. Read-only.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        ...WINDOW,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          description: `Candidates listed per scope in the text at most (default ${UNPLANNED_LIMIT}).`,
+        },
+        max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
         history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
         history_max: {
           type: "integer",
@@ -596,7 +636,7 @@ export class McpServer {
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "jiradiff", title: "Jira diff", version: VERSION },
             instructions:
-              "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_diff (scope + window) tells what changed; " +
+              "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_unplanned lists the cards started soon after creation, with evidence for you to judge; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
               "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause; " +
               "jira_weekly summarises the last 7 days for a staff meeting; jira_epics rolls risk up per epic.",
@@ -695,6 +735,15 @@ export class McpServer {
           historyCache: this.historyCache,
         });
         return format === "json" ? briefingJson(report, limit) : briefingText(report, limit);
+      }
+      case "jira_unplanned": {
+        const format = (text(a.format) ?? "text").toLowerCase();
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const limit = a.limit === undefined ? UNPLANNED_LIMIT : briefingLimit(a.limit);
+        const { report } = await loadReport(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        return format === "json" ? unplannedJson(report) : unplannedToolText(report, limit);
       }
       case "jira_explain": {
         const key = text(a.key);

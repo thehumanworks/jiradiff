@@ -54,6 +54,7 @@ describe("MCP protocol", () => {
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
       "jira_briefing",
+      "jira_unplanned",
       "jira_explain",
       "jira_flow",
       "jira_weekly",
