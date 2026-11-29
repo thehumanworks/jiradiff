@@ -121,6 +121,12 @@ export interface ScopeFlow {
    * when nothing was blocked.
    */
   blocked?: BlockedTop;
+  /**
+   * Epics (a card's parent) with open cards that need attention (stalled, slow, due date at risk,
+   * blocked, flagged), most cards first, from the report's reads alone: for one line that points
+   * to `jiradiff epics`. Set by the report; absent when none.
+   */
+  epics?: Array<{ key: string; cards: number }>;
 }
 
 /** An in-progress card that was not judged for slow (see `ScopeFlow.unjudged`). */

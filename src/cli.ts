@@ -12,6 +12,7 @@ import {
   UsageError,
   hasScopeArgs,
   loadBlocked,
+  loadEpics,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -22,6 +23,7 @@ import {
   runLookup,
 } from "./service.ts";
 import { blockedJson, blockedText } from "./blocked.ts";
+import { epicsJson, epicsText } from "./epics.ts";
 import { columnFlowJson, columnFlowText } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
@@ -31,6 +33,7 @@ import { detectDepth, detectTheme, Painter, sanitize, type ColorMode } from "./r
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
 import { blockedView } from "./render/blockedview.ts";
+import { epicsView } from "./render/epicsview.ts";
 import { flowView } from "./render/flowchart.ts";
 import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
@@ -84,6 +87,11 @@ Usage
                                           history: per blocking issue, flags
                                           and waiting statuses, in card-days
                                           (see "Blocked time")
+  jiradiff epics [scope] [-o visual|text|json]
+                                          Risk per epic: open and done cards,
+                                          findings, a range for the open
+                                          cards, the epic's due date against
+                                          it (see "Risk per epic")
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -215,6 +223,24 @@ Blocked time (jiradiff blocked)
   history it reads the links Jira holds now (one search) and the blocking
   issues the history does not hold. -o visual (on a terminal), text (in a
   pipe), json (every line and card).
+
+Risk per epic (jiradiff epics)
+  jiradiff epics -b 42
+  For each epic with cards in the scope (a card's epic is its parent
+  field): its open cards, its cards done in the history, its cards outside
+  the scope, the open ones slow, stalled, blocked, flagged or with a due
+  date at risk (and what could not be judged), and a range for when its
+  open cards are done, at its own pace with its doubt: its cards done over
+  its whole weeks in the history, weekly counts taken as Poisson with a
+  rate from Gamma(done + 0.5, weeks) (exact, no sampling), from the week
+  15% of those futures finished to the week 85% did. Its own due date:
+  overdue once over with open cards; with 8 or more done cards, likely late
+  before the range, at risk before its middle (50%), else no finding.
+  "unknown" with the reason under 3 done cards or 8 weeks, when a read
+  failed or was cut, or with open cards outside the scope. Always now: it
+  takes no --until. Beyond what the report reads: one search for the open
+  cards, one per 100 epics for their cards outside the scope, one bulk
+  read per 100 epics for their fields.
 
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
@@ -500,6 +526,35 @@ async function runBlocked(
   out(blockedText(scopes));
 }
 
+async function runEpics(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  // As blocked: the roll-up on a terminal, the text for agents in a pipe (or with -o text).
+  const isTTY = Boolean(process.stdout.isTTY);
+  const format = (args.format ?? (isTTY ? "visual" : "text")).toLowerCase();
+  if (!["text", "txt", "json", "visual"].includes(format))
+    throw new UsageError(`epics prints text, visual or json; --format ${args.format} is for the diff.`);
+  if (rest.length)
+    throw new UsageError(`epics takes no other words; give the scope with -b, -F, -p or -q, got "${rest.join(" ")}".`);
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(60, positiveInt(args.width, "--width", 120));
+  const { scopes, tz, dueTz, warnings } = await loadEpics(args, config, log);
+  if (format === "json") return out(epicsJson(scopes, tz, dueTz, warnings));
+  for (const w of warnings) log(`Warning: ${w}`);
+  if (format === "visual") {
+    const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    return out(
+      `${epicsView(scopes, painter, { width: width ?? (process.stdout.columns || 100), dueTz }).join("\n")}\n`,
+    );
+  }
+  out(epicsText(scopes, dueTz));
+}
+
 async function runServe(
   args: Args,
   config: FileConfig,
@@ -581,7 +636,19 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", "weekly", "blocked", ...LOOKUP_COMMANDS];
+const COMMANDS = [
+  "diff",
+  "ui",
+  "serve",
+  "mcp",
+  "doctor",
+  "explain",
+  "flow",
+  "weekly",
+  "blocked",
+  "epics",
+  ...LOOKUP_COMMANDS,
+];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -631,13 +698,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const [command = "diff", ...rest] = positionals;
-    // explain, flow and blocked check their own formats (text, visual, json).
-    const format = ["explain", "flow", "blocked"].includes(command) ? "text" : parseFormat(args.format);
+    // explain, flow, blocked and epics check their own formats (text, visual, json).
+    const format = ["explain", "flow", "blocked", "epics"].includes(command) ? "text" : parseFormat(args.format);
     if (format === "html" && LOOKUP_COMMANDS.includes(command)) {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "weekly", "blocked"].includes(command)
+    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "weekly", "blocked", "epics"].includes(command)
       ? null
       : await runLookup(command, args, rest, log);
     if (lookup) {
@@ -653,6 +720,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (command === "flow") await runFlow(args, config, rest, out, log);
     else if (command === "weekly") await runWeekly(args, config, rest, out, log);
     else if (command === "blocked") await runBlocked(args, config, rest, out, log);
+    else if (command === "epics") await runEpics(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);

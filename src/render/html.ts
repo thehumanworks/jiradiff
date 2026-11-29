@@ -43,6 +43,7 @@ import {
   DUE_NOT_JUDGED,
   dueGroups,
   blockedLine,
+  epicsLine,
   dueHeading,
   FAST_SHOWN,
   historyLength,
@@ -68,6 +69,8 @@ export interface HtmlOptions {
   flowHref?: string;
   /** Served pages: the address of the scope's blocked time by cause (`/blocked`), linked from the flow section. */
   blockedHref?: string;
+  /** Served pages: the address of risk per epic (`/epics`), linked from the flow section. */
+  epicsHref?: string;
 }
 
 /** Escape text for HTML, after removing control characters. */
@@ -312,7 +315,7 @@ function summary(
   r: Report,
   all: number,
   shown: Set<string>,
-  o: Pick<HtmlOptions, "flowHref" | "blockedHref"> = {},
+  o: Pick<HtmlOptions, "flowHref" | "blockedHref" | "epicsHref"> = {},
 ): string {
   const s = r.summary;
   // Counts as tiles: the number large, what it counts in small capitals. Zeros are left out,
@@ -351,7 +354,7 @@ function summary(
     out.push("</ol>");
     for (const l of stalledMoreLines(r)) out.push(`<p class="muted">${esc(l, true)}</p>`);
   }
-  out.push(flowSection(r, shown, o.flowHref, o.blockedHref), "</section>");
+  out.push(flowSection(r, shown, o.flowHref, o.blockedHref, o.epicsHref), "</section>");
   return out.join("");
 }
 
@@ -388,7 +391,13 @@ function riskBlock(r: Report, shown: Set<string>): string {
  * half of the done cards, the median and the 85th percentile), and the cards that passed a column
  * quickly in the window.
  */
-function flowSection(r: Report, shown: Set<string>, flowHref?: string, blockedHref?: string): string {
+function flowSection(
+  r: Report,
+  shown: Set<string>,
+  flowHref?: string,
+  blockedHref?: string,
+  epicsHref?: string,
+): string {
   if (!r.flow?.length) return "";
   const t = (v: number | null): string => (v === null ? "—" : esc(formatElapsed(v, dayOf(r)), true));
   const scopeTitle = (id: string): string =>
@@ -443,6 +452,12 @@ function flowSection(r: Report, shown: Set<string>, flowHref?: string, blockedHr
       const text = blockedHref ? bl.replace(/; all causes: .*$/, "") : bl;
       const link = blockedHref ? ` <a href="${esc(blockedHref, true)}">Blocked time by cause</a>` : "";
       out.push(`<p class="muted">${title}Blocked time: ${esc(text, true)}.${link}</p>`);
+    }
+    const ep = epicsLine(f);
+    if (ep) {
+      const text = epicsHref ? ep.replace(/ · jiradiff epics$/, "") : ep;
+      const link = epicsHref ? ` <a href="${esc(epicsHref, true)}">Risk per epic</a>` : "";
+      out.push(`<p class="muted">${title}Epics: ${esc(text, true)}.${link}</p>`);
     }
   }
   if (flowHref)

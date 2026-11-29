@@ -335,6 +335,32 @@ function addBlocked(flow: ScopeFlow[], history: ScopeHistory[], issues: IssueRec
   }
 }
 
+/** The attention items that count an open card for the flow section's Epics line. */
+const EPIC_CODES = new Set<AttentionCode>(["stalled", "slow_for_column", "due_date_at_risk", "blocked", "flagged"]);
+
+/**
+ * The flow section's Epics line, from what the report read (no other Jira request): per epic (a
+ * card's parent, sub-tasks left out), its open cards listed with a stalled, slow, due date at
+ * risk, blocked or flagged item, most first. Absent when none.
+ */
+function addEpics(flow: ScopeFlow[], byIssueId: Map<string, IssueDiff>, records: IssueRecord[]): void {
+  const parent = new Map<string, string>();
+  for (const r of records)
+    if (r.parentKey && (r.hierarchyLevel ?? 0) === 0 && !parent.has(r.id)) parent.set(r.id, r.parentKey);
+  for (const f of flow) {
+    const by = new Map<string, number>();
+    for (const d of byIssueId.values()) {
+      const key = parent.get(d.id);
+      if (!key || d.primaryScopeId !== f.scopeId || d.statusCategory === "done") continue;
+      if (d.attention.some((a) => EPIC_CODES.has(a.code))) by.set(key, (by.get(key) ?? 0) + 1);
+    }
+    if (by.size)
+      f.epics = [...by]
+        .map(([key, cards]) => ({ key, cards }))
+        .sort((a, b) => b.cards - a.cards || a.key.localeCompare(b.key));
+  }
+}
+
 /** Due dates are judged when the window ends now (the due dates read are today's), in the Jira profile's zone, with `forecast` selected. */
 const dueOn = (ctx: DiffContext): boolean =>
   ctx.untilIsNow && Boolean(ctx.jiraTimeZone) && ctx.selector(PSEUDO_FIELDS.forecast);
@@ -484,6 +510,7 @@ export function buildReport(input: ReportInput): Report {
   addStalled(input.issues, byIssueId, ctx);
   const flow = input.history && ctx.selector(PSEUDO_FIELDS.slow) ? addFlow(input.history, byIssueId, ctx) : undefined;
   if (flow && input.history) addBlocked(flow, input.history, input.issues, ctx);
+  if (flow) addEpics(flow, byIssueId, [...input.issues, ...(input.history ?? []).flatMap((h) => h.issues)]);
   const stalledSeconds = (d: IssueDiff): number => d.stalled?.seconds ?? 0;
   const byDue = (a: IssueDiff, b: IssueDiff): number =>
     Number(Boolean(dueItem(b))) - Number(Boolean(dueItem(a))) || (dueItem(a) && dueItem(b) ? byDueRisk(a, b) : 0);

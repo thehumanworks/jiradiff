@@ -210,6 +210,8 @@ export function flowLines(r: Report, scopeId?: string): FlowLine[] {
     }
     const bl = blockedLine(f);
     if (bl) out.push({ label: `Blocked time${title}`, text: bl });
+    const ep = epicsLine(f);
+    if (ep) out.push({ label: `Epics${title}`, text: ep });
   }
   if (out.length)
     out.push({ label: "Flow chart", text: "cards per column per day over the history: jiradiff flow (MCP jira_flow)" });
@@ -230,6 +232,21 @@ export function blockedLine(f: ScopeFlow): string | null {
     ? `most in the last ${historyLength(f.historyDays)}, from the history: ${b.top.text}${unread ? ` (${unread})` : ""}`
     : `${unread}`;
   return `${head} · links Jira holds now not checked here; all causes: jiradiff blocked (MCP jira_blocked)`;
+}
+
+/** Epics the flow section's Epics line names; the rest are counted. */
+export const EPICS_IN_LINE = 3;
+
+/**
+ * The flow section's line on epics: those with the most open cards needing attention, and where
+ * to see risk per epic. Null when no open card that needs attention has an epic.
+ */
+export function epicsLine(f: ScopeFlow): string | null {
+  const e = f.epics;
+  if (!e?.length) return null;
+  const shown = e.slice(0, EPICS_IN_LINE).map((x) => `${x.key} ${x.cards}`);
+  const more = e.length > EPICS_IN_LINE ? ` and ${e.length - EPICS_IN_LINE} more` : "";
+  return `open cards with a finding: ${shown.join(", ")}${more} · jiradiff epics`;
 }
 
 /** A line of the flow section. `tone`: a compared measure outside the usual range ("attention": in the direction that can delay work). */

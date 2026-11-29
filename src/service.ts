@@ -9,6 +9,9 @@ import {
   collectByKey,
   collectCard,
   collectCurrentLinks,
+  collectEpics,
+  collectOpenCards,
+  collectOutside,
   collectHistory,
   mergeReads,
   type BoardExtras,
@@ -32,7 +35,17 @@ import {
   type FieldGroup,
   type FieldSelector,
 } from "./fields.ts";
+import { isFlaggedField } from "./attention.ts";
 import { blockedTime, blockerKeys, recordsByKey, type ScopeBlocked } from "./blocked.ts";
+import {
+  type EpicInfo,
+  epicRollup,
+  keysText,
+  type NotJudged,
+  type OpenCard,
+  reportNotes,
+  type ScopeEpics,
+} from "./epics.ts";
 import { columnFlow, type ColumnFlow } from "./columnflow.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
@@ -727,6 +740,229 @@ export async function loadBlocked(
     }),
   );
   return { scopes, tz: l.tz, warnings };
+}
+
+/**
+ * `jiradiff epics`: risk per epic, per scope (see epics.ts), now (it refuses --until). It reads what the daily
+ * report reads, with the history, and builds the report for its findings (slow, stalled, due
+ * date at risk); then, beyond it: per scope one search for the open cards (paged, at most
+ * --history-max), one search per 100 epics for their cards outside the scope (paged), and one
+ * bulk read per 100 epics for the epics' own fields, for the epics no other read holds.
+ */
+export async function loadEpics(
+  args: DiffArgs,
+  config: FileConfig,
+  log: (s: string) => void,
+  makeClient?: ClientFactory,
+  opts: LoadOptions = {},
+): Promise<{ scopes: ScopeEpics[]; tz: string; dueTz: string; warnings: string[] }> {
+  const end = (args.until ?? args.to ?? "").trim();
+  if (end && end.toLowerCase() !== "now")
+    throw new UsageError(
+      `epics reads the open cards, their blocked links and the Flagged field as they are now, so the period ends now; it takes no --until (got "${end}").`,
+    );
+  const settings = settingsFrom(args, config, true);
+  if (settings.history === 0)
+    throw new UsageError("epics forecasts from the history, and --history is 0. Give a length such as 12w or 84d.");
+  const l = await load(args, config, log, makeClient, { ...opts, needsHistory: true });
+  const report = buildReport({
+    site: l.client.baseUrl,
+    mode: "net",
+    ctx: l.ctx,
+    issues: l.issues,
+    warnings: l.warnings,
+    fields: { include: l.settings.include, exclude: l.settings.exclude },
+    now: l.now,
+    history: l.history,
+    reads: l.reads,
+  });
+  const warnings = [...report.warnings];
+  const day = clockOf(l.ctx.working).dayMs / 1000;
+  const notes = reportNotes(report.issues, day);
+  const flaggedIds = [...l.ctx.catalog.byId.values()].filter((f) => isFlaggedField(f.name)).map((f) => f.id);
+  const records = recordsByKey(l.issues, l.history);
+  const epics = new Map<string, EpicInfo>();
+  for (const r of records.values())
+    if ((r.hierarchyLevel ?? 0) >= 1)
+      epics.set(r.key.toUpperCase(), {
+        key: r.key.toUpperCase(),
+        summary: r.summary,
+        url: r.url,
+        status: r.status?.name ?? null,
+        statusCategory: r.status?.category ?? null,
+        dueDate: r.dueDate ?? null,
+      });
+  const seenOpen = new Set<string>();
+  const seenHistory = new Set<string>();
+  const parts: Array<{
+    scope: Scope;
+    h: ScopeHistory | undefined;
+    own: IssueRecord[];
+    open: OpenCard[] | null;
+    openTruncated: boolean;
+  }> = [];
+  for (const scope of l.scopes) {
+    const h = l.history?.find((x) => x.scopeId === scope.id);
+    const own = (h?.issues ?? []).filter((i) => !seenHistory.has(i.id));
+    for (const i of own) seenHistory.add(i.id);
+    let open: OpenCard[] | null = null;
+    let openTruncated = false;
+    try {
+      const res = await collectOpenCards(l.client, scope, settings.historyMax, flaggedIds);
+      open = res.cards.filter((c) => !seenOpen.has(c.key));
+      for (const c of open) seenOpen.add(c.key);
+      openTruncated = res.truncated;
+      if (res.truncated)
+        warnings.push(
+          `${scope.label}: more than ${settings.historyMax} open cards; only the first ${settings.historyMax} were read for the epics. Use --history-max to raise the limit.`,
+        );
+    } catch (err) {
+      warnings.push(`${scope.label}: could not read the open cards (${(err as Error).message}).`);
+    }
+    parts.push({ scope, h, own, open, openTruncated });
+  }
+  // The epics: the parents of the open cards and of the history's cards, as epicRollup finds them.
+  const keysOf = (p: (typeof parts)[number]): string[] => [
+    ...new Set([
+      ...(p.open ?? []).filter((c) => c.level === 0 && c.parentKey).map((c) => c.parentKey!),
+      ...p.own.filter((i) => (i.hierarchyLevel ?? 0) === 0 && i.parentKey).map((i) => i.parentKey!),
+    ]),
+  ];
+  for (const p of parts)
+    for (const c of p.open ?? [])
+      if (c.level >= 1 && !epics.has(c.key))
+        epics.set(c.key, {
+          key: c.key,
+          summary: c.summary,
+          url: c.url,
+          status: c.status?.name ?? null,
+          statusCategory: c.status?.category ?? null,
+          dueDate: null,
+        });
+  // An epic found only by the open-card read has no due date there: it is read with the others.
+  const openOnly = new Set(
+    parts.flatMap((p) => (p.open ?? []).filter((c) => c.level >= 1 && !records.has(c.key)).map((c) => c.key)),
+  );
+  const need = [...new Set(parts.flatMap(keysOf))].filter((k) => !epics.has(k) || openOnly.has(k)).sort();
+  try {
+    const got = await collectEpics(l.client, need);
+    for (const e of got) epics.set(e.key, e);
+    // One Jira did not return (gone, or not visible): not read, so its due date is unknown, not none.
+    for (const k of need) if (!got.some((e) => e.key === k)) epics.delete(k);
+  } catch (err) {
+    for (const k of need) epics.delete(k);
+    warnings.push(`Could not read the epics (${(err as Error).message}); their own due dates are unknown.`);
+  }
+  // What the report's rules could not judge, per scope: in words for the scope, and per kind and card for each epic.
+  const judged = (
+    scope: Scope,
+    open: OpenCard[] | null,
+    hasHistory: boolean,
+  ): { lines: string[]; notJudged: NotJudged } => {
+    const lines: string[] = [];
+    const kinds: NotJudged["kinds"] = {};
+    const cards = new Map<string, string[]>();
+    const add = (key: string, words: string): void => {
+      cards.set(key, [...(cards.get(key) ?? []), words]);
+    };
+    if (report.stalledDays === null) {
+      kinds.stalled = "not checked";
+      lines.push("stalled not checked (turned off or not selected)");
+    }
+    const r = report.reads?.find((x) => x.scopeId === scope.id);
+    if (r?.stalled) {
+      kinds.stalled = `read ${r.stalled}`;
+      lines.push(
+        `stalled read ${r.stalled === "failed" ? "failed" : "cut at --max-issues"}: stalled not judged, stalled cards may be missing`,
+      );
+    }
+    if (!flaggedIds.length) {
+      kinds.flagged = "no Flagged field";
+      lines.push("the site has no Flagged field: flagged not checked");
+    }
+    const f = report.flow?.find((x) => x.scopeId === scope.id);
+    if (!f) {
+      // No history (its read failed) or no flow: slow and the cards' due dates were not judged.
+      kinds.slow = "no history";
+      kinds.due = "no history";
+      if (hasHistory) lines.push("no flow for this scope: slow and card due dates not judged");
+      return { lines, notJudged: { kinds, cards } };
+    }
+    const thin = f.columns.filter((c) => !c.enough).map((c) => c.column);
+    if (thin.length) lines.push(`slow not judged in ${thin.join(", ")}: fewer than ${f.minCards} done cards`);
+    const columnOf = (c: OpenCard): string | null => {
+      const st = c.status;
+      if (st?.category !== "indeterminate") return null;
+      const col = scope.columns?.find((x) => x.statusIds.includes(st.id));
+      return col ? col.name : scope.columns?.length ? null : st.name;
+    };
+    for (const c of open ?? []) {
+      const col = columnOf(c);
+      if (col && thin.includes(col)) add(c.key, `slow in ${col}`);
+    }
+    const gaps = f.unjudged ?? [];
+    for (const u of gaps) add(u.issueKey.toUpperCase(), `slow on ${u.issueKey}`);
+    if (gaps.length)
+      lines.push(
+        `slow not judged on ${keysText(gaps.map((u) => u.issueKey))}: a gap in the changelog, or a status on no board column`,
+      );
+    if (!f.due) {
+      kinds.due = "not selected";
+      lines.push("card due dates not judged (the forecast field is not selected)");
+    } else {
+      // The epics' own due dates are this view's to judge: only their cards count here.
+      const cardKeys = open ? new Set(open.filter((c) => c.level === 0).map((c) => c.key)) : null;
+      const unknownDue = f.due.filter(
+        (d) =>
+          d.risk === "unknown" &&
+          (cardKeys ? cardKeys.has(d.issueKey.toUpperCase()) : !epics.has(d.issueKey.toUpperCase())),
+      );
+      for (const d of unknownDue) add(d.issueKey.toUpperCase(), `card due on ${d.issueKey}`);
+      if (unknownDue.length)
+        lines.push(
+          `due date risk unknown on the open ${unknownDue.length === 1 ? "card" : "cards"} ${keysText(unknownDue.map((d) => d.issueKey))}: no forecast`,
+        );
+    }
+    return { lines, notJudged: { kinds, cards } };
+  };
+  const scopes: ScopeEpics[] = [];
+  for (const p of parts) {
+    let outside: Map<string, { open: string[]; done: number }> | null = null;
+    let outsideRead: "failed" | "truncated" | undefined;
+    const keys = keysOf(p);
+    try {
+      outside = keys.length ? await collectOutside(l.client, p.scope, keys, settings.historyMax) : new Map();
+      if (!outside) {
+        outsideRead = "truncated";
+        warnings.push(
+          `${p.scope.label}: more than ${settings.historyMax} cards of its epics are outside the scope; they were not counted. Use --history-max to raise the limit.`,
+        );
+      }
+    } catch (err) {
+      outsideRead = "failed";
+      warnings.push(`${p.scope.label}: could not read the epics' cards outside the scope (${(err as Error).message}).`);
+    }
+    const j = judged(p.scope, p.open, Boolean(p.h));
+    scopes.push(
+      epicRollup({
+        scopeId: p.scope.id,
+        scopeLabel: p.scope.label,
+        until: l.ctx.until,
+        timeZone: l.jiraTimeZone,
+        statuses: l.ctx.statuses,
+        history: p.h ? { since: p.h.since, issues: p.own, truncated: p.h.truncated } : null,
+        open: p.open,
+        openTruncated: p.openTruncated,
+        epics,
+        outside,
+        ...(outsideRead ? { outsideRead } : {}),
+        notes,
+        unchecked: j.lines,
+        notJudged: j.notJudged,
+      }),
+    );
+  }
+  return { scopes, tz: l.tz, dueTz: l.jiraTimeZone, warnings };
 }
 
 export async function runChangedFields(

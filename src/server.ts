@@ -16,6 +16,8 @@
 //   GET  /api/weekly          the same as text for agents; format=json|markdown
 //   GET  /blocked             blocked time by cause over the history (scope: board, filter, ...)
 //   GET  /api/blocked         the same as JSON; format=text gives the text for agents
+//   GET  /epics               risk per epic: counts, findings, a range, the epic's due date (scope: board, ...)
+//   GET  /api/epics           the same as JSON; format=text gives the text for agents
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -32,11 +34,13 @@ import { JiraError } from "./jira.ts";
 import { briefingJson, briefingLimit, briefingText } from "./briefing.ts";
 import { UNPLANNED_LIMIT, unplannedJson, unplannedToolText } from "./unplannedtool.ts";
 import { blockedJson, blockedText, type ScopeBlocked } from "./blocked.ts";
+import { epicsJson, epicsText, type ScopeEpics } from "./epics.ts";
 import { columnFlowJson, columnFlowText, type ColumnFlow } from "./columnflow.ts";
 import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
 import { sanitize } from "./render/ansi.ts";
 import { renderBlockedPage } from "./render/blockedhtml.ts";
+import { renderEpicsPage } from "./render/epicshtml.ts";
 import { renderExplainPage } from "./render/explainhtml.ts";
 import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
@@ -50,6 +54,7 @@ import {
   envClient,
   isLastVisit,
   loadBlocked,
+  loadEpics,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -81,6 +86,15 @@ export interface Backend {
   weekly?(args: DiffArgs): Promise<Report>;
   /** Blocked time by cause (`jiradiff blocked`). Without it, the server reads Jira for it. */
   blocked?(args: DiffArgs): Promise<Blocked>;
+  /** Risk per epic (`jiradiff epics`). Without it, the server reads Jira for it. */
+  epics?(args: DiffArgs): Promise<Epics>;
+}
+
+export interface Epics {
+  scopes: ScopeEpics[];
+  tz: string;
+  dueTz: string;
+  warnings: string[];
 }
 
 export interface Blocked {
@@ -324,6 +338,9 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache:
     },
     blocked(args) {
       return loadBlocked(args, o.config, log, makeClient, { historyCache });
+    },
+    epics(args) {
+      return loadEpics(args, o.config, log, makeClient, { historyCache });
     },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
@@ -623,6 +640,12 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       backend.blocked ? backend.blocked(a) : loadBlocked(a, o.config, log, o.makeClient, { historyCache }),
     );
   };
+  const epics = (args: DiffArgs): Promise<Epics> => {
+    const a = epicsArgs(args);
+    return memo(JSON.stringify(["epics", a]), () =>
+      backend.epics ? backend.epics(a) : loadEpics(a, o.config, log, o.makeClient, { historyCache }),
+    );
+  };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
@@ -820,6 +843,26 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/epics") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "json").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use json or text.`);
+          const x = await epics(argsFromQuery(q));
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              epicsText(x.scopes, x.dueTz) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
+          return json(res, 200, epicsJson(x.scopes, x.tz, x.dueTz, x.warnings));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (api) {
         const name = url.pathname.slice(5);
         if (!LOOKUPS.includes(name)) return json(res, 404, { error: `Unknown list. Lists: ${LOOKUPS.join(", ")}.` });
@@ -956,6 +999,36 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         }
       }
 
+      if (url.pathname === "/epics") {
+        const args = argsFromQuery(url.searchParams);
+        const scope = queryFromArgs(epicsArgs(args)).toString();
+        try {
+          const x = await epics(args);
+          return html(
+            res,
+            200,
+            renderEpicsPage(x.scopes, {
+              tz: x.tz,
+              dueTz: x.dueTz,
+              warnings: x.warnings,
+              reportHref: scope ? `/?${scope}` : "/",
+              apiHref: `/api/epics${scope ? `?${scope}` : ""}`,
+              explainHref: (key) => `/explain?${explainQuery(key, args)}`,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: risk per epic",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
+            }),
+          );
+        }
+      }
+
       if (url.pathname !== "/")
         return html(
           res,
@@ -1063,6 +1136,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
           flowHref: flowHref(args),
           blockedHref: blockedHref(args),
+          ...(epicsHref(args) ? { epicsHref: epicsHref(args)! } : {}),
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
@@ -1100,6 +1174,19 @@ export function flowHref(a: DiffArgs): string {
 export function blockedHref(a: DiffArgs): string {
   const q = queryFromArgs(explainArgs(a)).toString();
   return q ? `/blocked?${q}` : "/blocked";
+}
+
+/** The epics view's options: an explanation's, and the stalled rule's days. */
+export function epicsArgs(a: DiffArgs): DiffArgs {
+  return { ...explainArgs(a), "stalled-days": a["stalled-days"] };
+}
+
+/** The epics view's address for a report's options; none for a report that ends before now (the view reads now). */
+export function epicsHref(a: DiffArgs): string | undefined {
+  const end = (a.until ?? a.to ?? "").trim().toLowerCase();
+  if (end && end !== "now") return undefined;
+  const q = queryFromArgs(epicsArgs(a)).toString();
+  return q ? `/epics?${q}` : "/epics";
 }
 
 /** The small form on the explain page: another key, with the same scope and options. */
