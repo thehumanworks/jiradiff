@@ -1,6 +1,7 @@
 // Markdown output, for notes, chat messages and agents that read Markdown.
 
 import type { IssueDiff } from "../diff.ts";
+import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import { describeChange, describeColumn, scopeTags, textLines, timeSuffix, truncate } from "./common.ts";
@@ -34,6 +35,7 @@ function issueSection(d: IssueDiff, r: Report, opts: MarkdownOptions): string[] 
   if (stalled) out.push(`- **Stalled:** ${esc(stalled.message)}`);
   const slow = d.attention.find((a) => a.code === "slow_for_column");
   if (slow) out.push(`- **Slow:** ${esc(slow.message)}`);
+  if (d.flow?.verdict === "fast") out.push(`- **Passed quickly:** ${esc(fastPhrase(d.flow))}`);
   for (const c of d.changes) {
     const col = describeColumn(c);
     out.push(

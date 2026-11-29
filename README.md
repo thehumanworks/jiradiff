@@ -154,7 +154,7 @@ Names also forgive small differences:
 
 - The number next to each column name is the number of cards in that column now. Below the cards, `· N unchanged` counts the rest. Counts follow the board: a kanban board's sub-filter (which hides old done cards) applies, and a scrum board counts only its open sprints. Counts are shown only when the window ends now.
 - `--all-cards` shows the unchanged cards too, dimmed, instead of a count. This reads every card on the board, so it is slower on big boards (capped by `--max-issues`).
-- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note. So is a card slow for its column, with `T`, `!n` and its time against the usual one as its note: `6d 4h, 2 visits; usual 1d–2d`.
+- A stalled card (see [Needs attention](#needs-attention)) is shown even without `--all-cards`: dimmed like an unchanged card, with `!n` and `no activity 10d` as its note. So is a card slow for its column, with `T`, `!n` and its time against the usual one first in its note: `6d 4h ×2 · usual 1d–2d` (×2: over 2 visits).
 - A moved card's note starts with the time it spent in the column it left, for example `6d 4h in column Review` (in the HTML report, `after 6d 4h` below the move). A card that left its start column more than once shows the time of the first stay. Column times follow the board of the issue's primary scope (the section it is listed in); on other boards the card shows no time.
 - A card whose status is not mapped to any column goes to a "Not on the board" column.
 - Columns that do not fit the width continue below, as a further row of columns. A move between columns in different rows of columns has no arrow; its notes say where the card went ("moved to …") and came from ("from …").
@@ -517,7 +517,7 @@ Run `jiradiff --format json`. The JSON always holds the full report (`--brief` c
     "stalled": {                                                                             // only on stalled issues
       "lastActivityAt": "...", "seconds": 864000,                                            // last change, comment or creation; whole seconds since, to the end of the window
       "status": "In Progress", "statusEnteredAt": "...", "statusSeconds": 1123200,           // time in the current status (null when unknown)
-      "column": "In Progress", "columnEnteredAt": "...", "columnSeconds": 1123200            // board scopes: time in the current column
+      "column": "In Progress", "columnEnteredAt": "...", "columnSeconds": 1123200            // board scopes: time in the current column (current visit; for the total see flow.seconds)
     },
     "flow": {                                                                                // only when the history judged the card
       "column": "Review", "seconds": 532800, "visits": 2,                                    // total whole seconds in the column over its visits since it was last reopened

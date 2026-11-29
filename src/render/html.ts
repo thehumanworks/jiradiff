@@ -112,7 +112,9 @@ function issue(v: IssueView, boardLink: string | null): string {
     ext(d.url, esc(d.key, true), "key"),
     attn,
     `<h3>${esc(d.summary, true)}</h3>`,
-    `<p class="facts">${facts.join(" · ")}${boardLink ? ` · <a href="#${boardLink}">On the board</a>` : ""}</p></header>`,
+    `<p class="facts">${facts.join(" · ")}${boardLink ? ` · <a href="#${boardLink}">On the board</a>` : ""}</p>`,
+    v.flowNote ? `<p class="facts">${esc(v.flowNote, true)}</p>` : "",
+    "</header>",
     v.notes.length ? `<div class="inotes">${notes(v.notes)}</div>` : "",
     v.hunks.map(hunk).join(""),
     "</article>",
@@ -309,7 +311,7 @@ function flowSection(r: Report): string {
         : `<tr><th scope="row">${esc(c.column, true)}</th><td>${c.n}</td><td colspan="3" class="muted">not enough history (needs ${f.minCards} done cards)</td></tr>`,
     );
     out.push(
-      `<table class="flow"><caption>${title}Time in column of the cards done in the last ${historyLength(f.historyDays)}${f.truncated ? ` (history cut at ${f.issuesRead} cards)` : ""}</caption>`,
+      `<table class="flow"><caption>${title}Time in column. Usual = the middle half of cards done in the last ${historyLength(f.historyDays)}${f.truncated ? ` (history cut at ${f.issuesRead} cards)` : ""}</caption>`,
       `<thead><tr><th scope="col">Column</th><th scope="col">Cards</th><th scope="col">Usual</th><th scope="col">Median</th><th scope="col">85% within</th></tr></thead>`,
       `<tbody>${rows.join("") || `<tr><td colspan="5" class="muted">Not enough history.</td></tr>`}</tbody></table>`,
     );

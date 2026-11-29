@@ -14,7 +14,9 @@ import {
   type ColumnStats,
 } from "./flow.ts";
 import { formatElapsed } from "./time.ts";
-import type { IssueRecord, Scope, StatusInfo } from "./types.ts";
+import type { IssueRecord, Scope, StatusCategory, StatusInfo } from "./types.ts";
+
+const CATEGORY_RANK: Record<StatusCategory, number> = { new: 0, indeterminate: 1, done: 2, unknown: 3 };
 
 /** The usual time in a column: the middle half of its done cards (p25 to p75), the median and the 85th percentile. */
 export interface FlowUsual {
@@ -142,10 +144,17 @@ export function scopeFlow(
   const slow: Judged[] = [];
   const fast: Judged[] = [];
   const usual: Judged[] = [];
+  // Without a board: where each column comes in the cards' paths (index of first visit, summed), to order them.
+  const place = new Map<string, { sum: number; n: number }>();
   for (const issue of h.issues) {
     if (!issue.inScopeIds.includes(scope.id)) continue;
     const progress = inProgressColumns(flowColumns(issue, scope.columns, o.statuses), o.statuses);
-    for (const t of cardColumnTimes(issue, scope.columns, h.until, o.statuses)) {
+    const times = cardColumnTimes(issue, scope.columns, h.until, o.statuses);
+    times.forEach((t, i) => {
+      const p = place.get(t.column) ?? { sum: 0, n: 0 };
+      place.set(t.column, { sum: p.sum + i, n: p.n + 1 });
+    });
+    for (const t of times) {
       if (!progress.has(t.column)) continue;
       const inWindow = t.final && t.leftAt !== null && t.leftAt > o.windowSince && t.leftAt <= h.until;
       if (!t.open && !inWindow) continue;
@@ -177,8 +186,20 @@ export function scopeFlow(
       x.issue.key.localeCompare(y.issue.key),
   );
 
-  // On a board, every in-progress column, so that one without enough done cards says so.
-  const names = scope.columns ? [...inProgressColumns(scope.columns, o.statuses)] : b.columns.map((c) => c.column);
+  // On a board, every in-progress column in board order, so that one without enough done cards says so.
+  // Without a board, by status category (a status of that name), then by the average place in the cards' paths.
+  const rank = (name: string): number =>
+    Math.min(
+      ...[...o.statuses.values()].filter((st) => st.name === name).map((st) => CATEGORY_RANK[st.category] ?? 3),
+      3,
+    );
+  const avg = (name: string): number => {
+    const p = place.get(name);
+    return p ? p.sum / p.n : Number.POSITIVE_INFINITY;
+  };
+  const names = scope.columns
+    ? [...inProgressColumns(scope.columns, o.statuses)]
+    : b.columns.map((c) => c.column).sort((x, y) => rank(x) - rank(y) || avg(x) - avg(y) || x.localeCompare(y));
   for (const c of b.columns) if (!names.includes(c.column)) names.push(c.column);
   const columns: FlowColumn[] = names.map((name) => {
     const s = b.columns.find((c) => c.column === name);

@@ -239,7 +239,9 @@ describe("MCP jira_diff with a history", () => {
     expect(JSON.parse(await run({ brief: true })).flow[0].slow).toHaveLength(1);
     const text = await run({ format: "text" });
     expect(text).toContain("ABC-50  10d in In Progress; usual 1d 4h to 1d 13h");
-    expect(text).toContain("Flow  cards done in the last 12w: In Progress usual 1d 4h to 1d 13h (10 cards)");
+    expect(text).toContain(
+      "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d 4h to 1d 13h (10 cards)",
+    );
     // --history 0: no history read, no flow.
     calls.length = 0;
     expect(JSON.parse(await run({ history: "0" })).flow).toBeUndefined();

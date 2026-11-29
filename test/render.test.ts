@@ -196,7 +196,7 @@ describe("renderers", () => {
     expect(text).toMatch(new RegExp(`ABC-107  ${slow}  Retry failed payment webhooks`));
     expect(text).toMatch(new RegExp(`Slow\\s+${slow}`));
     expect(text).toContain(
-      "Flow  cards done in the last 12w: In Progress usual 1d to 3d (13 cards) · Review usual 1d to 2d (13 cards)",
+      "Flow  usual = the middle half of cards done in the last 12w: In Progress 1d to 3d (13 cards) · Review 1d to 2d (13 cards)",
     );
     expect(text).toContain("Passed quickly  ABC-108 Review in 3m; usual 1d to 2d");
     // Order: change items, then slow (by ratio to the median), then stalled; a stalled and slow card has one item.
@@ -211,10 +211,10 @@ describe("renderers", () => {
     const plain = new Painter("none");
     const split = renderVisual(r, plain, { width: 120, split: true, brief: false, context: 2, maxRows: 30 });
     expect(split).toMatch(/ T ABC-107 .* ! 1 {2}no change/);
-    const board = renderBoards(r, plain, { width: 200, brief: false });
+    const board = renderBoards(r, plain, { width: 130, brief: false });
     expect(board).toMatch(/ABC-107 +T !1/);
-    expect(board).toContain("6d 4h, 2 visits; usual 1d–2d");
-    expect(board).toContain("no activity 10d · 13d; usual 1d–3d");
+    expect(board).toContain("6d 4h ×2 · usual 1d–2d · A…"); // 130 columns: the range fits
+    expect(board).toContain("13d · usual 1d–3d · no act…");
     expect(board).toMatch(/ABC-103 +T !3/); // the card, not the ghost it left in Review
     expect(board).not.toMatch(/ABC-103 +T\n/);
     const viewer = new Viewer(r, plain, { split: null, context: 3, maxRows: 400 });

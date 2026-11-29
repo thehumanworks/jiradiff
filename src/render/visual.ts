@@ -5,6 +5,7 @@
 // that raised them.
 
 import type { CommentChange, FieldChange, IssueDiff } from "../diff.ts";
+import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
 import { formatDateTime, formatElapsed } from "../time.ts";
@@ -42,6 +43,8 @@ export interface IssueView {
   letter: Letter;
   /** Attention notes not tied to one field. */
   notes: string[];
+  /** A note that is not an attention item: the column the card passed quickly ("Passed quickly: Review in 3m; usual 1d to 2d"). */
+  flowNote?: string;
   hunks: Hunk[];
 }
 
@@ -256,7 +259,8 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
         : d.joinedScopeIds.length
           ? "J"
           : "M";
-  return { diff: d, letter, notes, hunks };
+  const flowNote = d.flow?.verdict === "fast" ? sanitize(`Passed quickly: ${fastPhrase(d.flow)}`, true) : undefined;
+  return { diff: d, letter, notes, hunks, ...(flowNote ? { flowNote } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -477,6 +481,7 @@ export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[
       o.width,
     ),
   ];
+  if (v.flowNote) out.push(compose(p, [[`   ${v.flowNote}`, "muted"]], o.width));
   out.push(...placeNotes(p, v.notes, o));
   for (const h of v.hunks) out.push(...hunkLines(p, h, o));
   return out;

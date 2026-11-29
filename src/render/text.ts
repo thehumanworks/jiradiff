@@ -65,16 +65,17 @@ export const FAST_SHOWN = 5;
  * cards done in the history, and the cards that passed a column quickly in the window. Nothing
  * without a history read.
  */
-export function flowLines(r: Report): Array<{ label: string; text: string }> {
+export function flowLines(r: Report, scopeId?: string): Array<{ label: string; text: string }> {
   const out: Array<{ label: string; text: string }> = [];
   for (const f of r.flow ?? []) {
+    if (scopeId !== undefined && f.scopeId !== scopeId) continue;
     const title = r.scopes.length > 1 ? ` · ${r.scopes.find((s) => s.id === f.scopeId)?.title ?? f.scopeId}` : "";
     const cols = f.columns.map((c) =>
       c.enough && c.p25Seconds !== null && c.p75Seconds !== null
-        ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds })} (${plural(c.n, "card")})`
+        ? `${c.column} ${usualPhrase({ p25Seconds: c.p25Seconds, p75Seconds: c.p75Seconds }).replace(/^usual /, "")} (${plural(c.n, "card")})`
         : `${c.column} not enough history (${c.n} of ${f.minCards} done cards)`,
     );
-    const head = `cards done in the last ${historyLength(f.historyDays)}${f.truncated ? `, ${f.issuesRead} cards read (cut at --history-max)` : ""}`;
+    const head = `usual = the middle half of cards done in the last ${historyLength(f.historyDays)}${f.truncated ? ` (${f.issuesRead} cards read, cut at --history-max)` : ""}`;
     out.push({ label: `Flow${title}`, text: `${head}: ${cols.length ? cols.join(" · ") : "not enough history"}` });
     if (f.fast.length) {
       const shown = f.fast.slice(0, FAST_SHOWN).map((c) => `${c.issueKey} ${fastPhrase(c)}`);
@@ -171,6 +172,7 @@ function issueBlock(
   if (stalled) lines.push(`    ${p.cyan("Stalled".padEnd(nameWidth))} ${stalled.message}`);
   const slow = d.attention.find((a) => a.code === "slow_for_column");
   if (slow) lines.push(`    ${p.cyan("Slow".padEnd(nameWidth))} ${slow.message}`);
+  if (d.flow?.verdict === "fast") lines.push(`    ${p.cyan("Passed quickly".padEnd(nameWidth))} ${fastPhrase(d.flow)}`);
   for (const c of d.changes) lines.push(...fieldLine(c, r, opts, p, nameWidth));
   for (const c of d.comments) {
     const label = (c.edited ? "Comment edited" : "Comment").padEnd(nameWidth);

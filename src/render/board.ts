@@ -173,11 +173,11 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       place(end, {
         ...base,
         kind: "same",
+        // The slow part first, short ("6d 4h ×2 · usual 1d–2d", ×2: over 2 visits), so a narrow card keeps the range.
         note: join([
+          f ? `${formatElapsed(f.seconds)}${f.visits > 1 ? ` ×${f.visits}` : ""}` : null,
+          f ? usualPhrase(f.usual).replace(" to ", "–") : null,
           d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null,
-          f
-            ? `${formatElapsed(f.seconds)}${f.visits > 1 ? `, ${f.visits} visits` : ""}; ${usualPhrase(f.usual).replace(" to ", "–")}`
-            : null,
           d.assignee ?? "Unassigned",
         ]),
       });

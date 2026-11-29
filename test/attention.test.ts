@@ -245,7 +245,7 @@ describe("slow for its column", () => {
       ["Review", 9, false, 129600],
     ]);
     expect(text(r)).toContain(
-      "Flow  cards done in the last 12w: In Progress not enough history (9 of 10 done cards) · Review not enough history (9 of 10 done cards)",
+      "Flow  usual = the middle half of cards done in the last 12w: In Progress not enough history (9 of 10 done cards) · Review not enough history (9 of 10 done cards)",
     );
     // A board column no done card visited is listed too.
     expect(report([], []).flow![0]!.columns.map((c) => [c.column, c.n, c.medianSeconds])).toEqual([
@@ -292,5 +292,78 @@ describe("slow for its column", () => {
     expect(out).not.toContain("ABC-300 ");
     expect(out).toContain("and 2 more slow (the 20 slowest are listed; JSON has all)");
     expect(trimStalled(r).issues).toHaveLength(20);
+  });
+
+  test("each card against its primary scope's baseline; a card that left its column is not slow; --history sets the period", () => {
+    const BOARD2 = { ...BOARD, id: "board:2", label: "Ops board", boardId: 2, jql: "project = ABC" };
+    // Board 2's done cards spent four times as long in each column: Review usual 4d to 8d there.
+    const slower = doneCards().map((c) => ({
+      ...c,
+      inScopeIds: ["board:2"],
+      histories: c.histories.map((h, k) => ({
+        ...h,
+        at: k ? c.histories[0]!.at + (h.at - c.histories[0]!.at) * 4 : h.at,
+      })),
+    }));
+    const inReview = (id: string, days: number, scope: string) =>
+      issue({
+        id,
+        key: `ABC-${id}`,
+        status: STATUSES[2]!,
+        inScopeIds: [scope],
+        histories: [
+          hist(T0 - (days + 1) * 24 * H, [statusItem("1", "2")]),
+          hist(T0 - days * 24 * H, [statusItem("2", "3")]),
+        ],
+      });
+    const both = inReview("401", 6, "board:1"); // 7d at the end: slow on board 1, usual on board 2
+    const onlyTwo = inReview("402", 30, "board:2"); // 31d at the end: slow on board 2
+    // Left Review forward (to Done) in the window after 8d 5h there: done, not slow now.
+    const left = issue({
+      id: "403",
+      key: "ABC-403",
+      status: STATUSES[3]!,
+      histories: [
+        hist(T0 - 300 * H, [statusItem("1", "2")]),
+        hist(T0 - 200 * H, [statusItem("2", "3")]),
+        hist(T0 + 5 * H, [statusItem("3", "4")]),
+      ],
+    });
+    const ctx = context({ scopes: [BOARD, BOARD2], stalledDays: 0 });
+    const scopeHistory = (scopeId: string, issues: IssueRecord[], days = 84) => ({
+      scopeId,
+      since: ctx.until - days * 24 * H,
+      until: ctx.until,
+      issues: issues.map((i) => ({ ...i, inScopeIds: [scopeId] })),
+      truncated: false,
+      issuesRead: 0,
+      requests: 0,
+    });
+    const build = (days: number) =>
+      buildReport({
+        site: "https://example.atlassian.net",
+        mode: "net",
+        ctx,
+        now: ctx.until,
+        warnings: [],
+        fields: { include: null, exclude: [] },
+        issues: [left],
+        history: [
+          scopeHistory("board:1", [both, left, ...doneCards()], days),
+          scopeHistory("board:2", [both, onlyTwo, ...slower], days),
+        ],
+      });
+    const r = build(84);
+    expect(r.attention.map((a) => [a.issueKey, a.scopeId, a.code, a.message])).toEqual([
+      ["ABC-402", "board:2", "slow_for_column", "31d in Review; usual 4d to 8d"],
+      ["ABC-401", "board:1", "slow_for_column", "7d in Review; usual 1d to 2d"],
+    ]);
+    expect(r.flow!.map((f) => f.slow.map((c) => c.issueKey))).toEqual([["ABC-401"], ["ABC-402"]]);
+    expect(r.issues.find((d) => d.key === "ABC-403")!.flow).toBeUndefined();
+    // --history 14d: only ABC-403 was done in the period, so no column has enough history and nobody is judged.
+    const short = build(14);
+    expect(short.flow![0]).toMatchObject({ since: ctx.until - 14 * 24 * H, historyDays: 14 });
+    expect(short.flow![0]!.columns.map((c) => c.n)).toEqual([1, 1]);
+    expect(short.attention).toEqual([]);
   });
 });
