@@ -96,6 +96,7 @@ jiradiff doctor -b 42                                      # check jiradiff's as
 jiradiff -b 42 --format json                               # for agents and scripts
 jiradiff explain APP-311 -b 42                             # where one card's time went
 jiradiff flow -b 42                                        # cards per column per day: where work piles up
+jiradiff weekly -b 42 > week.md                            # the last 7 days on one page, for a staff meeting
 jiradiff blocked -b 42                                     # blocked time by cause: blockers, flags, waiting statuses
 jiradiff epics -b 42                                       # risk per epic: findings, a range, the epic's due date
 ```
@@ -597,6 +598,63 @@ finding usual | In Progress | now 2 cards; usual 2 to 5 (10th to 95th percentile
 
 On `jiradiff serve` the page is `/flow` (linked from the report's flow section), the JSON `/api/flow` (`format=text` for the text), and MCP has `jira_flow`. The daily report's text and Markdown point to it in one line.
 
+## Weekly summary: `jiradiff weekly`
+
+`jiradiff weekly [scope] [--until <time>] [-o markdown|text|json|html]` puts the last 7 days on one page for a staff meeting: what finished, what is slow, stalled or at risk of missing its due date, and how the week compares with the weeks before. It is made from the report of those 7 days with its history (the same Jira requests as `jiradiff -b 42 --since 7d`, no more) and adds no analysis of its own: every line is a part of that report. The 7 days end at `--until` (default now); `--since` is refused. Markdown is the default, to paste into a document or a chat (here from the test sample; keys link to Jira):
+
+```markdown
+# Weekly summary: Team board (board 1)
+
+_Thu 19 Nov 2026 12:00 → Thu 26 Nov 2026 12:00 (7d to now, Europe/London)_
+
+**At risk:** 1 overdue (of 5 open cards with a due date): ABC-111  
+**Slow:** 3 slow for their column (2 in In Progress, 1 in Review): ABC-106, ABC-107, ABC-103; 1 stalled (named above)  
+**Changed:** against the earlier 7d windows: done fewer than usual (31; usual 38 to 57; the previous 7d was usual), moved back more than usual (8; usual 2 to 3; the previous 7d was usual), started fewer than usual (29; usual 41 to 55; the previous 7d was usual)  
+
+## Finished: 2 cards
+
+_Finished counts cards that ended the week done; Done below counts every move into done._
+
+- ABC-108 Bump the logging library to 2.4 (Cara Diaz)
+- ABC-104 Update the onboarding emails (Ann)
+
+## Slow, stalled or at risk of missing its due date
+
+**Due date at risk (1)**
+
+- ABC-111 due 24 Nov; overdue — Renew the payment provider certificate (Bob Ray)
+
+**Slow for its column (2, and 1 more under Stalled)**
+
+- ABC-107 6d 4h in Review over 2 visits; usual 8h to 1d — Retry failed payment webhooks (Ann Lee)
+- ABC-103 4d 20h in In Progress over 2 visits; usual 16h to 2d — Move billing jobs to the new queue (Unassigned)
+
+**Stalled (1)**
+
+- ABC-106 No activity for 10d · 13d in column In Progress; usual 16h to 2d — Migrate the audit log to the new storage cluster (Dan Moss)
+
+## Compared with the weeks before
+
+_the last 7d against the 11 7d windows before it; usual = lowest to highest_
+
+- ⚠ **Done:** 31 cards; previous 7d: 42; usual 38 to 57: fewer than usual; the previous 7d was usual
+- **Started:** 29; previous 7d: 43; usual 41 to 55: fewer than usual; the previous 7d was usual
+- ⚠ **Moved back:** 8; previous 7d: 2; usual 2 to 3: more than usual; the previous 7d was usual
+- **Reopened:** 0; previous 7d: 0; usual 0: no notable change
+- **Cycle time:** median 2d; previous 7d: 2d; usual 2d: no notable change
+- **In progress at the end:** 11 cards; previous 7d: 13; usual 11 to 18: no notable change
+- **Rework:** moved back or reopened, against 11 earlier windows
+  - ⚠ **Back from Review:** 8 of 37 that left (22%): ABC-103, ABC-107, ABC-1011, ABC-1026, ABC-2001, and 3 more; usual 4% to 7%: more than usual
+```
+
+- **The period** and its time zone come first ("to now" when the week ends now), then the [risk summary](#risk-summary) as every output has it, so a question that could not be judged keeps its `unknown` line and reason.
+- **Finished**: the cards moved to done in the 7 days (net, as the report's "done" count), 10 at most, then "and N more". This can differ from Done in the comparison, which counts every move into done that counts, from the history (a card done twice counts twice). A line under the heading says so. A window search cut at `--max-issues`, or a cut or failed read for cards that left the scope, makes it "at least", and with no card found "None found in the cards read (the window search was cut)", never a plain none.
+- **Slow, stalled or at risk**: the attention items of those rules ([Due dates at risk](#due-dates-at-risk), [Slow for its column](#slow-for-its-column), stalled), worst first, 5 per group, each with its message as the evidence. A slow card that is also stalled is listed under Stalled, and the slow group's heading counts it (`Slow for its column (2, and 1 more under Stalled)`). "None found" only when due dates, slow and stalled were fully judged (the At risk and Slow lines, a history for every scope, the stalled rule on) and every read came back whole; otherwise a line says that not everything could be judged. The page's count tiles show `?`, not 0, for a question not fully judged.
+- **Compared with the weeks before**: [Compared with before](#compared-with-before) for the 7-day window against the 7-day windows before it, every measure in a fixed order (done, started, moved back, reopened, cycle time, in progress) with the previous week and the usual range, then [Rework](#rework). ⚠ marks a change that can delay work.
+- **Not known**: the Jira reads that failed or were cut, in words, and the warnings.
+- It says what the data shows, never why, and gives no advice.
+- `-o text` (MCP `jira_weekly`'s default, `/api/weekly` on `jiradiff serve`) is compact text for agents: a fixed line order (`weekly`, `risk`, `finished`, `watch`, `compare`, `rework`, `unknown`, `warning`), `|` columns, no colour. `-o json` (`schemaVersion: 1`, `format=json`) has every card and each measure's numbers; `-o html` is the page `/weekly` shows.
+
 ## Blocked time by cause: `jiradiff blocked`
 
 `jiradiff blocked [scope] [--until <time>] [--history <d>] [-o visual|text|json]` adds up what cost the board the most time over the [flow history](#flow-history) (default the last 12 weeks): per blocking issue, flags, and waiting statuses. It says what Jira recorded, "while", never "because".
@@ -739,10 +797,13 @@ On `jiradiff serve` the page is `/epics` (linked from the report's flow section;
 |---|---|
 | `GET /` | The start page with the form, or the report when the query names a scope (or the config file has a `defaultView`) |
 | `GET /api/diff?…` | The report as JSON, in the `--format json` shape below. `format=markdown` or `format=html` gives the Markdown (`text/markdown`) or the self-contained HTML report instead; `download=1` adds `Content-Disposition: attachment` with the file name above (the page's Download links) |
+| `GET /api/briefing?…` | The top risks as text for agents (`text/plain`; see [The briefing](#the-briefing-top-risks-in-one-call)); `format=json` gives the same as JSON, `limit` the cards listed (default 10). Same query and cache as `/api/diff`, so one after the other asks Jira once |
 | `GET /explain?key=KEY&…` | Where one card's time went: the timeline as a heat map, the conditions as bands, the path, each column against the usual. HTML and CSS with inline SVG, no script. A form asks for another key |
 | `GET /api/explain?key=KEY&…` | The explanation as JSON (the `explain -o json` shape); `format=text` gives the text for agents (`text/plain`), followed by one `warning …` line per warning |
 | `GET /flow?…` | Cards per column per day over the history: the findings, a bar chart per in-progress column with its usual range, arrivals per day for To Do and Done. HTML and CSS with inline SVG, no script |
 | `GET /api/flow?…` | The same as JSON (the `flow -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
+| `GET /weekly?…` | The [weekly summary](#weekly-summary-jiradiff-weekly) of the 7 days to `until`: the query parameters of `/` but `since`, which is refused (400) |
+| `GET /api/weekly?…` | The same as text for agents (`text/plain`); `format=json` or `format=markdown` |
 | `GET /blocked?…` | Blocked time by cause over the history: the total, the costliest causes with a bar and their cards, what could not be counted. HTML, no script |
 | `GET /api/blocked?…` | The same as JSON (the `blocked -o json` shape); `format=text` gives the text for agents, followed by one `warning …` line per warning |
 | `GET /epics?…` | Risk per epic: counts, open cards with a finding, a range for the open cards, the epic's due date against it. HTML, no script |
@@ -762,8 +823,10 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | Tool | Does |
 |---|---|
 | `jira_diff` | The report. Arguments as on the command line: `boards`, `filters`, `projects`, `jql`, `where`, `view`, `since`, `until`, `timezone`, `fields`, `exclude`, `ignore_bots`, `all_fields`, `show_reverted`, `mode` (`net`/`log`), `max_issues`, `stalled_days`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `json` (default), `markdown`, `text` or `board`; `all_cards` adds the unchanged cards to `board`. `brief=true` returns only the summary, the attention list and the flow section, for large scopes (due dates at risk folded per risk in text and Markdown, `flow[].due` slimmed in JSON). |
+| `jira_briefing` | The top risks in a few lines (see below): the scope, `since`, `until`, `timezone`, `max_issues`, `stalled_days`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`; `limit` (cards listed, default 10); `format`: `text` (default) or `json` |
 | `jira_explain` | Where one card's time went: `key` (required), the scope (`boards`, `filters`, `projects`, `jql`, `where`, `view`), `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#explain-a-card-jiradiff-explain), with any warnings in a second text block) or `json`. A key that does not exist, or a card outside the scope, is a tool error that says which |
 | `jira_flow` | Cards per column per day over the history: the scope, `until`, `timezone`, `history`, `history_max`. `format`: `text` (default; the [text for agents](#cards-per-column-jiradiff-flow), with any warnings in a second text block) or `json` (the daily series) |
+| `jira_weekly` | The [weekly summary](#weekly-summary-jiradiff-weekly) of the 7 days to `until`: the scope, `until`, `timezone`, the working-time arguments, `stalled_days`, `history`, `history_max`, `max_issues`. `format`: `text` (default), `json` or `markdown` |
 | `jira_blocked` | Blocked time by cause over the history: the scope, `until`, `timezone`, `history`, `history_max`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#blocked-time-by-cause-jiradiff-blocked), with any warnings in a second text block) or `json` (every line and card) |
 | `jira_epics` | Risk per epic: the scope, `until`, `timezone`, `history`, `history_max`, `stalled_days`, `working_days`, `working_hours`, `working_tz`. `format`: `text` (default; the [text for agents](#risk-per-epic-jiradiff-epics), with any warnings in a second text block) or `json` (every epic, card and finding) |
 | `list_boards`, `list_filters`, `list_projects` | Find scope names and ids |
@@ -771,6 +834,33 @@ Query parameters for `/` and `/api/diff`: `board`, `filter`, `project` (repeat t
 | `list_versions`, `list_statuses`, `list_users` | Values for JQL in `jql` or `where` |
 | `list_views` | Saved views from the config file |
 | `attention_rules` | The "needs attention" rules and their codes |
+
+### The briefing: top risks in one call
+
+`jira_briefing` (and `GET /api/briefing`) answers "what are the top risks here?" in a few lines for an agent's context, from the same report as `jira_diff` and with the same Jira reads, no more:
+
+```
+briefing | Team board (board 1) | 2026-11-25T12:00Z to 2026-11-26T12:00Z
+At risk | attention | 1 overdue, 1 likely late, 1 at risk (of 5 open cards with a due date): ABC-111, ABC-112, ABC-115
+Slow | attention | 3 slow for their column (2 in In Progress, 1 in Review): ABC-106, ABC-107, ABC-103; 1 stalled (named above); 2 blocked or flagged in the window: ABC-121, ABC-120
+Changed | attention | against the earlier 24h windows: in progress at the end more than usual (10; usual 0 to 3; as in the previous 24h)
+cards 10 with a risk, most serious first
+1 | ABC-111 | Renew the payment provider certificate | Bob Ray | due 24 Nov; overdue
+2 | ABC-112 | Ship the holiday banner | Ann Lee | due 27 Nov; half the comparable cards took until 28 Nov or later: likely late
+3 | ABC-115 | Export invoices for the auditors | Cara Diaz | due 29 Nov; half the comparable cards took until 27 Nov or later, the slowest of them until 1 Dec or later: at risk
+4 | ABC-121 | Fix the red report line | unassigned | Flagged: Impediment; since 2026-11-25T16:00Z
+5 | ABC-120 | Rotate the API keys | Ann | blocked: Status is now Blocked; since 2026-11-25T15:00Z
+and 5 more cards (1 stalled, 2 slow, 2 reopened) | limit 5; raise it to list them
+```
+
+- **First the [risk summary](#risk-summary)**, one line per question with its level (`attention`, `change`, `ok`, `unknown`), as every output prints it.
+- **Then one line per card**: key, title, assignee, and each of its risks with the evidence, the message of its [attention item](#needs-attention): the due date against the forecast (`due_date_at_risk`), the time in the column against the usual range (`slow_for_column`), the time without activity and the last activity (`stalled`), and since when a card is blocked (a blocked status) or flagged. The risks: overdue, likely late, at risk, blocked or flagged in the window, stalled, slow for its column, reopened in the window. Reopened cards are those of the `reopened` attention item and those behind the Reopened share of [Rework](#rework) with the scope's share (`reopened in the window; scope rework: 2 of 3 done or reopened (67%)`); a card that Rework alone names (reopened and done again in the window, so with no net change) has no known title or assignee in the briefing (`-` for both).
+- **Most serious first**: by the card's worst risk in that order (blocked and flagged rank together), then as in the attention list (due dates by risk and day, slow cards by their ratio to the median, stalled cards by time).
+- **At most `limit` cards** (default 10), then `and N more cards (…)`, counted by their worst risk.
+- **Times**: the header's times and every `since` and `last activity` are UTC; due days are calendar days in the Jira profile's zone, as in the due-date messages.
+- **Never all clear over what was not judged**: a question whose level is `unknown` keeps its line and is named again in a `not judged | …` line (a line at `attention` can still name parts it could not judge in its own text), and each Jira read that failed or was cut gets a `read | <scope> | …` line in words (`the history read was cut at --history-max`), and a scope whose reopened cards a changelog gap hides gets `not judged | Reopened | <scope>: a gap in the changelog of ABC-5 may hide a reopening`. With no card found, the line reads `cards none found in what could be judged` then; `cards none with a risk` only under the single all-clear line; else, when everything was judged, `cards none with a risk of their own; the lines above still apply` (a scope-level change in Changed, for example). Warnings follow as `warning …` lines.
+- Text from Jira is cleaned as in the other text outputs, and `|` in it becomes a space. It says what Jira recorded, not why.
+- `format=json` has the same, with the raw Jira text and ISO times (`schemaVersion: 1`): `risk` (as `summary.risk`), `cards` (all cards with a risk), `limit`, `items[]` (`issueKey`, `summary`, `url`, `assignee`, `scopeId`, `known: false` on a card that only Rework names, whose `summary` is then `""` and `assignee` `null`, `risks[]` with `kind` `overdue`, `likely_late`, `at_risk`, `blocked`, `flagged`, `stalled`, `slow` or `reopened`, `message` and, where known, `since`), `more` (the cards not listed, per worst risk), `unknown` (the questions whose level is `unknown`; a line at `attention` can still name parts it could not judge in its text), `reopenedUnknown` (per scope, the cards whose changelog gap may hide a reopening), `reads` and `warnings`.
 
 Bad input (an unknown board, a bad date) comes back as a tool error with the message and suggestions, so the agent can correct itself.
 
@@ -1052,8 +1142,10 @@ The source is plain TypeScript with erasable syntax only, so Node can run it wit
 | `src/explain.ts` | One card's cycle explained (`jiradiff explain`): columns against the baseline, conditions, moves back; its text and JSON |
 | `src/render/timeline.ts` | The explanation drawn: the timeline model (visits and gaps in time order, heat steps) and the terminal picture (`-o visual`, the viewer's `e`) |
 | `src/render/explainhtml.ts` | The explain page of `jiradiff serve` (`/explain`): heat map in HTML and inline SVG |
+| `src/weekly.ts`, `src/render/weeklyhtml.ts` | The weekly summary (`jiradiff weekly`): composed from a 7-day report; its Markdown, text and JSON, and its page (`/weekly`) |
 | `src/attention.ts` | "Needs attention" rules |
 | `src/risksummary.ts` | The risk summary that opens every output: at risk, slow, changed; its wording and the empty cases |
+| `src/briefing.ts` | The briefing (`jira_briefing`, `/api/briefing`): the risk summary, then the cards with a risk ranked and capped, with their evidence; its text and JSON |
 | `src/fields.ts` | Field groups, kinds and the selector |
 | `src/report.ts` | Report model shared by all outputs |
 | `src/render/text.ts`, `markdown.ts`, `json.ts` | Compact text, Markdown and JSON output |

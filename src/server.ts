@@ -6,10 +6,13 @@
 //   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
 //   GET  /api/diff            the same report as JSON (the --format json shape); format=markdown|html,
 //                             download=1 for a file (the page's Download links)
+//   GET  /api/briefing        the top risks as text for agents (see briefing.ts); format=json, limit=N
 //   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
 //   GET  /api/flow            the same as JSON; format=text gives the text for agents
+//   GET  /weekly              the weekly summary: the 7 days to `until` (scope: board, filter, ...)
+//   GET  /api/weekly          the same as text for agents; format=json|markdown
 //   GET  /blocked             blocked time by cause over the history (scope: board, filter, ...)
 //   GET  /api/blocked         the same as JSON; format=text gives the text for agents
 //   GET  /epics               risk per epic: counts, findings, a range, the epic's due date (scope: board, ...)
@@ -27,6 +30,7 @@ import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
+import { briefingJson, briefingLimit, briefingText } from "./briefing.ts";
 import { blockedJson, blockedText, type ScopeBlocked } from "./blocked.ts";
 import { epicsJson, epicsText, type ScopeEpics } from "./epics.ts";
 import { columnFlowJson, columnFlowText, type ColumnFlow } from "./columnflow.ts";
@@ -40,6 +44,7 @@ import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
+import { renderWeeklyPage } from "./render/weeklyhtml.ts";
 import type { Report } from "./report.ts";
 import {
   NotFoundError,
@@ -53,10 +58,12 @@ import {
   loadReport,
   runLookup,
   settingsFrom,
+  weeklyArgs,
   type ClientFactory,
   type DiffArgs,
 } from "./service.ts";
 import { formatDateTime, formatIsoDay } from "./time.ts";
+import { weeklyJson, weeklyMarkdown, weeklyText } from "./weekly.ts";
 
 export interface Pickers {
   boards: Array<{ id: number; name: string; projectKey?: string }>;
@@ -73,6 +80,8 @@ export interface Backend {
   explain?(key: string, args: DiffArgs): Promise<Explained>;
   /** Cards per column per day (`jiradiff flow`). Without it, the server reads Jira for it. */
   flow?(args: DiffArgs): Promise<Charted>;
+  /** The report of a weekly summary (`jiradiff weekly`; args already for 7 days). Without it, the server reads Jira for it. */
+  weekly?(args: DiffArgs): Promise<Report>;
   /** Blocked time by cause (`jiradiff blocked`). Without it, the server reads Jira for it. */
   blocked?(args: DiffArgs): Promise<Blocked>;
   /** Risk per epic (`jiradiff epics`). Without it, the server reads Jira for it. */
@@ -613,6 +622,15 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
       backend.flow ? backend.flow(a) : loadColumnFlow(a, o.config, log, o.makeClient, { historyCache }),
     );
   };
+  /** The weekly summary's report: the normal report of its 7 days, without the board's extra reads. */
+  const weekly = (args: DiffArgs): Promise<Report> => {
+    const a = weeklyArgs(args);
+    return memo(JSON.stringify(["weekly", a]), () =>
+      backend.weekly
+        ? backend.weekly(a)
+        : loadReport(a, o.config, log, o.makeClient, { historyCache }).then((x) => x.report),
+    );
+  };
   /** Blocked time uses an explanation's options: the scope, until, the zone, the history and working time. */
   const blocked = (args: DiffArgs): Promise<Blocked> => {
     const a = explainArgs(args);
@@ -712,6 +730,22 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/briefing") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "text").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text or json.`);
+          const limit = briefingLimit(q.get("limit"));
+          // The same report as /api/diff, from the same cache.
+          const { report: r } = await report(argsFromQuery(q));
+          if (format === "json") return json(res, 200, briefingJson(r, limit));
+          return send(res, 200, "text/plain; charset=utf-8", briefingText(r, limit));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (url.pathname === "/api/explain") {
         const q = url.searchParams;
         const format = (q.get("format") ?? "json").toLowerCase();
@@ -750,6 +784,22 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
               columnFlowText(x.flows) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
             );
           return json(res, 200, columnFlowJson(x.flows, x.tz, x.warnings));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
+      if (url.pathname === "/api/weekly") {
+        const q = url.searchParams;
+        const given = (q.get("format") ?? "text").toLowerCase();
+        const format = given === "md" ? "markdown" : given;
+        try {
+          if (!["text", "json", "markdown"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text, json or markdown.`);
+          const r = await weekly(argsFromQuery(q));
+          if (format === "json") return json(res, 200, weeklyJson(r));
+          if (format === "markdown") return send(res, 200, "text/markdown; charset=utf-8", weeklyMarkdown(r));
+          return send(res, 200, "text/plain; charset=utf-8", weeklyText(r));
         } catch (err) {
           const f = failure(err);
           return json(res, f.status, { error: f.message });
@@ -870,6 +920,32 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
             renderPage({
               title: "Jira diff: cards per column",
               body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
+            }),
+          );
+        }
+      }
+
+      if (url.pathname === "/weekly") {
+        const args = argsFromQuery(url.searchParams);
+        const scope = queryFromArgs({ ...args, since: undefined }).toString();
+        try {
+          const r = await weekly(args);
+          return html(
+            res,
+            200,
+            renderWeeklyPage(r, {
+              reportHref: `/?${queryFromArgs(weeklyArgs(args))}`,
+              apiHref: `/api/weekly${scope ? `?${scope}` : ""}`,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: weekly summary",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="/">Start page</a></p>`,
             }),
           );
         }

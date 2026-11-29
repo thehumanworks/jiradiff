@@ -90,7 +90,8 @@ function href(url: string): string {
 const slug = (key: string): string => key.replace(/[^A-Za-z0-9_-]/g, "_");
 const issueId = (key: string): string => `issue-${slug(key)}`;
 const cardId = (scope: number, key: string): string => `card-${scope}-${slug(key)}`;
-const ext = (url: string, inner: string, cls = ""): string =>
+/** A link out of the page (to Jira), opened in a new tab. */
+export const ext = (url: string, inner: string, cls = ""): string =>
   `<a${cls ? ` class="${cls}"` : ""} href="${href(url)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
 
 const LETTER_TITLE: Record<Letter, string> = {
@@ -482,7 +483,7 @@ function dueBlock(f: ScopeFlow, title: string, link: (c: DueCard) => string): st
 }
 
 /** A trend strip as SVG bars: the earlier windows, then this one (darker), on one scale from 0. */
-function sparkSvg(earlier: Array<number | null>, now: number | null, attention: boolean): string {
+export function sparkSvg(earlier: Array<number | null>, now: number | null, attention: boolean): string {
   const [w, gap, h] = [4, 2, 18];
   const max = Math.max(0, ...earlier.filter((x): x is number => x !== null), now ?? 0);
   const bar = (v: number | null, x: number, cls: string): string =>

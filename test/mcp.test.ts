@@ -53,8 +53,10 @@ describe("MCP protocol", () => {
     const r = (await server().handle({ jsonrpc: "2.0", id: 5, method: "tools/list" })) as any;
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
+      "jira_briefing",
       "jira_explain",
       "jira_flow",
+      "jira_weekly",
       "jira_blocked",
       "jira_epics",
       "list_boards",
@@ -345,16 +347,18 @@ describe("MCP jira_diff with a history", () => {
       if (path.startsWith("/rest/api/3/issue/ABC-404")) return new Response("{}", { status: 404 });
       return json([]);
     };
-    const s = new McpServer({
-      config: {},
-      configPath: null,
-      makeClient: () =>
-        new JiraClient(
-          { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
-          { fetch: fetchFn, sleep: async () => {} },
-        ),
-      log: () => {},
-    });
+    const mcpServer = (): McpServer =>
+      new McpServer({
+        config: {},
+        configPath: null,
+        makeClient: () =>
+          new JiraClient(
+            { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
+            { fetch: fetchFn, sleep: async () => {} },
+          ),
+        log: () => {},
+      });
+    const s = mcpServer();
     const run = async (args: Record<string, unknown>): Promise<string> =>
       ((await call(s, "jira_diff", { jql: ["project = ABC"], stalled_days: 0, ...args })) as any).result.content[0]
         .text;
@@ -372,6 +376,35 @@ describe("MCP jira_diff with a history", () => {
       flow: { verdict: "slow" },
     });
     expect(full.flow[0].due[0]).toMatchObject({ issueKey: "ABC-50", risk: "overdue", method: "none" });
+    // jira_briefing: the same reads as the diff (a new server: no cached history), text by default, JSON on request.
+    calls.length = 0;
+    const fresh = mcpServer();
+    const briefed = ((await call(fresh, "jira_briefing", { jql: ["project = ABC"], stalled_days: 0 })) as any).result;
+    expect(calls).toHaveLength(8);
+    expect(briefed.content[0].text).toContain(
+      "\nAt risk | attention | 1 overdue (of 1 open card with a due date): ABC-50\n" +
+        "Slow | attention | 1 slow for its column (in In Progress): ABC-50; stalled not checked\n",
+    );
+    expect(briefed.content[0].text).toContain(
+      "\n1 | ABC-50 | Card 50 | unassigned | due " +
+        new Date(now - 48 * H).toUTCString().slice(5, 11).replace(/^0/, "") +
+        "; overdue | slow: 10d in In Progress; usual 1d 4h to 1d 13h\n",
+    );
+    const briefJson = JSON.parse(
+      (
+        (await call(fresh, "jira_briefing", {
+          jql: ["project = ABC"],
+          stalled_days: 0,
+          format: "JSON",
+          limit: 1,
+        })) as any
+      ).result.content[0].text,
+    );
+    expect(briefJson).toMatchObject({ schemaVersion: 1, cards: 1, limit: 1, items: [{ issueKey: "ABC-50" }] });
+    for (const bad of [{ format: "board" }, { limit: 0 }])
+      expect(((await call(fresh, "jira_briefing", { jql: ["project = ABC"], ...bad })) as any).result.isError).toBe(
+        true,
+      );
     // Brief: flow[].due slimmed; text folds due dates at risk to a line per risk.
     const brief = JSON.parse(await run({ brief: true }));
     expect(brief.flow[0].slow).toHaveLength(1);
@@ -567,6 +600,28 @@ describe("MCP jira_diff with a history", () => {
     );
     expect((await flow({ jql: ["project = ABC"], history: "0" })).result).toMatchObject({ isError: true });
     expect((await flow({ jql: ["project = ABC"], format: "board" })).result.isError).toBe(true);
+
+    // jira_weekly: the same Jira requests as jira_diff over 7 days (each on a fresh server, so no
+    // history from the cache), and no more; the text for agents by default.
+    const asked = async (tool: string, args: Record<string, unknown>): Promise<[string[], string]> => {
+      calls.length = 0;
+      jqls.length = 0;
+      const r = ((await call(mcpServer(), tool, { jql: ["project = ABC"], ...args })) as any).result;
+      return [[...calls, ...jqls.map((j) => j.replace(/\d{4}\/\d\d\/\d\d \d\d:\d\d/g, "<time>"))], r.content[0].text];
+    };
+    const [diffAsked] = await asked("jira_diff", { since: "7d" });
+    const [weeklyAsked, weekly] = await asked("jira_weekly", {});
+    expect(weeklyAsked).toEqual(diffAsked);
+    expect(weekly).toMatch(/^weekly JQL: project = ABC \| period .* \(7d to now, UTC\) \| utc /);
+    expect(weekly).not.toContain("\nwatch unknown"); // At risk and Slow were judged; Changed is not the watch list's
+    expect(weekly).toContain("\nwatch due_date_at_risk 1\n  ABC-50 | due ");
+    expect(weekly).toContain("\nwatch stalled 1\n  ABC-50 | No activity for 10d");
+    expect(JSON.parse((await asked("jira_weekly", { format: "JSON" }))[1]).finished.count).toBe(0);
+    expect((await asked("jira_weekly", { format: "markdown" }))[1]).toStartWith("# Weekly summary: ");
+    expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], since: "1d" })) as any).result.isError).toBe(true);
+    expect(((await call(s, "jira_weekly", { jql: ["project = ABC"], format: "board" })) as any).result.isError).toBe(
+      true,
+    );
 
     // --history 0: no history read, no flow.
     calls.length = 0;

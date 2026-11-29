@@ -481,7 +481,8 @@ export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
   };
 }
 
-function movedToDone(d: IssueDiff): boolean {
+/** The issue moved into a done status in the window (net, not reverted): the summary's `movedToDone`. */
+export function movedToDone(d: IssueDiff): boolean {
   return d.changes.some(
     (c) => c.fieldId === "status" && !c.reverted && c.toCategory === "done" && c.fromCategory !== "done",
   );
