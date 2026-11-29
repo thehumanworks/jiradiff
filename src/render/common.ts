@@ -21,7 +21,8 @@ export function when(at: number, r: Report): string {
 export function truncate(s: string, max: number): string {
   // Control characters in Jira text (escape sequences included) must not reach the terminal.
   const one = sanitize(s).replace(/\s+/g, " ").trim();
-  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+  // A cut never splits a character in two (a lone surrogate).
+  return one.length > max ? `${one.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : one;
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

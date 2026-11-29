@@ -2,6 +2,7 @@
 // (JQL search and bulk changelog fetch). It never changes data in Jira.
 
 import { adfToText } from "./adf.ts";
+import { sanitize } from "./render/ansi.ts";
 import type {
   Author,
   BoardColumn,
@@ -249,7 +250,8 @@ export class JiraClient {
     try {
       const j: any = await res.json();
       const msgs = [...(j?.errorMessages ?? []), ...Object.values(j?.errors ?? {})].map(String);
-      detail = msgs.join("; ");
+      // One line: the detail reaches stderr and MCP error texts.
+      detail = sanitize(msgs.join("; "), true);
     } catch {
       // The body was not JSON.
     }

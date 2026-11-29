@@ -34,7 +34,7 @@ import {
   type RawIssue,
 } from "./jira.ts";
 import { evaluate, stateFromFields, tryParseJql } from "./jql.ts";
-import { detectDepth, Painter, type ColorMode } from "./render/ansi.ts";
+import { detectDepth, Painter, sanitize, type ColorMode } from "./render/ansi.ts";
 import { andJql, quoteJql, resolveScopes, stripOrderBy, type ScopeRequest } from "./scope.ts";
 import { settingsFrom, type DiffArgs } from "./service.ts";
 import { assertTimeZone, formatJqlDate } from "./time.ts";
@@ -312,7 +312,7 @@ interface Check {
 }
 
 function oneLine(s: string, max = 220): string {
-  const t = s.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
+  const t = sanitize(s, true).trim();
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 

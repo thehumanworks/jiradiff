@@ -70,6 +70,8 @@ describe("tables and listings", () => {
     // Names from Jira: no escapes, line breaks or hidden text; in Markdown no link or HTML.
     const evil = { ...l, rows: [["a\x1b[2J\x1b]8;;https://evil\x07b\u202e", "c\r\n## d [e](https://evil) <i>"]] };
     expect(renderListing(evil, "text")).toContain("\nab  c ## d [e](https://evil) <i>\n");
+    // A cut does not split an emoji in two.
+    expect(textTable(["A"], [["a😀bcd"]], [3])).toBe("A\na…");
     expect(renderListing(evil, "markdown")).toContain("| ab | c ## d \\[e\\](https://evil) \\<i\\> |");
   });
 
