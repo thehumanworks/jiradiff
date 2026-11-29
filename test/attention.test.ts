@@ -663,4 +663,20 @@ describe("due date at risk", () => {
     expect(shown.issues.find((d) => d.key === "ABC-799")?.attention.map((a) => a.code)).toEqual(["due_date_at_risk"]);
     expect(shown.attention.filter((a) => a.issueKey === "ABC-799").map((a) => a.code)).toEqual(["due_date_at_risk"]);
   });
+
+  test("a card beyond both the slow and the due caps loses both items and is not listed", () => {
+    // 21 cards in In Progress for 10d to 30d, all overdue; ABC-800 is the least slow and the least overdue.
+    const cards = Array.from({ length: 21 }, (_, i) =>
+      card(String(800 + i), `2026-10-${String(30 - i).padStart(2, "0")}`, (10 + i) * 24),
+    );
+    const full = report(cards, {}, {}, cards);
+    expect(full.issues.filter((d) => d.attention.some((a) => a.code === "slow_for_column"))).toHaveLength(21);
+    expect(full.attention.filter((a) => a.code === "due_date_at_risk")).toHaveLength(21);
+    const shown = trimStalled(full);
+    expect(shown.slowHidden).toEqual({ "board:1": 1 });
+    expect(shown.dueHidden).toEqual({ "board:1": 1 });
+    expect(shown.issues.map((d) => d.key)).not.toContain("ABC-800");
+    expect(shown.attention.filter((a) => a.issueKey === "ABC-800")).toEqual([]);
+    expect(shown.issues).toHaveLength(20);
+  });
 });
