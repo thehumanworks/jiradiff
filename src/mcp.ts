@@ -13,6 +13,7 @@ import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
+import { BRIEFING_LIMIT, briefingJson, briefingLimit, briefingText } from "./briefing.ts";
 import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
@@ -163,6 +164,40 @@ export const TOOLS: Tool[] = [
           minimum: 0,
           description:
             "Needs attention 'stalled': in-progress issues with no change or comment for this many days (default 5, 0 turns it off). Checked only when the window ends now.",
+        },
+        history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "jira_briefing",
+    title: "Top risks of a board",
+    description:
+      "The top risks of a board or scope in one call, as compact text for an agent's context: first the risk summary (At risk, Slow, Changed, each with its level attention, change, ok or unknown), " +
+      "then one line per card with a risk, most serious first: due date overdue, likely late or at risk (the due date against the forecast from the cards done in the history), " +
+      "became blocked or flagged in the window (since when), stalled (no activity, since when), slow for its column (time in the column against the usual range), reopened in the window. " +
+      `At most \`limit\` cards (default ${BRIEFING_LIMIT}), then a line that counts the rest. What could not be judged, and Jira reads that failed or were cut, are said in words; it never reads as all clear over them. ` +
+      "Evidence, not causes. The same reads as jira_diff, nothing more. Read-only. format=json gives the same as JSON (schemaVersion 1).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        ...WINDOW,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        limit: { type: "integer", minimum: 1, description: `Cards listed at most (default ${BRIEFING_LIMIT}).` },
+        max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description: "Days without activity for 'stalled' (default 5, 0 turns it off).",
         },
         history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
         history_max: {
@@ -474,7 +509,7 @@ export class McpServer {
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "jiradiff", title: "Jira diff", version: VERSION },
             instructions:
-              "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
+              "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
               "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause.",
           });
@@ -563,6 +598,15 @@ export class McpServer {
           null,
           2,
         );
+      }
+      case "jira_briefing": {
+        const format = (text(a.format) ?? "text").toLowerCase();
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const limit = briefingLimit(a.limit);
+        const { report } = await loadReport(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        return format === "json" ? briefingJson(report, limit) : briefingText(report, limit);
       }
       case "jira_explain": {
         const key = text(a.key);

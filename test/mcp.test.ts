@@ -53,6 +53,7 @@ describe("MCP protocol", () => {
     const r = (await server().handle({ jsonrpc: "2.0", id: 5, method: "tools/list" })) as any;
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
+      "jira_briefing",
       "jira_explain",
       "jira_flow",
       "jira_blocked",
@@ -344,16 +345,18 @@ describe("MCP jira_diff with a history", () => {
       if (path.startsWith("/rest/api/3/issue/ABC-404")) return new Response("{}", { status: 404 });
       return json([]);
     };
-    const s = new McpServer({
-      config: {},
-      configPath: null,
-      makeClient: () =>
-        new JiraClient(
-          { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
-          { fetch: fetchFn, sleep: async () => {} },
-        ),
-      log: () => {},
-    });
+    const mcpServer = (): McpServer =>
+      new McpServer({
+        config: {},
+        configPath: null,
+        makeClient: () =>
+          new JiraClient(
+            { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
+            { fetch: fetchFn, sleep: async () => {} },
+          ),
+        log: () => {},
+      });
+    const s = mcpServer();
     const run = async (args: Record<string, unknown>): Promise<string> =>
       ((await call(s, "jira_diff", { jql: ["project = ABC"], stalled_days: 0, ...args })) as any).result.content[0]
         .text;
@@ -371,6 +374,35 @@ describe("MCP jira_diff with a history", () => {
       flow: { verdict: "slow" },
     });
     expect(full.flow[0].due[0]).toMatchObject({ issueKey: "ABC-50", risk: "overdue", method: "none" });
+    // jira_briefing: the same reads as the diff (a new server: no cached history), text by default, JSON on request.
+    calls.length = 0;
+    const fresh = mcpServer();
+    const briefed = ((await call(fresh, "jira_briefing", { jql: ["project = ABC"], stalled_days: 0 })) as any).result;
+    expect(calls).toHaveLength(8);
+    expect(briefed.content[0].text).toContain(
+      "\nAt risk | attention | 1 overdue (of 1 open card with a due date): ABC-50\n" +
+        "Slow | attention | 1 slow for its column (in In Progress): ABC-50; stalled not checked\n",
+    );
+    expect(briefed.content[0].text).toContain(
+      "\n1 | ABC-50 | Card 50 | unassigned | due " +
+        new Date(now - 48 * H).toUTCString().slice(5, 11).replace(/^0/, "") +
+        "; overdue | slow: 10d in In Progress; usual 1d 4h to 1d 13h\n",
+    );
+    const briefJson = JSON.parse(
+      (
+        (await call(fresh, "jira_briefing", {
+          jql: ["project = ABC"],
+          stalled_days: 0,
+          format: "JSON",
+          limit: 1,
+        })) as any
+      ).result.content[0].text,
+    );
+    expect(briefJson).toMatchObject({ schemaVersion: 1, cards: 1, limit: 1, items: [{ issueKey: "ABC-50" }] });
+    for (const bad of [{ format: "board" }, { limit: 0 }])
+      expect(((await call(fresh, "jira_briefing", { jql: ["project = ABC"], ...bad })) as any).result.isError).toBe(
+        true,
+      );
     // Brief: flow[].due slimmed; text folds due dates at risk to a line per risk.
     const brief = JSON.parse(await run({ brief: true }));
     expect(brief.flow[0].slow).toHaveLength(1);
