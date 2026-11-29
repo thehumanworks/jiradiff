@@ -121,7 +121,7 @@ export function parseJiraDate(v: unknown): number {
   return Date.parse(v.replace(/([+-]\d{2})(\d{2})$/, "$1:$2"));
 }
 
-function toAuthor(raw: any): Author {
+export function toAuthor(raw: any): Author {
   return {
     accountId: raw?.accountId,
     displayName: raw?.displayName ?? raw?.name ?? "Unknown",

@@ -299,6 +299,17 @@ describe("pages and API", () => {
     expect((await get("/api/briefing?board=due&limit=0", bearer)).status).toBe(400);
     expect((await get("/api/briefing?board=bad", bearer)).status).toBe(400);
     expect((await get("/api/briefing?board=due")).status).toBe(401);
+    // Unplanned work: the same report from the cache, text by default, JSON on request.
+    const mid = calls.length;
+    const u = await get("/api/unplanned?board=due,brief", bearer);
+    expect(calls.length).toBe(mid);
+    expect(await u.text()).toStartWith("unplanned | Team board (board 1) | ");
+    expect(await (await get("/api/unplanned?board=due&format=json", bearer)).json()).toMatchObject({
+      schemaVersion: 1,
+      unplanned: [{ scopeId: "board:1" }],
+    });
+    expect((await get("/api/unplanned?board=due&limit=0", bearer)).status).toBe(400);
+    expect((await get("/api/unplanned?board=due")).status).toBe(401);
   });
 
   test("the same question within the cache time is computed once", async () => {

@@ -1,7 +1,7 @@
 // Fetch the issues that may have changed in the window, with their changelog and comments.
 
 import { isBlockedByLink } from "./attention.ts";
-import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
+import { mapLimit, parseJiraDate, toAuthor, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
 import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
 import { andJql, jqlValue, quoteJql } from "./scope.ts";
 import { formatDuration, formatJqlDate } from "./time.ts";
@@ -592,6 +592,20 @@ function toRecord(
     comments,
     stateNow: stateFromFields(raw.id, raw.key, f),
     dueDate: typeof f.duedate === "string" ? f.duedate : null,
+    // Unplanned work's evidence, from fields the reads already ask for (STATE_SEARCH_FIELDS).
+    reporter: f.reporter ? toAuthor(f.reporter) : null,
+    labels: Array.isArray(f.labels) ? f.labels.map(String) : [],
+    parentKey: typeof f.parent?.key === "string" ? f.parent.key : null,
+    parentType: f.parent?.fields?.issuetype
+      ? {
+          name: typeof f.parent.fields.issuetype.name === "string" ? f.parent.fields.issuetype.name : null,
+          level:
+            typeof f.parent.fields.issuetype.hierarchyLevel === "number"
+              ? f.parent.fields.issuetype.hierarchyLevel
+              : null,
+        }
+      : null,
+    subtask: f.issuetype?.subtask === true,
   };
 }
 

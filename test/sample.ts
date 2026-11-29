@@ -171,7 +171,7 @@ export function trendCards(): IssueRecord[] {
           summary: `Earlier card ${id}`,
           url: `https://example.atlassian.net/browse/ABC-${id}`,
           status: { id: "4", name: "Done", category: "done" },
-          created: doneAt - cycle - 24 * H,
+          created: doneAt - cycle - 24 * H - (j % 4 === 0 ? 0 : 24 * H),
           histories: [
             hist(doneAt - cycle, [statusItem("1", "2")]),
             hist(doneAt - cycle / 3, [statusItem("2", "3")]),
@@ -206,6 +206,33 @@ export function reworkCards(): IssueRecord[] {
         hist(T0 - 24 * H + i * H, [statusItem("2", "3")]),
         hist(T0 + (2 + i) * H, [statusItem("3", "2")]),
       ],
+    });
+  });
+}
+
+/**
+ * For previews of unplanned work, history only: 3 cards created in the window and started within
+ * hours, one a bug, one created and started by its reporter at once (ambiguous); and 3 cards made
+ * long ago and started in the window. With trendCards, whose cards start a day after creation.
+ */
+export function unplannedCards(): IssueRecord[] {
+  const ann = human("Ann Lee");
+  const bob = human("Bob Ray");
+  return [0, 1, 2, 3, 4, 5].map((i) => {
+    const id = 3001 + i;
+    const fresh = i < 3;
+    const created = fresh ? T0 + (1 + i) * H : T0 - 20 * 24 * H;
+    const start = T0 + (2 + i) * H + (i === 1 ? -55 * 60_000 : 0);
+    return issue({
+      id: String(id),
+      key: `ABC-${id}`,
+      summary: fresh ? `Hotfix ${id}` : `Planned card ${id}`,
+      url: `https://example.atlassian.net/browse/ABC-${id}`,
+      issueType: i === 0 ? "Bug" : "Story",
+      status: { id: "2", name: "In Progress", category: "indeterminate" },
+      created,
+      reporter: ann,
+      histories: [hist(start, [statusItem("1", "2")], i === 1 ? ann : bob)],
     });
   });
 }

@@ -22,6 +22,7 @@ import type { Baseline } from "./flow.ts";
 import { riskSummary, type RiskLine } from "./risksummary.ts";
 import { scopeTitle } from "./scope.ts";
 import { scopeRework } from "./rework.ts";
+import { scopeUnplanned } from "./unplanned.ts";
 import { scopeTrend } from "./trend.ts";
 import type { IssueRecord, Scope } from "./types.ts";
 import { clockOf, type WorkingJson, workingJson } from "./workingtime.ts";
@@ -260,6 +261,8 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   const firstHistory = new Map<string, string>();
   for (const r of results) for (const i of r.h.issues) if (!firstHistory.has(i.id)) firstHistory.set(i.id, r.scope.id);
   const primary = (i: IssueRecord): string | undefined => byIssueId.get(i.id)?.primaryScopeId ?? firstHistory.get(i.id);
+  // Unplanned work looks up a card's parent among every card the history read holds.
+  const historyByKey = new Map(results.flatMap((r) => r.h.issues.map((i) => [i.key.toUpperCase(), i] as const)));
   return results.map(({ flow, scope, h, unjudged: notJudged }) => {
     const mineH = h.issues.filter((i) => primary(i) === scope.id);
     const columns = scope.columns?.length ? scope.columns : undefined;
@@ -273,6 +276,13 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       ...clock,
     });
     const rework = scopeRework(mineH, columns, compare, ctx.statuses);
+    const unplanned = scopeUnplanned(mineH, columns, compare, {
+      statuses: ctx.statuses,
+      priorityOrder: ctx.priorityOrder,
+      byKey: historyByKey,
+      batchPool: h.issues,
+      ...clock,
+    });
     const named = (c: FlowCard): FlowCard => {
       const d = byKey.get(c.issueKey);
       return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
@@ -291,6 +301,7 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
       fast: flow.fast.filter(mine).map(named),
       compare,
       rework,
+      unplanned,
       ...(dueCards ? { due: dueCards } : {}),
       ...(unjudged ? { dueJudged: false as const } : {}),
     };

@@ -13,7 +13,7 @@ import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
 import { parseWorkingDays, parseWorkingHours } from "../src/workingtime.ts";
 import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
-import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
+import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards, unplannedCards } from "./sample.ts";
 
 function sample(mode: "net" | "log" = "net"): Report {
   const ctx = context();
@@ -298,6 +298,31 @@ describe("renderers", () => {
     expect(renderHtml(more, { context: 2, maxRows: 60, brief: false })).toContain(
       `<li class="attn"><span><b>Back from Review</b> 5 of 6 that left (83%): <a href="#issue-ABC-103">`,
     );
+    // Unplanned work, after Rework, in every output; left out of them when no card started (above), never of JSON.
+    expect(ctext).not.toContain("Unplanned");
+    expect(JSON.parse(renderJson(c)).flow[0].unplanned).toMatchObject({ count: 0, of: 0, cards: [] });
+    const un = sampleReport([stalledIssue()], { stalledDays: 5 }, true, [...trendCards(), ...unplannedCards()]);
+    const unLine =
+      "3 of 6 started within a day of creation (50%): ABC-3001, ABC-3002, ABC-3003; usual 25% to 40%: no notable change";
+    expect(renderText(un, { color: false, brief: true, textLines: 4, width: 300 })).toContain(
+      `\nBack from Review  ${back}\nUnplanned  ${unLine}\nFlow  `,
+    );
+    expect(renderMarkdown(un, { brief: true, textLines: 4 })).toContain(`**Unplanned:** ${unLine}`);
+    for (const s of [
+      renderBoards(un, plain, { width: 160, brief: true }),
+      renderVisual(un, plain, { width: 160, split: true, brief: true, context: 2, maxRows: 30 }),
+      new Viewer(un, plain, { split: null, context: 3, maxRows: 400 }).frame(220, 60).join("\n"),
+    ])
+      expect(s).toContain(`Unplanned  ${unLine}`);
+    expect(renderHtml(un, { context: 2, maxRows: 60, brief: false })).toContain(
+      `<li><span><b>Unplanned</b> 3 of 6 started within a day of creation (50%): <a href="https://example.atlassian.net/browse/ABC-3001" target="_blank" rel="noopener noreferrer"><code>ABC-3001</code></a>, `,
+    );
+    expect(JSON.parse(renderJson(un)).flow[0].unplanned.cards[1]).toMatchObject({
+      issueKey: "ABC-3002",
+      judgement: "ambiguous",
+      created: "2026-11-25T14:00:00+00:00",
+      startedAt: "2026-11-25T14:05:00+00:00",
+    });
     // Working time changes durations, never the counts.
     const worked = sampleReport(
       [stalledIssue()],
