@@ -487,7 +487,14 @@ describe("jiradiff explain", () => {
       const text = await run(["explain", "app-311", ...until]);
       expect(text.err).toBe("");
       expect(text.code).toBe(0);
-      expect(text.out).toBe(GOLDEN.replace("12 cards", "13 cards")); // the history holds the card too
+      // The history holds the card too; its forecast: 10d in Review, past the usual time there.
+      expect(text.out).toBe(
+        GOLDEN.replace("12 cards", "13 cards").replace(
+          "\nunknown ",
+          "\nforecast none | already past the usual time in Review; too few look-alike cards to forecast" +
+            "\ndue_risk unknown (no forecast) | due 2026-12-01 ends 2026-12-02T00:00Z\nunknown ",
+        ),
+      );
       // Profile, fields, statuses, priorities and the board; the window read (in and out of the
       // scope); the history search and its changelogs; one search for the card's comments, which
       // also checks the scope. The stalled read is skipped.

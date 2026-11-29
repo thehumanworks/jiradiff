@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { explainCard, explainText } from "../src/explain.ts";
+import { type FetchLike, JiraClient } from "../src/jira.ts";
+import { loadExplanation } from "../src/service.ts";
 import { type Baseline, columnStats, type ToDone } from "../src/flow.ts";
 import { dueRisk, duePhrase, endOfDueDay, type Forecast, forecastCard, forecastPhrase } from "../src/forecast.ts";
 import type { IssueRecord } from "../src/types.ts";
@@ -66,7 +68,17 @@ const at = (days: number): number => NOW + days * D;
 
 describe("forecastCard", () => {
   test("look-alikes: percentiles of the time the cards still open after 10d in Review took after that", () => {
-    const f = forecastCard(card(), base(twelve), BOARD.columns, NOW, statuses)!;
+    // Review 10d ago, back to In Progress 6d ago, Review again 4d ago: 8d in Review, but 10d since entering it.
+    const bounced = card([
+      [15, "1", "2"],
+      [10, "2", "3"],
+      [6, "3", "2"],
+      [4, "2", "3"],
+    ]);
+    expect(forecastCard(bounced, base(twelve), BOARD.columns, NOW, statuses)).toEqual(
+      forecastCard(card(), base(twelve), BOARD.columns, NOW, statuses),
+    );
+    const f = forecastCard(bounced, base(twelve), BOARD.columns, NOW, statuses)!;
     // Remaining 1d..12d: p50 at rank 5.5 = 6.5d; p85 at rank 9.35 = 10d + 0.35 * 1d.
     expect(f).toMatchObject({
       method: "look_alike",
@@ -83,30 +95,100 @@ describe("forecastCard", () => {
     expect(forecastPhrase(f, "UTC")).toBe(
       "Of 12 cards still open 10d after entering Review, half were done by 2 Dec and 85% by 5 Dec",
     );
+    // Moved into Review exactly at now: 0 elapsed, so every card that went through Review is a look-alike.
+    expect(
+      forecastCard(
+        card([
+          [15, "1", "2"],
+          [0, "2", "3"],
+        ]),
+        base(twelve),
+        BOARD.columns,
+        NOW,
+        statuses,
+      ),
+    ).toMatchObject({ method: "look_alike", elapsedSeconds: 0, lookAlikes: 14, stillOpen: 1 });
   });
 
   test("still-open look-alikes count as later than every done one: p85 moves later, then becomes unknown", () => {
     const one = forecastCard(card(), base([...twelve, open(12)]), BOARD.columns, NOW, statuses)!;
     // 1d..12d and one at +infinity, 13 values: p50 at rank 6 = 7d; p85 at rank 10.2 = 11.2d.
     expect([one.stillOpen, one.p50At, one.p85At]).toEqual([1, at(7), at(11.2)]);
-    const three = forecastCard(card(), base([...twelve, open(12), open(30), open(11)]), BOARD.columns, NOW, statuses)!;
+    // open(100) reached 10d in Review 90d ago, before the history's start (84d): it does not count.
+    const three = forecastCard(
+      card(),
+      base([...twelve, open(12), open(30), open(11), open(100)]),
+      BOARD.columns,
+      NOW,
+      statuses,
+    )!;
     // 15 values: p50 at rank 7 = 8d; p85 at rank 11.9 falls on an open card: later than the last done (12d).
     expect([three.stillOpen, three.p50At, three.p85At, three.laterThanAt]).toEqual([3, at(8), null, at(12)]);
     expect(forecastPhrase(three, "UTC")).toBe(
-      "Of 15 cards still open 10d after entering Review, half were done by 3 Dec and fewer than 85% by 7 Dec (3 are still open)",
+      "Of 15 cards still open 10d after entering Review, half were done by 3 Dec, and only 12 of 15 were done by 7 Dec (3 still open)",
     );
-    expect(dueRisk(three, "2026-12-31", "UTC")).toMatchObject({ risk: "at_risk" });
+    // p85 unknown: at risk up to the last done look-alike, unknown after it.
+    // The last done look-alike is at 7 Dec 12:00: a due day ending before it is at risk, one ending after it unknown.
+    expect([dueRisk(three, "2026-12-06", "UTC")!.risk, dueRisk(three, "2026-12-07", "UTC")!.risk]).toEqual([
+      "at_risk",
+      "unknown",
+    ]);
+    const beyond = dueRisk(three, "2026-12-31", "UTC")!;
+    expect([beyond.risk, duePhrase(beyond, three, "UTC")]).toEqual([
+      "unknown",
+      "due 31 Dec; the history reaches only 7 Dec: risk unknown",
+    ]);
+    expect(duePhrase(dueRisk(three, "2026-12-06", "UTC")!, three, "UTC")).toBe(
+      "due 6 Dec; likely done 3 Dec or later: at risk",
+    );
+
+    // Exactly half done: the p50 falls on an open card, so the phrase gives counts.
+    const half = forecastCard(
+      card(),
+      base([...range(5, (i) => done(10 + i)), ...range(5, (i) => open(10 + i))]),
+      BOARD.columns,
+      NOW,
+      statuses,
+    )!;
+    expect([half.method, half.p50At, half.laterThanAt]).toEqual(["look_alike", null, at(5)]);
+    expect(forecastPhrase(half, "UTC")).toBe(
+      "Of 10 cards still open 10d after entering Review, only 5 of 10 were done by 30 Nov (5 still open)",
+    );
+    // The threshold counts open cards: 8 done and 2 open are enough look-alikes.
+    const eight = base([...range(8, (i) => done(10 + i)), open(11), open(12)]);
+    expect(forecastCard(card(), eight, BOARD.columns, NOW, statuses)).toMatchObject({
+      method: "look_alike",
+      lookAlikes: 8,
+      stillOpen: 2,
+    });
   });
 
   test("rough with fewer than 10 look-alikes: what is left of the column's median plus the later medians", () => {
     const few = base(range(5, (i) => done(10 + i)));
-    // Review median 3d, the card has been there 10d: 0 left, and no later in-progress column.
-    expect(forecastCard(card(), few, BOARD.columns, NOW, statuses)).toMatchObject({
-      method: "rough",
+    // Review median 3d, the card has been there 10d: past the usual time, so no forecast at all.
+    const past = forecastCard(card(), few, BOARD.columns, NOW, statuses)!;
+    expect(past).toMatchObject({
+      method: "none",
       lookAlikes: 5,
-      p50At: NOW,
-      p85At: NOW,
-      rough: [{ column: "Review", seconds: 0 }],
+      p50At: null,
+      p85At: null,
+      note: "already past the usual time in Review; too few look-alike cards to forecast",
+    });
+    expect(dueRisk(past, "2026-12-31", "UTC")!.risk).toBe("unknown");
+    // In Progress with no done card in the history: none.
+    const noDone = { ...few, columns: few.columns.filter((c) => c.column === "Review") };
+    expect(forecastCard(card([[0.5, "1", "2"]]), noDone, BOARD.columns, NOW, statuses)).toMatchObject({
+      method: "none",
+      note: "no done card in the history went through In Progress",
+    });
+    // A gap: the change 10d ago leaves To Do, but the card was in In Progress.
+    const gap = card([
+      [15, "1", "2"],
+      [10, "1", "3"],
+    ]);
+    expect(forecastCard(gap, base(twelve), BOARD.columns, NOW, statuses)).toMatchObject({
+      method: "none",
+      note: "changelog gap: time in the column unknown",
     });
     // In Progress for 12h: 2d median - 12h = 1d 12h, plus Review's 3d = 4d 12h; p85 is twice that.
     const f = forecastCard(card([[0.5, "1", "2"]]), few, BOARD.columns, NOW, statuses)!;
@@ -137,6 +219,23 @@ describe("forecastCard", () => {
       "unknown",
     );
     expect(forecastCard(card([[1, "3", "4"]]), base(twelve), BOARD.columns, NOW, statuses)).toBeNull();
+    // Done exactly at now is done.
+    expect(
+      forecastCard(
+        card([
+          [15, "1", "2"],
+          [0, "2", "4"],
+        ]),
+        base(twelve),
+        BOARD.columns,
+        NOW,
+        statuses,
+      ),
+    ).toBeNull();
+    // A status on a column that is not in progress, but not a to-do status either: no forecast.
+    const triage = { id: "9", name: "Triage", category: "unknown" as const };
+    const cols = [{ name: "Triage", statusIds: ["9"] }, ...BOARD.columns!];
+    expect(forecastCard({ ...card([]), status: triage }, base(twelve), cols, NOW, statuses)).toBeNull();
 
     // In To Do: start-to-done of the cards that started (1d..10d, one still open, the card's own entry left out).
     const startToDone = [...range(10, (i) => done(i, `S${i}`)), open(20), open(1, "X")];
@@ -152,8 +251,16 @@ describe("forecastCard", () => {
       p85At: at(9.5),
     });
     expect(forecastPhrase(f, "UTC")).toBe(
-      "Not started. If it starts now: of 11 cards that started, half were done by 1 Dec and 85% by 5 Dec (1 is still open)",
+      "Not started. If it starts now: of 11 cards that started, half were done by 1 Dec and 85% by 5 Dec (1 still open)",
     );
+    // Moved back to To Do after work started: not "not started".
+    const back = card([
+      [15, "1", "2"],
+      [2, "2", "1"],
+    ]);
+    const g = forecastCard(back, base(twelve, { startToDone }), BOARD.columns, NOW, statuses)!;
+    expect([g.notStarted, g.backInToDo, g.p50At]).toEqual([undefined, true, at(6)]);
+    expect(forecastPhrase(g, "UTC")).toMatch(/^Back in To Do\. If it starts again now: of 11 cards that started, /);
   });
 });
 
@@ -178,6 +285,9 @@ describe("dueRisk", () => {
   test("the due day ends at midnight in the Jira zone; a finish at that moment is on time", () => {
     expect(endOfDueDay("2026-12-01", TZ)).toBe(end);
     expect(endOfDueDay("2026-02-30", TZ)).toBeNull();
+    // Santiago skips midnight on 6 Sep 2026: the day begins at 01:00 (-03), 04:00Z.
+    expect(new Date(endOfDueDay("2026-09-05", "America/Santiago")!).toISOString()).toBe("2026-09-06T04:00:00.000Z");
+    expect(dueRisk(f(end, end), "soon", TZ)).toMatchObject({ risk: "unknown", dueAt: null });
     const risk = (p50: number, p85: number, asof?: number) => dueRisk(f(p50, p85, asof), "2026-12-01", TZ)!.risk;
     expect(risk(end - 5 * H, end)).toBe("on_track");
     expect(risk(end - 5 * H, end + 1)).toBe("at_risk");
@@ -201,6 +311,12 @@ describe("dueRisk", () => {
     ]);
     const o = dueRisk(f(end, end, end + H), "2026-12-01", TZ)!;
     expect(duePhrase(o, g, TZ)).toBe("due 1 Dec; overdue");
+    // Both ends on one day: said once. Names from Jira are sanitised.
+    const same = f(Date.parse("2026-11-30T08:00:00Z"), Date.parse("2026-11-30T20:00:00Z"));
+    expect(duePhrase(dueRisk(same, "2026-12-01", TZ)!, same, TZ)).toBe("due 1 Dec; likely done 30 Nov: on track");
+    expect(forecastPhrase({ ...same, column: "Re\x1b[31mview\nnow" }, TZ)).toStartWith(
+      "Of 20 cards still open <1m after entering Review now, ",
+    );
   });
 });
 
@@ -217,4 +333,66 @@ test("explain prints the forecast and the due-date risk only when given a foreca
     "forecast p50 2026-12-02T12:00Z | p85 2026-12-06T16:48Z | look_alike | from 13 cards still open 10d 0h after entering Review | 1 still open (counted as later), 1 too recent",
     "due_risk at_risk (due before p85) | due 2026-12-04 ends 2026-12-05T00:00Z",
   ]);
+});
+
+test("jiradiff explain: the forecast and the due-date risk, due day in the Jira profile zone", async () => {
+  const now = Date.now();
+  const iso = (t: number): string => new Date(t).toISOString().replace("Z", "+0000");
+  const status = (id: string) =>
+    ({
+      "1": { id: "1", name: "To Do", statusCategory: { key: "new" } },
+      "2": { id: "2", name: "In Progress", statusCategory: { key: "indeterminate" } },
+      "3": { id: "3", name: "Done", statusCategory: { key: "done" } },
+    })[id]!;
+  const move = (at: number, from: string, to: string) => ({
+    id: `h${at}`,
+    created: iso(at),
+    author: { accountId: "a", displayName: "Ann" },
+    items: [{ field: "status", fieldId: "status", from, fromString: status(from).name, to, toString: status(to).name }],
+  });
+  // 14 cards done after 24h, 32h, ..., 128h in progress; ABC-50 in progress for 48h, due far ahead.
+  const cards = Array.from({ length: 14 }, (_, i) => {
+    const start = now - (20 + i) * D;
+    return { id: String(10 + i), status: "3", logs: [move(start, "1", "2"), move(start + (24 + 8 * i) * H, "2", "3")] };
+  });
+  cards.push({ id: "50", status: "2", logs: [move(now - 48 * H, "1", "2")] });
+  const raw = (c: (typeof cards)[number]) => ({
+    id: c.id,
+    key: `ABC-${c.id}`,
+    fields: {
+      summary: `Card ${c.id}`,
+      status: status(c.status),
+      created: iso(now - 40 * D),
+      ...(c.id === "50" ? { duedate: "2099-01-01" } : {}),
+    },
+  });
+  const fetchFn: FetchLike = async (url, init) => {
+    const path = url.replace("https://x.atlassian.net", "");
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 });
+    if (path === "/rest/api/3/myself") return json({ accountId: "me", timeZone: "Europe/Berlin" });
+    if (path === "/rest/api/3/status") return json(["1", "2", "3"].map(status));
+    if (path === "/rest/api/3/search/jql") {
+      const jql = String(body.jql);
+      if (jql.includes("CHANGED AFTER")) return json({ issues: cards.map(raw) });
+      if (jql.includes("key = ")) return json({ issues: [raw(cards[cards.length - 1]!)] });
+      return json({ issues: [] });
+    }
+    if (path === "/rest/api/3/changelog/bulkfetch")
+      return json({ issueChangeLogs: cards.map((c) => ({ issueId: c.id, changeHistories: c.logs })) });
+    return json([]);
+  };
+  const client = () =>
+    new JiraClient(
+      { baseUrl: "https://x.atlassian.net/", email: "me@x.com", token: "t" },
+      { fetch: fetchFn, sleep: async () => {} },
+    );
+  const { explanation } = await loadExplanation("ABC-50", { jql: ["project = ABC"] }, {}, () => {}, client);
+  // Look-alikes: the 11 cards with at least 48h in progress, 0h to 80h left: p50 40h, p85 68h.
+  expect(explanation.forecast).toMatchObject({ method: "look_alike", lookAlikes: 11, stillOpen: 0 });
+  expect(explanation.forecast!.p85At! - explanation.forecast!.p50At!).toBe(28 * H);
+  const text = explainText(explanation);
+  expect(text).toContain("| look_alike | from 11 cards still open 2d 0h after entering In Progress |");
+  // 1 Jan 2099 ends at midnight in Berlin (UTC+1), the Jira profile's zone.
+  expect(text).toContain("due_risk on_track (due after p85) | due 2099-01-01 ends 2099-01-01T23:00Z");
 });

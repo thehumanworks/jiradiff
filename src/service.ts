@@ -30,6 +30,7 @@ import {
 } from "./fields.ts";
 import { explainCard, type CardExplanation } from "./explain.ts";
 import { baseline } from "./flow.ts";
+import { forecastCard } from "./forecast.ts";
 import { didYouMean, suggest } from "./suggest.ts";
 import { JiraClient, JiraError } from "./jira.ts";
 import {
@@ -291,6 +292,8 @@ function resolveWindow(s: Settings, tz: string, now: number, warnings: string[])
 export interface Loaded {
   client: JiraClient;
   tz: string;
+  /** The time zone of the API user's Jira profile: JQL dates and due dates are read in it. */
+  jiraTimeZone: string;
   scopes: Scope[];
   issues: IssueRecord[];
   warnings: string[];
@@ -413,6 +416,7 @@ export async function load(
   return {
     client,
     tz,
+    jiraTimeZone: me.timeZone || "UTC",
     scopes,
     issues: collected.issues,
     warnings,
@@ -494,7 +498,12 @@ export async function loadExplanation(
       since: h?.since ?? l.ctx.until,
       truncated: h?.truncated,
     });
-    const explanation = explainCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses, { scopeLabel: scope.label });
+    const forecast = forecastCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses);
+    const explanation = explainCard(card, b, scope.columns, l.ctx.until, l.ctx.statuses, {
+      scopeLabel: scope.label,
+      forecast,
+      jiraTimeZone: l.jiraTimeZone,
+    });
     return { explanation, tz: l.tz, warnings: l.warnings };
   }
   try {

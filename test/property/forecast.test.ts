@@ -53,6 +53,8 @@ function checkShape(f: Forecast, now: number): void {
     return;
   }
   expect(later(f.p50At)).toBeLessThanOrEqual(later(f.p85At));
+  // A rough forecast is only made for a card still under the column's median: never "done now".
+  if (f.method === "rough") expect(f.p50At!).toBeGreaterThan(now);
   if (f.p50At !== null) expect(f.p50At).toBeGreaterThanOrEqual(now);
   if (f.p85At !== null) expect(f.p85At).toBeGreaterThanOrEqual(now);
   if (f.p50At === null || f.p85At === null) {
@@ -87,12 +89,18 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
     const f2 = forecastCard(target, b, columns, NOW + wait, statuses);
     if (f2) checkShape(f2, NOW + wait);
 
-    // One more card still open, already longer in the column than the card (or started, for a card not started).
+    // One more card still open, already longer in the column than the card (or started, for a card in To Do).
     if (f.method === "look_alike") {
-      const extra = { issueId: "extra", staySeconds: 0, toDoneSeconds: null, openSeconds: f.elapsedSeconds };
+      // In To Do the look-alikes are timed from the start of work, at 0 elapsed.
+      const toDo = f.notStarted || f.backInToDo;
       const more = tc.draw(gs.integers({ minValue: 0, maxValue: 20 * 24 })) * 3600;
-      extra.openSeconds += more;
-      const b2 = f.notStarted
+      const extra = {
+        issueId: "extra",
+        staySeconds: 0,
+        toDoneSeconds: null,
+        openSeconds: (toDo ? 0 : f.elapsedSeconds) + more,
+      };
+      const b2 = toDo
         ? { ...b, startToDone: [...b.startToDone, extra] }
         : { ...b, toDone: new Map([...b.toDone, [f.column, [...(b.toDone.get(f.column) ?? []), extra]]]) };
       const g = forecastCard(target, b2, columns, NOW, statuses)!;
@@ -110,5 +118,5 @@ test("forecast: p50 <= p85, never before now; an extra still-open look-alike nev
     const [r1, r2] = [dueRisk(f, day(d1), zone)!, dueRisk(f, day(d2), zone)!];
     if (f.method === "none") expect([r1.risk, r2.risk].filter((r) => r !== "overdue" && r !== "unknown")).toEqual([]);
     else if (r2.risk !== "unknown") expect(RANK[r2.risk]).toBeLessThanOrEqual(RANK[r1.risk]);
-    expect(r1.dueAt).toBeLessThanOrEqual(r2.dueAt);
+    expect(r1.dueAt!).toBeLessThanOrEqual(r2.dueAt!);
   }, settings(300)));

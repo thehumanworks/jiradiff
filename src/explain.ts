@@ -761,9 +761,9 @@ export function explainText(e: CardExplanation): string {
       const from =
         f.method === "rough"
           ? `rough | ${f.rough!.map((p, i) => `${cell(p.column)}${i === 0 ? " left" : ""} ${dh(p.seconds)}`).join(" + ")} (medians; p85 = twice the time left) | look-alikes ${f.lookAlikes + f.stillOpen}`
-          : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted ? "started in the history" : `still open ${dh(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
+          : `look_alike | from ${f.lookAlikes + f.stillOpen} cards ${f.notStarted || f.backInToDo ? "started in the history" : `still open ${dh(f.elapsedSeconds)} after entering ${cell(f.column)}`} | ${f.stillOpen} still open (counted as later), ${f.censored} too recent`;
       L.push(
-        `forecast p50 ${later(f.p50At)} | p85 ${later(f.p85At)} | ${from}${f.notStarted ? " | not started: as if work started now" : ""}`,
+        `forecast p50 ${later(f.p50At)} | p85 ${later(f.p85At)} | ${from}${f.notStarted ? " | not started: as if work started now" : f.backInToDo ? ` | back in ${cell(f.column)}: as if work started again now` : ""}`,
       );
     }
     if (f.due)
