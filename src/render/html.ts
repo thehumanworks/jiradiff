@@ -979,6 +979,7 @@ const COMPARE_CSS = `
 .cmp li.attn b{color:var(--attn)}
 .cmp li span{min-width:0}
 .cmp b{font-weight:600;margin-right:4px}
+.cmp code{white-space:nowrap}
 .spark{flex:none}
 .spark .b{fill:var(--muted);opacity:.55}
 .spark .now{fill:var(--fg);opacity:1}

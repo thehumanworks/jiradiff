@@ -81,7 +81,7 @@ test("shifting every time shifts the windows and changes nothing else", () =>
     expect(b.earlier.map((w) => w.until - shift)).toEqual(a.earlier.map((w) => w.until));
   }, settings(300)));
 
-test("rework: cards back never exceed cards out, nor the moves back that Compared with before counts", () =>
+test("rework: cards back never exceed cards out, nor the moves back that Compared with before counts; reopened cards match its reopenings", () =>
   hegel.test((tc) => {
     const cards = drawCards(tc);
     const until = T0 + tc.draw(gs.integers({ minValue: 0, maxValue: 4 })) * 12 * H;
@@ -95,6 +95,9 @@ test("rework: cards back never exceed cards out, nor the moves back that Compare
     for (const c of w.columns) expect(c.count).toBeLessThanOrEqual(c.of);
     expect(w.columns.reduce((n, c) => n + c.count, 0)).toBeLessThanOrEqual(back.length);
     expect(back.length).toBeLessThanOrEqual(t.movedBack);
+    // Reopened: the cards whose reopenings Compared with before counts in the same window, each once.
+    const inside = (x: number): boolean => x > until - length && x <= until;
+    expect(w.reopened!.count).toBe(ev.filter((e) => e.reopened.some(inside)).length);
     expect(w.reopened!.count).toBeLessThanOrEqual(Math.min(w.reopened!.of, t.reopened));
     // The report's rows agree with the window counts.
     const trend = scopeTrend(cards, BOARD.columns, {

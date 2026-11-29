@@ -3,9 +3,10 @@ import { renderJson } from "../src/render/json.ts";
 import { renderMarkdown } from "../src/render/markdown.ts";
 import { dueLines, flowLines, renderText } from "../src/render/text.ts";
 import type { DueCard, ScopeFlow } from "../src/flowreport.ts";
+import { reworkDetail, type ReworkRow, type ScopeRework } from "../src/rework.ts";
 import { Painter } from "../src/render/ansi.ts";
 import { renderBoards } from "../src/render/board.ts";
-import { renderHtml } from "../src/render/html.ts";
+import { esc, renderHtml } from "../src/render/html.ts";
 import { renderVisual } from "../src/render/visual.ts";
 import { buildReport, type Report } from "../src/report.ts";
 import { Viewer } from "../src/tui.ts";
@@ -326,6 +327,70 @@ describe("renderers", () => {
     expect(JSON.parse(renderJson(sampleReport()))).not.toHaveProperty("flow");
     expect(JSON.parse(renderJson(sampleReport())).summary).not.toHaveProperty("dueAtRisk");
     expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toMatch(/due-h|badge due/);
+  });
+
+  test("rework rows: capped columns and keys, a bounce mark, fewer in the change tone, the scope's title", () => {
+    const base = sampleReport([stalledIssue()], { stalledDays: 5 }, true, trendCards());
+    const row = (column: string, verdict: ReworkRow["verdict"], n: number): ReworkRow => {
+      const r = {
+        column,
+        count: n,
+        of: 10,
+        share: n / 10,
+        cards: Array.from({ length: n }, (_, i) => ({
+          issueKey: `ABC-${300 + i}`,
+          url: `https://example.atlassian.net/browse/ABC-${300 + i}`,
+          moves: i === 0 ? 2 : 1,
+        })),
+        usual: { low: 0.1, median: 0.1, high: 0.1, windows: 8 },
+        verdict,
+        attention: verdict === "higher",
+        text: "",
+      };
+      return { ...r, text: reworkDetail(r) };
+    };
+    const rework: ScopeRework = {
+      windowMs: 24 * H,
+      columns: [
+        row("A", "higher", 6),
+        row("E", "lower", 0),
+        row("B", "higher", 4),
+        row("C", "higher", 4),
+        row("D", "higher", 4),
+      ],
+      reopened: null,
+      earlier: [],
+    };
+    const r = {
+      ...base,
+      scopes: [...base.scopes, { ...base.scopes[0]!, id: "board:2", title: "Other board" }],
+      flow: [{ ...base.flow![0]!, rework }],
+    } as Report;
+    const lines = flowLines(r);
+    expect(lines.find((l) => l.label.startsWith("Rework"))?.label).toBe(`Rework · ${base.scopes[0]!.title}`);
+    expect(lines.find((l) => l.label === "Back from E")).toEqual({
+      label: "Back from E",
+      text: "0 of 10 that left (0%); usual 10%: fewer than usual",
+      tone: "change",
+    });
+    const text = renderText(r, { color: false, brief: true, textLines: 4, width: 300 });
+    expect(text).toContain(
+      "\nBack from A  6 of 10 that left (60%): ABC-300 ×2, ABC-301, ABC-302, ABC-303, ABC-304, and 1 more; usual 10%: more than usual\n",
+    );
+    expect(text).toContain("\nBack from  and 2 more columns (JSON has all)\n");
+    expect(text).not.toContain("Back from C");
+    const html = renderHtml(r, { context: 2, maxRows: 60, brief: false });
+    const key = (n: number) => `<a href="https://example.atlassian.net/browse/ABC-${n}"`;
+    expect(html).toContain(
+      `${key(300)} target="_blank" rel="noopener noreferrer"><code>ABC-300</code></a> ×2, ${key(301)}`,
+    );
+    expect(html).toContain("<code>ABC-304</code></a>, and 1 more; usual 10%: more than usual");
+    expect(html).not.toContain("ABC-305");
+    expect(html).toContain(
+      `<li class="chg"><span><b>Back from E</b> 0 of 10 that left (0%); usual 10%: fewer than usual</span></li>`,
+    );
+    expect(html).toContain(`<li class="muted">Back from and 2 more columns (JSON has all)</li>`);
+    expect(html).toContain(`${esc(base.scopes[0]!.title, true)}: Rework: `);
   });
 
   test("due dates per group: 5 cards listed, then 10 keys folded, then how many more", () => {

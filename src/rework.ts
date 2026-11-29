@@ -14,8 +14,9 @@
 // - The share of a column: cards with at least one move back out of it in the window, of the cards
 //   with at least one move out of it to another column in the window (either direction). A card
 //   that bounces several times counts once in each; its moves are kept in `moves`.
-// - Reopened: of the cards with a done that counts (flow.ts's cycle rule) in the window, those with
-//   such a done that was reopened in the window too.
+// - Reopened: the cards with a done that counts (flow.ts's cycle rule), at any time, that was
+//   reopened in the window; of the cards done (a done that counts) or reopened in the window. A
+//   card counts once in each.
 // - A window is unknown when a gap in a card's changelog may hide a move in it.
 
 import { doneMoves } from "./flow.ts";
@@ -57,10 +58,10 @@ export interface ReworkRow {
   column: string | null;
   count: number;
   of: number;
-  /** count / of, rounded to 4 places; null when no card left the column (no card done). */
+  /** count / of, rounded to 4 places; null when no card left the column (no card done or reopened). */
   share: number | null;
   cards: ReworkCard[];
-  /** Shares of the earlier windows with a card that left the column (was done): lowest, median, highest. */
+  /** Shares of the earlier windows with a card that left the column (was done or reopened): lowest, median, highest. */
   usual: { low: number; median: number; high: number; windows: number } | null;
   verdict: TrendVerdict;
   /** Higher than usual: more rework. */
@@ -101,7 +102,8 @@ export interface ReworkEvents {
 export function judgedColumns(columns: BoardColumn[], statuses: Map<string, StatusInfo>): Set<string> {
   const all = (c: BoardColumn, cat: string): boolean =>
     c.statusIds.length > 0 && c.statusIds.every((id) => statuses.get(id)?.category === cat);
-  return new Set(columns.filter((c) => !all(c, "new") && !all(c, "done")).map((c) => c.name));
+  // A column with no status holds no card: left out.
+  return new Set(columns.filter((c) => c.statusIds.length > 0 && !all(c, "new") && !all(c, "done")).map((c) => c.name));
 }
 
 export function reworkEvents(
@@ -131,6 +133,7 @@ export function reworkEvents(
 /** The cards behind each share of the window (since, until]; null when a gap may hide a move. */
 function windowCards(cards: ReworkEvents[], since: number, until: number, columns: string[]) {
   const inside = (t: number | undefined): boolean => t !== undefined && t > since && t <= until;
+  // A gap hides moves strictly between its two changes: none in the window when the second is at `since` or before.
   const gaps = cards.filter((c) => c.hidden.some(([a, b]) => a < until && b > since)).map((c) => c.key);
   const byColumn = new Map(columns.map((c) => [c, { left: 0, back: [] as ReworkCard[] }]));
   const reopened: ReworkCard[] = [];
@@ -146,11 +149,10 @@ function windowCards(cards: ReworkEvents[], since: number, until: number, column
         col.back.push({ issueKey: c.key, url: c.url, moves: back.length, to });
       }
     }
-    const dones = c.done.filter((d) => inside(d.at));
-    if (!dones.length) continue;
-    done++;
-    const re = dones.filter((d) => inside(d.reopenedAt)).length;
+    // Reopened: a counted done, at any earlier time, reopened in the window. Of: the cards done or reopened in it.
+    const re = c.done.filter((d) => inside(d.reopenedAt)).length;
     if (re) reopened.push({ issueKey: c.key, url: c.url, moves: re });
+    if (re || c.done.some((d) => inside(d.at))) done++;
   }
   return { gaps, byColumn, reopened, done };
 }
@@ -244,9 +246,9 @@ export function scopeRework(
         trend.limit ??
         (of === 0
           ? column === null
-            ? `no card done in the ${len}`
+            ? `no card done or reopened in the ${len}`
             : `no card left ${column} in the ${len}`
-          : `${j.usual?.windows ?? 0} earlier ${j.usual?.windows === 1 ? "window" : "windows"} with ${column === null ? "a card done" : `a card leaving ${column}`}; ${MIN_WINDOWS} needed`);
+          : `${j.usual?.windows ?? 0} earlier ${j.usual?.windows === 1 ? "window" : "windows"} with ${column === null ? "a card done or reopened" : `a card leaving ${column}`}; ${MIN_WINDOWS} needed`);
     const cardsSorted = [...list].sort((a, b) => b.moves - a.moves);
     const r: ReworkRow = {
       column,
@@ -292,7 +294,7 @@ export function reworkDetail(r: ReworkRow): string {
 
 /** The row's line around its card keys: "4 of 9 (44%)" and "; usual 0% to 20%: more than usual". */
 export function reworkParts(r: ReworkRow): [now: string, verdict: string] {
-  const of = r.column === null ? `${r.of} done ${r.of === 1 ? "card" : "cards"}` : `${r.of} that left`;
+  const of = r.column === null ? `${r.of} done or reopened` : `${r.of} that left`;
   const now = `${r.count} of ${of}${r.share === null ? "" : ` (${pct(r.share)})`}`;
   if (r.verdict === "not_enough_history") return [now, `; not enough history (${r.reason})`];
   const u = r.usual!;
@@ -326,11 +328,14 @@ export function reworkHeading(w: ScopeRework): string {
     const more = w.gapCards.length > REWORK_CARDS_SHOWN ? `, and ${w.gapCards.length - REWORK_CARDS_SHOWN} more` : "";
     return `unknown in the last ${len}: a gap in the changelog of ${keys}${more} may hide moves`;
   }
+  const known = w.earlier.filter((e) => e.reopened !== null).length;
+  const unknown = w.earlier.length - known;
   const what = w.limit
     ? "not compared (not enough history)"
-    : `against ${w.earlier.length} earlier windows; usual = lowest to highest share`;
+    : `against ${known} earlier ${known === 1 ? "window" : "windows"}${unknown ? ` (${unknown} more unknown: changelog gaps)` : ""}; usual = lowest to highest share`;
   const head = `cards that went back to an earlier column, and done cards reopened, in the last ${len}, ${what}`;
   if (reworkShown(w).rows.length) return head;
-  const done = `0 of ${w.reopened?.of ?? 0} done cards reopened`;
+  const n = w.reopened?.of ?? 0;
+  const done = `0 of ${n} done ${n === 1 ? "card" : "cards"} reopened`;
   return `${head}: none (${w.columns.length ? `no card moved back; ${done}` : done})`;
 }

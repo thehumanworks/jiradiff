@@ -45,6 +45,9 @@ describe("what counts as back", () => {
     expect([...judgedColumns(COLS, statuses)]).toEqual(JUDGED);
     const mixed = [{ name: "Doing", statusIds: ["1", "2"] }, ...COLS.slice(2)];
     expect([...judgedColumns(mixed, statuses)]).toEqual(["Doing", "Review"]);
+    // A column with no status is left out, also of the JSON.
+    const empty = [...COLS.slice(0, 2), { name: "Empty", statusIds: [] }, ...COLS.slice(2)];
+    expect([...judgedColumns(empty, statuses)]).toEqual(JUDGED);
   });
 
   test("back and forward both leave the column; a status change within a column is no move", () => {
@@ -108,22 +111,31 @@ describe("what counts as back", () => {
 });
 
 describe("reopened", () => {
-  test("of the cards done in the window, those reopened in it; a done shorter than a day is neither", () => {
+  test("cards reopened in the window, of the cards done or reopened in it; a done shorter than a day is neither", () => {
+    // At a 24h window: done two days before, reopened in it.
+    expect(
+      count([
+        card("A", [
+          [T0 - 2 * D, "3", "4"],
+          [T0 + H, "4", "2"],
+        ]),
+      ]).reopened,
+    ).toEqual({ count: 1, of: 1 });
     const w = count([
       card("A", [
         [T0 + H, "3", "4"],
-        [T0 + 2 * D - H, "4", "2"], // reopened after the window ends: not in it
+        [T0 + 2 * D - H, "4", "2"], // done in the window, reopened after it ends
       ]),
       card("B", [
         [T0 - 2 * D, "3", "4"],
-        [T0 + H, "4", "2"], // done before the window: not in its share
+        [T0 + H, "4", "2"],
       ]),
       card("C", [
         [T0 + H, "3", "4"],
         [T0 + 2 * H, "4", "3"], // done for an hour: no done, no reopening, no move back
       ]),
     ]);
-    expect(w.reopened).toEqual({ count: 0, of: 1 });
+    expect(w.reopened).toEqual({ count: 1, of: 2 });
     expect(col(w, "Review").count).toBe(0);
     const re = count(
       [
@@ -137,7 +149,7 @@ describe("reopened", () => {
       T0 - 3 * D,
       T0 + 2 * D,
     );
-    expect(re.reopened).toEqual({ count: 1, of: 1 }); // a card done twice counts once
+    expect(re.reopened).toEqual({ count: 1, of: 1 }); // done twice and reopened: once in each
   });
 });
 
@@ -152,6 +164,7 @@ describe("gaps", () => {
     expect(count([gap], T0 + D, T0 + 2 * D).columns).not.toBeNull();
     expect(count([gap], T0 - 4 * D, T0 - 3 * D).columns).toBeNull();
     expect(count([gap], T0 - 6 * D, T0 - 5 * D).columns).not.toBeNull(); // ends at the last known change
+    expect(count([gap], T0 + H, T0 + H + D).columns).not.toBeNull(); // starts at the change after the gap
   });
   test("the heading names at most 5 cards", () => {
     const w = { windowMs: D, gapCards: ["A", "B", "C", "D", "E", "F", "G"] } as ScopeRework;
@@ -168,7 +181,12 @@ describe("gaps", () => {
       statuses,
     });
     const r = scopeRework([gap], COLS, trend, statuses);
-    expect(r).toMatchObject({ gapCards: ["G"], columns: [], reopened: null });
+    expect(r).toMatchObject({
+      gapCards: ["G"],
+      columns: [],
+      reopened: null,
+      limit: "a gap in a card's changelog may hide moves in the window",
+    });
     expect(reworkHeading(r)).toBe("unknown in the last 24h: a gap in the changelog of G may hide moves");
   });
 });
@@ -187,6 +205,19 @@ describe("the flag rule", () => {
     const earlier = [...six(5, 10), { count: 4, of: 10 }]; // lowest 40%
     expect(judgeShare({ count: 1, of: 10 }, earlier)).toMatchObject({ verdict: "lower" }); // 4 − 1 = 3
     expect(judgeShare({ count: 2, of: 10 }, earlier)).toMatchObject({ verdict: "usual" });
+  });
+  test("the usual range: shares rounded to 4 places", () => {
+    const thirds = [
+      { count: 1, of: 3 },
+      { count: 1, of: 3 },
+      { count: 2, of: 3 },
+    ];
+    expect(judgeShare({ count: 1, of: 3 }, thirds).usual).toEqual({
+      low: 0.3333,
+      median: 0.3333,
+      high: 0.6667,
+      windows: 3,
+    });
   });
   test("needs 6 earlier windows with a card, and a card now", () => {
     const five = six(1, 10).slice(1);
@@ -212,15 +243,15 @@ describe("the report", () => {
     for (let i = 0; i < leftNow; i++) add(T0 + H + i, i < backNow);
     return out;
   }
-  const report = (cards: IssueRecord[], historyWeeks = 12) => {
-    const trend = scopeTrend(cards, COLS, {
-      since: T0,
+  const report = (cards: IssueRecord[], historyWeeks = 12, since = T0, columns: typeof COLS | null = COLS) => {
+    const trend = scopeTrend(cards, columns ?? undefined, {
+      since,
       until: T0 + D,
       historySince: T0 + D - historyWeeks * 7 * D,
       truncated: false,
       statuses,
     });
-    return scopeRework(cards, COLS, trend, statuses);
+    return scopeRework(cards, columns ?? undefined, trend, statuses);
   };
   test("more rework is flagged for attention, and the line says so", () => {
     const r = report(weeks(4, 10));
@@ -248,8 +279,31 @@ describe("the report", () => {
       "no card left In Progress in the 24h",
       "no card left Review in the 24h",
     ]);
-    expect(nothing.reopened!.reason).toBe("no card done in the 24h");
+    expect(nothing.reopened!.reason).toBe("no card done or reopened in the 24h");
+    expect(nothing.columns[0]!.share).toBeNull();
     expect(reworkHeading(nothing)).toEndWith(": none (no card moved back; 0 of 0 done cards reopened)");
+    // Without a board: no column part; one done card in the singular.
+    const one = report([card("A", [[T0 + H, "3", "4"]])], 12, T0, null);
+    expect(one.columns).toEqual([]);
+    expect(reworkHeading(one)).toEndWith(
+      ", in the last 24h, against 11 earlier windows; usual = lowest to highest share: none (0 of 1 done card reopened)",
+    );
+    // A window shorter than a day: no verdict, though 8 earlier windows have cards.
+    const short = report(weeks(4, 10), 12, T0 + H / 2);
+    expect(short.columns[0]).toMatchObject({
+      verdict: "not_enough_history",
+      reason: "the window is shorter than a day",
+    });
+    expect(short.columns[0]!.usual!.windows).toBe(8);
+  });
+  test("the heading counts the earlier windows judged, and says how many gaps made unknown", () => {
+    const gap = card("G", [
+      [T0 - 7 * D - 5 * H, "1", "2"],
+      [T0 - 7 * D + 3 * H, "3", "4"],
+    ]);
+    expect(reworkHeading(report([...weeks(4, 10), gap]))).toContain(
+      "in the last 24h, against 10 earlier windows (1 more unknown: changelog gaps); usual",
+    );
   });
   test("printed rows: flagged first, columns capped, then how many more; keys capped", () => {
     const row = (column: string, count: number, verdict: ReworkRow["verdict"] = "usual"): ReworkRow =>
@@ -273,11 +327,25 @@ describe("the report", () => {
   test("ordering in the JSON: attention, fewer, any rework, then none; board order within", () => {
     const cards = [...weeks(4, 10), card("X", [[T0 + H, "2", "1"]])];
     expect(report(cards).columns.map((c) => c.column)).toEqual(["Review", "In Progress"]);
-    // Without verdicts: the larger share first (In Progress 1 of 1 before Review 1 of 2).
-    const two = [card("X", [[T0 + H, "2", "1"]]), card("Y", [[T0 + H, "3", "2"]]), card("Z", [[T0 + H, "3", "4"]])];
+    // Without verdicts: the larger share first (Review 2 of 2 before In Progress 1 of 2).
+    const two = [
+      card("X", [[T0 + H, "2", "1"]]),
+      card("W", [[T0 + H, "2", "3"]]),
+      card("Y", [[T0 + H, "3", "2"]]),
+      card("Z", [[T0 + 2 * H, "3", "1"]]),
+    ];
     expect(report(two).columns.map((c) => [c.column, c.share])).toEqual([
-      ["In Progress", 1],
-      ["Review", 0.5],
+      ["Review", 1],
+      ["In Progress", 0.5],
     ]);
+    // Fewer than usual comes before a usual row with rework, and is no attention.
+    const fewer: IssueRecord[] = [];
+    const add = (at: number, back: boolean) => fewer.push(card(`F-${fewer.length}`, [[at, "3", back ? "2" : "4"]]));
+    for (let w = 1; w <= 8; w++) for (let i = 0; i < 10; i++) add(T0 - w * 7 * D + H + i, i < 6);
+    for (let i = 0; i < 10; i++) add(T0 + H + i, i < 1);
+    const lower = report([...fewer, card("X", [[T0 + H, "2", "1"]])]);
+    expect(lower.columns.map((c) => c.column)).toEqual(["Review", "In Progress"]);
+    expect(lower.columns[0]).toMatchObject({ verdict: "lower", attention: false });
+    expect(lower.columns[0]!.text).toBe("1 of 10 that left (10%): F-80; usual 60%: fewer than usual");
   });
 });
