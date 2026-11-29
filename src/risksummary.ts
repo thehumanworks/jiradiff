@@ -47,18 +47,50 @@ export const RISK_KEYS_SHOWN = 3;
 /** Columns named in the Slow line at most; the rest are counted as "elsewhere". */
 export const RISK_COLUMNS_SHOWN = 3;
 
-export type RiskInput = Pick<Report, "scopes" | "issues" | "attention" | "flow" | "stalledDays">;
+export type RiskInput = Pick<Report, "scopes" | "issues" | "attention" | "flow" | "stalledDays" | "reads">;
 
 const NO_HISTORY = "no history read";
-const CUT = "history cut at --history-max: open cards may be missing";
+const FAILED = "the read failed";
+const HISTORY_FAILED = "the history read failed";
+const CUT = "history cut at --history-max: open cards may be missing; raise --history-max";
+const SEARCH_CUT = "search cut at --max-issues; raise it";
 const n = (count: number, one: string, many = `${one}s`): string => `${count} ${count === 1 ? one : many}`;
 
-/** With a history read for some scopes only: the titles of the scopes without one. */
+type ReadKind = "search" | "left" | "stalled" | "history";
+
+/** The scopes whose `kind` read came back `state` (see Report.reads), in scope order. */
+function readsOf(r: RiskInput, kind: ReadKind, state: "failed" | "truncated"): string[] {
+  return r.scopes.filter((s) => r.reads?.some((x) => x.scopeId === s.id && x[kind] === state)).map((s) => s.id);
+}
+
+/** Why a scope has no history: its read failed, or it was not read. */
+const noHistoryWhy = (r: RiskInput, ids: string[]): string =>
+  ids.length && ids.every((id) => readsOf(r, "history", "failed").includes(id)) ? HISTORY_FAILED : NO_HISTORY;
+
+/** With a history read for some scopes only: "unknown in A (…)" per reason, for the scopes without one. */
 function noHistory(r: RiskInput): string[] {
   const flow = r.flow ?? [];
   if (!flow.length) return [];
-  return r.scopes.filter((s) => !flow.some((f) => f.scopeId === s.id)).map((s) => s.title);
+  const without = r.scopes.filter((s) => !flow.some((f) => f.scopeId === s.id));
+  const failed = new Set(readsOf(r, "history", "failed"));
+  return [without.filter((s) => failed.has(s.id)), without.filter((s) => !failed.has(s.id))].flatMap((ss) =>
+    ss.length
+      ? [
+          `unknown in ${ss.map((s) => s.title).join(", ")} (${noHistoryWhy(
+            r,
+            ss.map((s) => s.id),
+          )})`,
+        ]
+      : [],
+  );
 }
+
+/** The reason all of the history is missing. */
+const allHistoryWhy = (r: RiskInput): string =>
+  noHistoryWhy(
+    r,
+    r.scopes.map((s) => s.id),
+  );
 
 /** "ABC-1, ABC-2, ABC-3 and 4 more": the first `shown` keys, then how many are not named. */
 export function keyList(keys: string[], shown = RISK_KEYS_SHOWN): string {
@@ -83,10 +115,7 @@ const RISK_WORDS: Array<[DueRiskKind, string]> = [
 export function atRiskLine(r: RiskInput): RiskLine {
   const l = dueLine(r);
   const missing = noHistory(r);
-  const notes = [
-    ...(r.flow?.some((f) => f.truncated && f.due) ? [CUT] : []),
-    ...(missing.length ? [`unknown in ${missing.join(", ")} (${NO_HISTORY})`] : []),
-  ];
+  const notes = [...(r.flow?.some((f) => f.truncated && f.due) ? [CUT] : []), ...missing];
   if (!notes.length) return l;
   return { ...l, level: l.level === "attention" ? "attention" : "unknown", text: [l.text, ...notes].join("; ") };
 }
@@ -100,7 +129,7 @@ function dueLine(r: RiskInput): RiskLine {
     issueKeys,
   });
   const flow = r.flow ?? [];
-  if (!flow.length) return line("unknown", `unknown (${NO_HISTORY})`);
+  if (!flow.length) return line("unknown", `unknown (${allHistoryWhy(r)})`);
   if (!flow.some((f) => f.due)) {
     const past = flow.some((f) => f.dueJudged === false);
     return line(
@@ -185,12 +214,43 @@ export function slowLine(r: RiskInput): RiskLine {
         ...cards("changelog_gap", "gap in the changelog"),
         ...cards("no_column", "status on no board column"),
         ...(flow.some((f) => f.truncated) ? [[`unknown (${CUT})`, []] as [string, string[]]] : []),
-        ...(noHistory(r).length
-          ? [[`unknown in ${noHistory(r).join(", ")} (${NO_HISTORY})`, []] as [string, string[]]]
-          : []),
+        ...noHistory(r).map((t): [string, string[]] => [t, []]),
       ]
-    : [[`unknown (${NO_HISTORY})`, []]];
+    : [[`unknown (${allHistoryWhy(r)})`, []]];
   const stalledOff = r.stalledDays === null ? ["stalled not checked"] : [];
+
+  // Reads that failed or were cut: what they leave unknown, and where when not everywhere.
+  const all = r.scopes.length;
+  const where = (ids: string[]): string =>
+    many && ids.length < all ? ` in ${ids.map((id) => title(id)).join(", ")}` : "";
+  const readNotes: string[] = [];
+  const note = (ids: string[], text: (at: string) => string): void => {
+    if (ids.length) readNotes.push(text(where(ids)));
+  };
+  const more = (found: number): string => (found ? "more " : "");
+  if (r.stalledDays !== null) {
+    note(readsOf(r, "stalled", "failed"), (at) => `stalled unknown${at} (${FAILED})`);
+    note(readsOf(r, "stalled", "truncated"), (at) => `${more(stalled.length)}stalled unknown${at} (${SEARCH_CUT})`);
+  }
+  note(
+    readsOf(r, "search", "truncated"),
+    (at) => `${more(blocked.length)}blocked or flagged unknown${at} (${SEARCH_CUT})`,
+  );
+  note(
+    readsOf(r, "left", "failed"),
+    (at) => `blocked or flagged unknown for cards that left the scope${at} (${FAILED})`,
+  );
+  note(
+    readsOf(r, "left", "truncated"),
+    (at) => `blocked or flagged unknown for cards that left the scope${at} (${SEARCH_CUT})`,
+  );
+  // What was checked in every scope, for "no card …".
+  const everywhere = (...kinds: ReadKind[]): boolean =>
+    r.scopes.every((s) => !kinds.some((k) => r.reads?.some((x) => x.scopeId === s.id && x[k])));
+  const checks = [
+    ...(r.stalledDays !== null && everywhere("stalled") ? ["stalled"] : []),
+    ...(everywhere("search", "left") ? ["blocked or flagged"] : []),
+  ];
 
   const parts: Array<[string, string[]]> = [
     ...(slow.length
@@ -225,18 +285,24 @@ export function slowLine(r: RiskInput): RiskLine {
   if (parts.length) {
     const found = parts.map(say);
     const unknown = notJudged.map((u) => `slow for their column ${say(u)}`);
-    return line("attention", [...found, ...unknown, ...stalledOff].join("; "));
+    return line("attention", [...found, ...unknown, ...readNotes, ...stalledOff].join("; "));
   }
-  const none = `no card ${[...(r.stalledDays === null ? [] : ["stalled"]), "blocked or flagged"].join(", ")}`;
+  const none = checks.length ? [`no card ${checks.join(", ")}`] : [];
   if (!flow.length)
-    return line("unknown", [none, `slow for their column ${say(notJudged[0]!)}`, ...stalledOff].join("; "));
+    return line(
+      "unknown",
+      [...none, `slow for their column ${say(notJudged[0]!)}`, ...readNotes, ...stalledOff].join("; "),
+    );
   if (!notJudged.length)
     return line(
-      stalledOff.length ? "unknown" : "ok",
-      [`no card slow for its column, ${none.replace(/^no card /, "")}`, ...stalledOff].join("; "),
+      stalledOff.length || readNotes.length ? "unknown" : "ok",
+      [["no card slow for its column", ...checks].join(", "), ...readNotes, ...stalledOff].join("; "),
     );
   const judged = notJudged.length === 1 && thin.length ? "none in the judged columns" : "none among the judged cards";
-  return line("unknown", [none, `slow for their column: ${judged}`, ...notJudged.map(say), ...stalledOff].join("; "));
+  return line(
+    "unknown",
+    [...none, `slow for their column: ${judged}`, ...notJudged.map(say), ...readNotes, ...stalledOff].join("; "),
+  );
 }
 
 /** "Blocked, QA and 2 more columns". */
@@ -282,7 +348,7 @@ export function changedLine(r: RiskInput): RiskLine {
     issueKeys: [],
   });
   const flow = (r.flow ?? []).filter((f) => f.compare);
-  if (!flow.length) return line("unknown", `unknown (${NO_HISTORY})`);
+  if (!flow.length) return line("unknown", `unknown (${allHistoryWhy(r)})`);
   const many = r.scopes.length > 1;
   const title = (id: string): string => r.scopes.find((s) => s.id === id)?.title ?? id;
   const len = spanLabel(flow[0]!.compare!.windowMs);
@@ -314,10 +380,11 @@ export function changedLine(r: RiskInput): RiskLine {
     ].join("; ");
     quiet.push({ id: f.scopeId, text, whole: !tooFew && !missing.length });
   }
-  for (const t of noHistory(r)) quiet.push({ id: t, text: `unknown (${NO_HISTORY})`, whole: false });
+  const without = r.scopes.filter((s) => !r.flow!.some((f) => f.scopeId === s.id)).map((s) => s.id);
+  for (const id of without) quiet.push({ id, text: `unknown (${noHistoryWhy(r, [id])})`, whole: false });
   if (changed.length) {
     const rest = noHistory(r);
-    const tail = rest.length ? `; unknown in ${rest.join(", ")} (${NO_HISTORY})` : "";
+    const tail = rest.length ? `; ${rest.join("; ")}` : "";
     return line(attention ? "attention" : "change", `${against}: ${changed.join(" · ")}${tail}`);
   }
   // Every scope unknown for the same reason: one short line.
@@ -334,7 +401,8 @@ export function changedLine(r: RiskInput): RiskLine {
 /** The risk summary of a finished report: one line per question, or one all-clear line. */
 export function riskSummary(r: RiskInput): RiskLine[] {
   const lines = [atRiskLine(r), slowLine(r), changedLine(r)];
-  if (lines.every((l) => l.level === "ok"))
+  // The one all-clear line only when every read came back whole.
+  if (lines.every((l) => l.level === "ok") && !r.reads?.length)
     return [{ question: "all", level: "ok", label: "Risk", text: "nothing at risk, slow or changed", issueKeys: [] }];
   return lines;
 }

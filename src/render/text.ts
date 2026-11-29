@@ -143,6 +143,16 @@ export function moreThan(n: number, shown: number, sep = " · "): string {
   return n > shown ? `${sep}and ${n - shown} more (JSON has all)` : "";
 }
 
+/**
+ * The due-date heading: how many open cards have a due date, what forecasts them, and how many
+ * have no forecast (their status is on no board column).
+ */
+export function dueHeading(f: ScopeFlow): string {
+  const due = f.due ?? [];
+  const bare = due.filter((c) => c.method === "none").length;
+  return `${plural(due.length, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}${bare ? ` (${bare} without a forecast)` : ""}`;
+}
+
 /** The due-date part of a scope's flow section: a heading, a line per risk group. Nothing when no open card has a due date. */
 export function dueLines(f: ScopeFlow, title = ""): FlowLine[] {
   if (f.dueJudged === false) return [{ label: `Due dates${title}`, text: DUE_NOT_JUDGED }];
@@ -150,7 +160,7 @@ export function dueLines(f: ScopeFlow, title = ""): FlowLine[] {
   const out: FlowLine[] = [
     {
       label: `Due dates${title}`,
-      text: `${plural(f.due.length, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}`,
+      text: dueHeading(f),
     },
   ];
   for (const g of dueGroups(f)) {

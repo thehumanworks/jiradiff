@@ -33,6 +33,7 @@ import {
   DUE_KEYS_SHOWN,
   DUE_NOT_JUDGED,
   dueGroups,
+  dueHeading,
   FAST_SHOWN,
   historyLength,
   moreThan,
@@ -417,10 +418,7 @@ function flowSection(r: Report, shown: Set<string>, flowHref?: string): string {
 
 /** A scope's due dates: overdue, likely late and at risk listed with their due phrase, on track and unknown folded to keys. */
 function dueBlock(f: ScopeFlow, title: string, link: (c: DueCard) => string): string {
-  const n = f.due!.length;
-  const out = [
-    `<p class="due-h">${title}${plural(n, "open card")} with a due date, forecast from the cards done in the last ${historyLength(f.historyDays)}</p>`,
-  ];
+  const out = [`<p class="due-h">${title}${esc(dueHeading(f), true)}</p>`];
   for (const g of dueGroups(f)) {
     if (g.folded) {
       const keys = g.cards.slice(0, DUE_KEYS_SHOWN).map(link).join(", ");

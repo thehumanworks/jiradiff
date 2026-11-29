@@ -210,6 +210,7 @@ describe("collect", () => {
       ["ABC-8", [BOARD.id], [BOARD.id]],
     ]);
     expect(res.warnings.join(" ")).toContain("only the 2 with the oldest update were checked for stalled work");
+    expect(res.reads).toEqual([{ scopeId: BOARD.id, stalled: "truncated" }]);
     // One changelog read for the changed and the stalled issues together.
     expect(calls.filter((c) => c.path.startsWith("/rest/api/3/changelog/bulkfetch"))).toHaveLength(1);
   });
@@ -279,7 +280,7 @@ describe("history read", () => {
     expect(h.issues.every((i) => i.inScopeIds.join() === BOARD.id)).toBe(true); // fetched and reused alike
     expect(h.issues.find((i) => i.id === "7")).toMatchObject({ dueDate: "2026-12-01", comments: [] });
     expect([h.issuesRead, h.requests]).toEqual([3, 2]); // one search page, one changelog page
-    expect(res.warnings).toEqual([]);
+    expect([res.warnings, res.reads]).toEqual([[], []]);
 
     // 250 cards and a cap of 120: two search pages, the newest 120 kept, and a warning.
     const many = jira(() => Array.from({ length: 250 }, (_, i) => String(100 + i)));
@@ -287,6 +288,7 @@ describe("history read", () => {
     expect(capped.histories[0]!.issues).toHaveLength(120);
     expect(capped.histories[0]!.truncated).toBe(true);
     expect(capped.warnings.join(" ")).toContain("the history uses the 120 updated most recently");
+    expect(capped.reads).toEqual([{ scopeId: BOARD.id, history: "truncated" }]);
   });
 
   test("warns with the request count when only the per-issue changelog is available", async () => {
@@ -325,6 +327,42 @@ describe("history read", () => {
     await run([{ ...BOARD, id: "board:2" }]);
     await run([{ ...BOARD, id: "board:3" }]);
     expect(cache.size).toBe(2);
+  });
+
+  test("a read that fails or is cut is kept on the report, and the risk summary is not clear over it", async () => {
+    // The stalled read answers 400, the window read is cut at --max-issues 1, the history read fails.
+    const raw = (id: string) => ({
+      id,
+      key: `ABC-${id}`,
+      fields: { summary: "s", created: "2026-01-01T00:00:00.000+0000", comment: { comments: [], total: 0 } },
+    });
+    const { client } = fakeJira((_m, p, body) => {
+      if (p === "/rest/api/3/myself") return { json: { accountId: "me", timeZone: "UTC" } };
+      if (p === "/rest/api/3/search/jql" && body.jql.includes('statusCategory = "In Progress") AND (updated <='))
+        return { status: 400, json: { errorMessages: ["Bad JQL"] } };
+      if (p === "/rest/api/3/search/jql" && body.jql.includes("CHANGED AFTER")) return { status: 500, json: {} };
+      if (p === "/rest/api/3/search/jql" && body.jql.includes("NOT (")) return { json: { issues: [] } };
+      if (p === "/rest/api/3/search/jql")
+        return { json: { issues: [raw("1"), raw("2")], nextPageToken: "more", isLast: false } };
+      if (p === "/rest/api/3/changelog/bulkfetch") return { json: { issueChangeLogs: [] } };
+      return { json: [] };
+    });
+    const { report } = await loadReport(
+      { jql: ["project = ABC"], "stalled-days": "5", "max-issues": "1" },
+      {},
+      () => {},
+      () => client,
+    );
+    expect(report.reads).toEqual([{ scopeId: "jql:1", search: "truncated", stalled: "failed", history: "failed" }]);
+    expect(report.warnings.join(" ")).toContain("could not look for stalled work");
+    expect(report.summary.risk.map((l) => [l.level, l.text])).toEqual([
+      ["unknown", "unknown (the history read failed)"],
+      [
+        "unknown",
+        "slow for their column unknown (the history read failed); stalled unknown (the read failed); blocked or flagged unknown (search cut at --max-issues; raise it)",
+      ],
+      ["unknown", "unknown (the history read failed)"],
+    ]);
   });
 
   test("the diff reads the history by default, not with --history 0 or without the pseudo-field slow", async () => {

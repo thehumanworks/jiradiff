@@ -2,7 +2,7 @@
 
 import { buildLog, diffIssue, stateAtEnd, type DiffContext, type IssueDiff, type LogEvent } from "./diff.ts";
 import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "./attention.ts";
-import type { ScopeHistory } from "./collect.ts";
+import type { ScopeHistory, ScopeReads } from "./collect.ts";
 import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
 import { duePhrase, dueRisk, dueWithoutForecast, forecastCard, statusAt } from "./forecast.ts";
@@ -99,6 +99,11 @@ export interface Report {
   events?: LogEvent[];
   /** Per scope with a history read: the usual time per in-progress column, slow cards and fast passes. Absent with --history 0 or when `slow` is not selected. */
   flow?: ScopeFlow[];
+  /**
+   * Per scope, the Jira reads that failed or were cut at a limit (each has a warning too); absent
+   * when every read came back whole. The risk summary is never clear over them.
+   */
+  reads?: ScopeReads[];
   warnings: string[];
   /** Set only on a copy trimmed for display (see trimStalled): stalled issues left out, per scope id. Never in JSON. */
   stalledHidden?: Record<string, number>;
@@ -118,6 +123,8 @@ export interface ReportInput {
   now: number;
   /** The history read per scope, for the flow verdicts. */
   history?: ScopeHistory[];
+  /** The reads that failed or were cut (see Report.reads). */
+  reads?: ScopeReads[];
 }
 
 /** The last change or comment by `until`, or the creation. */
@@ -535,6 +542,7 @@ export function buildReport(input: ReportInput): Report {
     issues: diffs,
     events: input.mode === "log" ? buildLog(input.issues, byIssueId, ctx) : undefined,
     ...(flow ? { flow } : {}),
+    ...(input.reads?.length ? { reads: input.reads } : {}),
     warnings: input.warnings,
   };
   // From the finished report, so that it says what the rest of the report says.
