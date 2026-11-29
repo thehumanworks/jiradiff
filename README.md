@@ -140,7 +140,7 @@ Names also forgive small differences:
 - The letter before each issue key: `N` new issue, `M` changed, `J` joined a scope, `L` left a scope, `S` stalled (listed only for the `stalled` rule; nothing changed), `T` slow for its column (listed only for the `slow_for_column` rule; nothing changed), `D` due date at risk (listed only for the `due_date_at_risk` rule; nothing changed).
 - Colours follow the terminal: `--color auto|always|never` (`NO_COLOR` is respected; `--no-color` is `--color never`), and `--theme light` for light backgrounds. The theme comes from `--theme`, then `"theme"` in the config file, then `JIRADIFF_THEME`, else from the terminal's `COLORFGBG` if it sets one, else dark. Without 256 colours, `-`/`+` signs and red/green text carry the difference.
 - `--width <n>` sets the line width, for example to keep side-by-side output in a file.
-- Text from Jira is cleaned of control characters and escape sequences before it reaches the terminal.
+- Text from Jira (summaries, names, statuses, field values, board names, warnings) is cleaned before it reaches the terminal, Markdown or an MCP text result: escape sequences, control characters, line breaks and characters that reorder or hide text (bidi controls, zero-width spaces, tag characters outside a flag emoji) go, so it cannot run terminal commands or forge a line. Descriptions and comments keep their lines only where they are shown as a block, behind a `+`/`-` or bar. In Markdown, `` \ ` * _ [ ] | < > `` are escaped, so Jira text cannot add HTML or a link whose text hides where it goes, and issue links always point to the configured site. A bare URL in a summary is still shown, and a Markdown viewer may turn it into a link. JSON keeps the raw text.
 
 #### The board view
 

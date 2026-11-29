@@ -3,6 +3,7 @@
 import type { FieldChange, IssueDiff } from "../diff.ts";
 import type { Report } from "../report.ts";
 import { formatClock, formatDateTime, formatElapsed } from "../time.ts";
+import { sanitize } from "./ansi.ts";
 
 /** Scope tags for an issue: "joined" and "left", naming the scope when the report has more than one. */
 export function scopeTags(d: IssueDiff, r: Report): { joined: string[]; left: string[] } {
@@ -27,12 +28,9 @@ export function when(at: number, r: Report): string {
 
 export function truncate(s: string, max: number): string {
   // Control characters in Jira text (escape sequences included) must not reach the terminal.
-  const one = s
-    .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+  const one = sanitize(s).replace(/\s+/g, " ").trim();
+  // A cut never splits a character in two (a lone surrogate).
+  return one.length > max ? `${one.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : one;
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

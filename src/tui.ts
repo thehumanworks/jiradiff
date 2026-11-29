@@ -24,6 +24,7 @@ import {
 import type { CardExplanation } from "./explain.ts";
 import { explainView } from "./render/timeline.ts";
 import { formatDateTime, formatDuration } from "./time.ts";
+import { cleanReport } from "./render/clean.ts";
 
 export type Key = { name: string } | { mouse: "wheelup" | "wheeldown" | "click"; x: number; y: number };
 
@@ -197,7 +198,7 @@ export class Viewer {
 
   constructor(report: Report, p: Painter, o: ViewerOptions) {
     // Not trimmed for stalled work (see trimStalled): the viewer scrolls, and its counts match the summary.
-    this.report = report;
+    this.report = cleanReport(report);
     this.p = p;
     this.o = o;
     this.split = o.split;

@@ -12,6 +12,7 @@ import { formatDateTime, formatElapsed } from "../time.ts";
 import { clip, fit, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
 import { columnTimes, compressPath, dayOf, plural, timedPath, when } from "./common.ts";
 import { renderText, scopeExtras } from "./text.ts";
+import { cleanReport } from "./clean.ts";
 
 export type Tone = "ctx" | "del" | "add" | "empty";
 
@@ -542,7 +543,8 @@ export interface VisualOptions extends ViewOptions, LayoutOptions {
 }
 
 /** The whole report as a visual diff, for printing (the interactive viewer is in ../tui.ts). */
-export function renderVisual(report: Report, p: Painter, o: VisualOptions): string {
+export function renderVisual(raw: Report, p: Painter, o: VisualOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   // The untrimmed report, as in renderBoards: renderText trims it the same way, and folds and counts from all items.
   if (r.mode === "log") return renderText(report, { color: p.on, brief: o.brief, textLines: 0, width: o.width });

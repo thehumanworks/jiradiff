@@ -14,6 +14,7 @@ import { formatElapsed } from "../time.ts";
 import { dayOf, plural } from "./common.ts";
 import { compose, scopeRule, type Part } from "./visual.ts";
 import { renderText } from "./text.ts";
+import { cleanReport } from "./clean.ts";
 
 export type CardKind = "added" | "moved" | "changed" | "gone" | "same";
 
@@ -236,7 +237,7 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
     const k = col(c.statusId, c.status);
     if (k === null && !byStatus) continue; // Not shown on the board in Jira either.
     place(k, {
-      key: c.key,
+      key: sanitize(c.key, true),
       summary: sanitize(c.summary, true),
       url: c.url,
       kind: "same",
@@ -641,7 +642,8 @@ export interface BoardRenderOptions {
 }
 
 /** The report as boards, for printing. */
-export function renderBoards(report: Report, p: Painter, o: BoardRenderOptions): string {
+export function renderBoards(raw: Report, p: Painter, o: BoardRenderOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   // The untrimmed report: renderText trims it the same way, and folds due dates from all of them.
   const top = renderText(report, { color: p.on, brief: true, textLines: 0, width: o.width });
