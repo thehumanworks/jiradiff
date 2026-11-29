@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   argsFromQuery,
   controlsHtml,
+  downloadName,
   explainForm,
   MAX_CACHED,
   queryFromArgs,
@@ -15,6 +16,9 @@ import {
 import { explainText } from "../src/explain.ts";
 import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleExplanation } from "./explain-sample.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { renderJson } from "../src/render/json.ts";
+import { renderMarkdown } from "../src/render/markdown.ts";
 import { formatDateTime } from "../src/time.ts";
 import { dueCards, sampleReport, trendCards } from "./sample.ts";
 
@@ -25,6 +29,11 @@ const backend: Backend = {
   async report(args) {
     calls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    if (args.board?.[0]?.startsWith("hostile")) {
+      const r = sampleReport();
+      r.scopes[0] = { ...r.scopes[0]!, title: '../Équipe "Ops"\r\nSet-Cookie: x=1;\u0000 ünïcode' };
+      return { report: r };
+    }
     return {
       report: args.board?.includes("trend")
         ? sampleReport([], {}, true, trendCards())
@@ -214,6 +223,94 @@ describe("pages and API", () => {
     await get("/api/diff?board=cache-me", bearer);
     await get("/api/diff?board=cache-me", bearer);
     expect(calls.length - before).toBe(1);
+  });
+});
+
+describe("download", () => {
+  const extras = { counts: new Map([["board:1", [5, 7, 3, 12]]]), cards: new Map(), warnings: [] };
+  const links = (html: string): Record<string, string> =>
+    Object.fromEntries(
+      [...html.matchAll(/<a href="(\/api\/diff\?[^"]*)" download>([^<]*)<\/a>/g)].map((m) => [
+        m[2]!,
+        m[1]!.replace(/&amp;/g, "&"),
+      ]),
+    );
+
+  test("the page's links give its report as the --format files, from the cache: one report for page and files", async () => {
+    const before = calls.length;
+    const html = await (await get("/?board=dl&since=7d&workingDays=mon-fri&textLines=2", cookie)).text();
+    const l = links(html);
+    expect(Object.keys(l)).toEqual(["HTML file", "Markdown", "JSON"]);
+    expect(l["HTML file"]).toBe("/api/diff?board=dl&since=7d&workingDays=mon-fri&textLines=2&format=html&download=1");
+    const days = "2026-11-25-to-2026-11-26"; // sampleReport's window, in its zone (UTC)
+    for (const [label, type, ext, body] of [
+      ["HTML file", "text/html", "html", renderHtml(sampleReport(), { context: 2, maxRows: 2, brief: false, extras })],
+      ["Markdown", "text/markdown", "md", renderMarkdown(sampleReport(), { brief: false, textLines: 2 })],
+      ["JSON", "application/json", "json", renderJson(sampleReport())],
+    ] as const) {
+      const r = await get(l[label]!, cookie);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe(`${type}; charset=utf-8`);
+      expect(r.headers.get("content-disposition")).toBe(
+        `attachment; filename="jiradiff-Team-board-board-1-${days}.${ext}"`,
+      );
+      expect(await r.text()).toBe(body);
+    }
+    expect(calls.length - before).toBe(1);
+    // The HTML file is the plain report: no form, no links into the server, its styles and script in the CSP.
+    const file = await get(l["HTML file"]!, cookie);
+    const csp = file.headers.get("content-security-policy")!;
+    const text = await file.text();
+    expect(text).not.toMatch(/<form|Download this report|href="\/(?!\/)/);
+    for (const m of text.matchAll(/<(style|script)>([\s\S]*?)<\/\1>/g))
+      expect(csp).toContain(`'sha256-${createHash("sha256").update(m[2]!).digest("base64")}'`);
+  });
+
+  test("since=last-visit: the links ask for the window shown, and the file comes from the page's cache entry", async () => {
+    const before = calls.length;
+    const l = links(await (await get("/?board=lv&since=last-visit", cookie)).text());
+    expect(l.JSON).toBe("/api/diff?board=lv&since=24h&until=now&format=json&download=1");
+    expect((await get(l.JSON!, cookie)).status).toBe(200);
+    expect(calls.length - before).toBe(1);
+  });
+
+  test("API: format and download, defaults, refusals; the same access rules", async () => {
+    const md = await get("/api/diff?board=42&format=Markdown", bearer);
+    expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+    expect(md.headers.get("content-disposition")).toBeNull();
+    expect(await md.text()).toBe(renderMarkdown(sampleReport(), { brief: false, textLines: 4 }));
+    const html = await get("/api/diff?board=42&format=html&textLines=0", bearer);
+    expect(await html.text()).toBe(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false, extras }));
+    expect((await get("/api/diff?board=42", bearer)).headers.get("content-disposition")).toBeNull();
+    const before = calls.length;
+    const bad = await get("/api/diff?board=42&format=pdf", bearer);
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toBe('Unknown format "pdf". Use json, markdown or html.');
+    expect((await get("/api/diff?board=42&format=toString", bearer)).status).toBe(400);
+    expect(calls.length).toBe(before);
+    expect((await get("/api/diff?board=42&format=html&download=1")).status).toBe(401);
+    expect((await get("/api/diff?board=42&format=html&download=1", { Cookie: "jiradiff_token=nope" })).status).toBe(
+      401,
+    );
+  });
+
+  test("the file name holds only safe characters, whatever the scope's title and the query", async () => {
+    const r = await get(
+      `/api/diff?board=${encodeURIComponent('hostile"\r\nSet-Cookie: a=1')}&format=json&download=1&x=%0d%0aSet-Cookie:%20b=2`,
+      bearer,
+    );
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toBe(
+      'attachment; filename="jiradiff-Equipe-Ops-Set-Cookie-x-1-unicode-2026-11-25-to-2026-11-26.json"',
+    );
+    expect(r.headers.get("set-cookie")).toBeNull();
+    const report = sampleReport();
+    const named = (title: string, until = report.window.until): string =>
+      downloadName({ ...report, window: { ...report.window, until }, scopes: [{ ...report.scopes[0]!, title }] }, "md");
+    const oneDay = report.window.since + 60_000;
+    expect(named("¿…!", oneDay)).toBe("jiradiff-report-2026-11-25.md");
+    expect(named(`${"a".repeat(59)} b`, oneDay)).toBe(`jiradiff-${"a".repeat(59)}-2026-11-25.md`);
+    expect(named(".v1.2_x")).toBe("jiradiff-v1.2_x-2026-11-25-to-2026-11-26.md");
   });
 });
 
