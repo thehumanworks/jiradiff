@@ -2,6 +2,7 @@
 // the net change per field (state at the start vs state at the end of the window).
 
 import { attentionFor, type Attention, type StalledInfo } from "./attention.ts";
+import type { IssueFlow } from "./flowreport.ts";
 import {
   type FieldCatalog,
   PSEUDO_FIELDS,
@@ -103,7 +104,13 @@ export interface IssueDiff {
   lastChangeAt: number;
   /** Only on stalled issues (the `stalled` attention rule): the last activity and the time in the current status and column. */
   stalled?: StalledInfo;
-  /** Only on issues listed because they are stalled: nothing changed in the window, `changes` and `comments` are empty. */
+  /**
+   * The card's time in a board column (or status) against the usual time there (see flow.ts and
+   * src/flowreport.ts): in an in-progress column at the end of the window (slow or usual), or one
+   * it passed quickly in the window (fast). Only when the history was read and judged it.
+   */
+  flow?: IssueFlow;
+  /** Only on issues listed because they are stalled or slow: nothing changed in the window, `changes` and `comments` are empty. */
   unchanged?: true;
 }
 
@@ -301,6 +308,34 @@ export function buildChange(
 function valueAtEnd(after: TimedItem[], fieldId: string): { id: string | null; text: string | null } | undefined {
   const first = after.find((t) => t.item.fieldId === fieldId);
   return first ? { id: blank(first.item.from), text: blank(first.item.fromText) } : undefined;
+}
+
+/** An issue's status, assignee, summary, priority and type at the end of the window, undoing later changes. */
+export function stateAtEnd(
+  issue: IssueRecord,
+  ctx: Pick<DiffContext, "until" | "catalog">,
+): {
+  statusId: string | null;
+  status: string | null;
+  assignee: string | null;
+  summary: string;
+  priority: string | null;
+  issueType: string | null;
+} {
+  const after = timedItems(issue, ctx.catalog).filter((t) => t.at > ctx.until);
+  const status = valueAtEnd(after, "status");
+  const assignee = valueAtEnd(after, "assignee");
+  const summary = valueAtEnd(after, "summary");
+  const priority = valueAtEnd(after, "priority");
+  const type = valueAtEnd(after, "issuetype");
+  return {
+    statusId: status ? status.id : (issue.status?.id ?? null),
+    status: status ? status.text : (issue.status?.name ?? null),
+    assignee: assignee ? assignee.text : issue.assignee,
+    summary: summary ? (summary.text ?? "") : issue.summary,
+    priority: priority ? priority.text : (issue.priority?.name ?? null),
+    issueType: type ? type.text : issue.issueType,
+  };
 }
 
 export function diffIssue(issue: IssueRecord, ctx: DiffContext): IssueDiff | null {

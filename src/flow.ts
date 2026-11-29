@@ -520,7 +520,7 @@ export function judgedInWindow(time: ColumnTime, since: number): boolean {
 }
 
 /** The middle half of a column's times, e.g. "usual 1d 2h to 2d 4h". */
-export function usualPhrase(s: ColumnStats): string {
+export function usualPhrase(s: Pick<ColumnStats, "p25Seconds" | "p75Seconds">): string {
   const [lo, hi] = [formatElapsed(s.p25Seconds), formatElapsed(s.p75Seconds)];
   return lo === hi ? `usual ${lo}` : `usual ${lo} to ${hi}`;
 }

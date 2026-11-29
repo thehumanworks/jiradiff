@@ -5,6 +5,7 @@
 // that raised them.
 
 import type { CommentChange, FieldChange, IssueDiff } from "../diff.ts";
+import { fastPhrase } from "../flowreport.ts";
 import { trimStalled, type Report } from "../report.ts";
 import { lineOps, wordEmphasis, type Seg } from "../textdiff.ts";
 import { formatDateTime, formatElapsed } from "../time.ts";
@@ -31,14 +32,19 @@ export interface Hunk {
   notes: string[];
 }
 
-/** N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity, nothing changed). */
-export type Letter = "N" | "M" | "J" | "L" | "S";
+/**
+ * N new issue, M modified, J joined a scope, L left a scope, S stalled (listed for no activity,
+ * nothing changed), T slow (listed for its time in its column, nothing changed).
+ */
+export type Letter = "N" | "M" | "J" | "L" | "S" | "T";
 
 export interface IssueView {
   diff: IssueDiff;
   letter: Letter;
   /** Attention notes not tied to one field. */
   notes: string[];
+  /** A note that is not an attention item: the column the card passed quickly ("Passed quickly: Review in 3m; usual 1d to 2d"). */
+  flowNote?: string;
   hunks: Hunk[];
 }
 
@@ -243,7 +249,9 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
     (h ? h.notes : notes).push(sanitize(a.message, true));
   }
   const letter: Letter = d.unchanged
-    ? "S"
+    ? d.stalled
+      ? "S"
+      : "T"
     : d.isNew
       ? "N"
       : d.leftScopeIds.length
@@ -251,7 +259,8 @@ export function issueView(d: IssueDiff, r: Report, o: ViewOptions): IssueView {
         : d.joinedScopeIds.length
           ? "J"
           : "M";
-  return { diff: d, letter, notes, hunks };
+  const flowNote = d.flow?.verdict === "fast" ? sanitize(`Passed quickly: ${fastPhrase(d.flow)}`, true) : undefined;
+  return { diff: d, letter, notes, hunks, ...(flowNote ? { flowNote } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -424,7 +433,14 @@ function hunkLines(p: Painter, h: Hunk, o: LayoutOptions): string[] {
   return out;
 }
 
-export const LETTER_ROLE: Record<Letter, Role> = { N: "letterN", M: "letterM", J: "letterJ", L: "letterL", S: "attn" };
+export const LETTER_ROLE: Record<Letter, Role> = {
+  N: "letterN",
+  M: "letterM",
+  J: "letterJ",
+  L: "letterL",
+  S: "attn",
+  T: "attn",
+};
 
 /** The issue header (key, summary, attention count) and one hunk per changed field. */
 export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[] {
@@ -465,6 +481,7 @@ export function layoutIssue(p: Painter, v: IssueView, o: LayoutOptions): string[
       o.width,
     ),
   ];
+  if (v.flowNote) out.push(compose(p, [[`   ${v.flowNote}`, "muted"]], o.width));
   out.push(...placeNotes(p, v.notes, o));
   for (const h of v.hunks) out.push(...hunkLines(p, h, o));
   return out;

@@ -9,6 +9,7 @@ import type { BoardExtras } from "../collect.ts";
 import { trimStalled, type Report } from "../report.ts";
 import type { StatusCategory } from "../types.ts";
 import { clip, sanitize, strWidth, wrapSegs, type Painter, type Role } from "./ansi.ts";
+import { usualPhrase } from "../flow.ts";
 import { formatElapsed } from "../time.ts";
 import { plural } from "./common.ts";
 import { compose, scopeRule, type Part } from "./visual.ts";
@@ -25,6 +26,8 @@ export interface Card {
   back: boolean;
   /** What happened: "new", "from Review · Due date", "moved to Done", ... */
   note: string;
+  /** A shorter note for a terminal card too narrow for `note` ("6d 4h ×2 vs 1d–2d" for "6d 4h ×2 · usual 1d–2d"). */
+  shortNote?: string;
   /** On a moved card and on its ghost: the column the card left and the column it is in now. */
   move: { from: string; to: string } | null;
   /** On a moved card: what else changed ("Due date · 1 comment"), the note without the move. */
@@ -32,6 +35,8 @@ export interface Card {
   /** On a moved card: the time it spent in the column it left ("6d 4h"), when known. */
   time?: string;
   attention: number;
+  /** The card is slow for the column it is in (see IssueDiff.flow). */
+  slow?: boolean;
   /** Index of the issue in report.issues; null for unchanged cards. */
   issue: number | null;
 }
@@ -131,7 +136,8 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
   const off: Card[] = [];
   // Notes and move ends hold status, column and people names from Jira: clean them for the terminal.
   const place = (k: number | null, card: Card): void => {
-    (k === null ? off : cols[k]!).push({ ...card, note: sanitize(card.note, true) });
+    const short = card.shortNote === undefined ? {} : { shortNote: sanitize(card.shortNote, true) };
+    (k === null ? off : cols[k]!).push({ ...card, note: sanitize(card.note, true), ...short });
   };
   const colName = (k: number | null): string => sanitize(k === null ? offName : names[k]!, true);
   const nameOf = (k: number | null): string => (k === null ? offName.toLowerCase() : names[k]!);
@@ -157,17 +163,30 @@ export function buildBoard(r: Report, scopeId: string, o: BoardOptions = {}): Bo
       summary: sanitize(d.summary, true),
       url: d.url,
       attention: d.attention.length,
+      ...(d.flow?.verdict === "slow" ? { slow: true } : {}),
       issue: i,
       back: false,
       move: null,
       detail: "",
     };
     if (d.unchanged) {
-      // Stalled: unchanged, so drawn like an unchanged card, with its attention mark and how long it has been quiet.
+      // Stalled or slow: unchanged, so drawn like an unchanged card, with its attention mark, how
+      // long it has been quiet, and its time in the column against the usual.
+      const f = d.flow?.verdict === "slow" ? d.flow : null;
+      const time = f ? `${formatElapsed(f.seconds)}${f.visits > 1 ? ` ×${f.visits}` : ""}` : null;
+      const range = f
+        ? usualPhrase(f.usual)
+            .replace(" to ", "–")
+            .replace(/^usual /, "")
+        : null;
+      const rest = [d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"];
       place(end, {
         ...base,
         kind: "same",
-        note: join([d.stalled ? `no activity ${formatElapsed(d.stalled.seconds)}` : null, d.assignee ?? "Unassigned"]),
+        // The slow part first, short ("6d 4h ×2 · usual 1d–2d", ×2: over 2 visits), so a narrow card keeps the range.
+        note: join([time, range && `usual ${range}`, ...rest]),
+        // Narrow cards (80 columns) keep the range: "6d 4h ×2 vs 1d–2d".
+        ...(f ? { shortNote: join([`${time} vs ${range}`, ...rest]) } : {}),
       });
     } else if (d.leftScopeIds.includes(scopeId)) {
       place(start, { ...base, kind: "gone", note: join(["left the board", d.status ? `now ${d.status}` : null]) });
@@ -322,7 +341,9 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   const barChar = selected ? (p.on ? "▌" : ">") : c.kind === "same" ? " " : p.backgrounds ? "▌" : "│";
   const bar: Part = [barChar, selected ? "selBar" : l.bar, on];
   const attn = c.attention ? ` !${c.attention} ` : "";
-  const keyW = Math.max(1, w - 3 - strWidth(attn));
+  // The ghost of a moved card is where the card was: not slow there.
+  const slow = c.slow && c.kind !== "gone" ? (attn ? " T" : " T ") : "";
+  const keyW = Math.max(1, w - 3 - strWidth(slow) - strWidth(attn));
   const first = compose(
     p,
     [
@@ -331,6 +352,7 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
       [" ", null, on],
       selected ? [clip(c.key, keyW), "selKey"] : [clip(c.key, keyW), l.key, on],
       [" ".repeat(Math.max(0, keyW - strWidth(clip(c.key, keyW)))), null, on],
+      [slow, "attn", on],
       [attn, "attn", on],
     ],
     w,
@@ -343,7 +365,10 @@ function cardLines(p: Painter, c: Card, w: number, selected: boolean): string[] 
   const summary = wrapped.length > 2 ? [wrapped[0]!, clip(`${wrapped[1]} ${wrapped[2]}`, textW)] : wrapped;
   const out = [first];
   for (const t of summary) out.push(compose(p, [bar, ["  ", null, on], [t, l.text, on]], w, on ?? null));
-  if (c.note) out.push(compose(p, [bar, ["  ", null, on], [clip(c.note, textW), l.note, on]], w, on ?? null));
+  // The short note only when the slow part ("6d 4h ×2 · usual 1d–2d") would be cut.
+  const slowPart = c.note.split(" · ").slice(0, 2).join(" · ");
+  const note = c.shortNote !== undefined && strWidth(slowPart) > textW ? c.shortNote : c.note;
+  if (note) out.push(compose(p, [bar, ["  ", null, on], [clip(note, textW), l.note, on]], w, on ?? null));
   return out;
 }
 
@@ -573,7 +598,9 @@ export function boardLegend(p: Painter, width: number): string {
       ["▶ ", "after"],
       ["move  ", "muted"],
       ["!n ", "attn"],
-      ["needs attention", "muted"],
+      ["needs attention  ", "muted"],
+      ["T ", "attn"],
+      ["slow", "muted"],
     ],
     width,
   );

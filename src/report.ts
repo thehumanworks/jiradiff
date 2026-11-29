@@ -1,7 +1,11 @@
 // Assemble the full report that every renderer (text, Markdown, JSON) works from.
 
-import { buildLog, diffIssue, type DiffContext, type IssueDiff, type LogEvent } from "./diff.ts";
-import { stalledFor, type Attention } from "./attention.ts";
+import { buildLog, diffIssue, stateAtEnd, type DiffContext, type IssueDiff, type LogEvent } from "./diff.ts";
+import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "./attention.ts";
+import type { ScopeHistory } from "./collect.ts";
+import { PSEUDO_FIELDS } from "./fields.ts";
+import { usualPhrase } from "./flow.ts";
+import { compareSlow, scopeFlow, slowMessage, type FlowCard, type Judged, type ScopeFlow } from "./flowreport.ts";
 import { scopeTitle } from "./scope.ts";
 import type { IssueRecord } from "./types.ts";
 
@@ -20,6 +24,8 @@ export interface ScopeSummary {
   attention: number;
   /** Stalled issues listed in this scope (the `stalled` rule), changed in the window or not. */
   stalled: number;
+  /** Issues listed in this scope that are slow for their column (see `flow`), changed in the window or not. */
+  slow: number;
 }
 
 export interface AttentionItem extends Attention {
@@ -57,6 +63,7 @@ export interface Report {
     comments: number;
     attention: number;
     stalled: number;
+    slow: number;
     byScope: ScopeSummary[];
   };
   /** Days without activity for the stalled rule; null when the rule was not checked (off, not selected, or a window that ends in the past). */
@@ -64,9 +71,13 @@ export interface Report {
   attention: AttentionItem[];
   issues: IssueDiff[];
   events?: LogEvent[];
+  /** Per scope with a history read: the usual time per in-progress column, slow cards and fast passes. Absent with --history 0 or when `slow` is not selected. */
+  flow?: ScopeFlow[];
   warnings: string[];
   /** Set only on a copy trimmed for display (see trimStalled): stalled issues left out, per scope id. Never in JSON. */
   stalledHidden?: Record<string, number>;
+  /** Set only on a trimmed copy, as stalledHidden: slow_for_column items left out, per scope id. */
+  slowHidden?: Record<string, number>;
 }
 
 export interface ReportInput {
@@ -77,6 +88,53 @@ export interface ReportInput {
   warnings: string[];
   fields: { include: string[] | null; exclude: string[] };
   now: number;
+  /** The history read per scope, for the flow verdicts. */
+  history?: ScopeHistory[];
+}
+
+/** The last change or comment by `until`, or the creation. */
+function lastActivity(issue: IssueRecord, until: number): number {
+  const times = [
+    issue.created,
+    ...issue.histories.map((h) => h.at),
+    ...issue.comments.flatMap((c) => [c.created, c.updated]),
+  ].filter((t) => Number.isFinite(t) && t > 0 && t <= until);
+  return times.length ? Math.max(...times) : issue.created;
+}
+
+/** A diff with no changes, for an issue listed only for an attention rule that needs no change (stalled, slow). */
+function unchangedDiff(
+  issue: IssueRecord,
+  ctx: DiffContext,
+  primaryScopeId: string,
+  scopeIds: string[],
+  lastChangeAt: number,
+): IssueDiff {
+  const end = stateAtEnd(issue, ctx);
+  return {
+    key: issue.key,
+    id: issue.id,
+    url: issue.url,
+    projectKey: issue.projectKey,
+    summary: end.summary,
+    issueType: end.issueType,
+    priority: end.priority,
+    status: end.status,
+    statusId: end.statusId,
+    statusCategory: end.statusId ? (ctx.statuses.get(end.statusId)?.category ?? issue.status?.category ?? null) : null,
+    assignee: end.assignee,
+    created: issue.created,
+    isNew: false,
+    scopeIds,
+    joinedScopeIds: [],
+    leftScopeIds: [],
+    primaryScopeId,
+    changes: [],
+    comments: [],
+    attention: [],
+    lastChangeAt,
+    unchanged: true,
+  };
 }
 
 /**
@@ -101,66 +159,111 @@ function addStalled(issues: IssueRecord[], byIssueId: Map<string, IssueDiff>, ct
       columns: columns?.length ? columns : undefined,
     });
     if (!s) continue;
-    const statusId = issue.status?.id ?? null;
-    const d: IssueDiff = existing ?? {
-      key: issue.key,
-      id: issue.id,
-      url: issue.url,
-      projectKey: issue.projectKey,
-      summary: issue.summary,
-      issueType: issue.issueType,
-      priority: issue.priority?.name ?? null,
-      status: issue.status?.name ?? null,
-      statusId,
-      statusCategory: statusId ? (ctx.statuses.get(statusId)?.category ?? issue.status?.category ?? null) : null,
-      assignee: issue.assignee,
-      created: issue.created,
-      isNew: false,
-      scopeIds,
-      joinedScopeIds: [],
-      leftScopeIds: [],
-      primaryScopeId,
-      changes: [],
-      comments: [],
-      attention: [],
-      lastChangeAt: s.info.lastActivityAt,
-      unchanged: true,
-    };
+    const d = existing ?? unchangedDiff(issue, ctx, primaryScopeId, scopeIds, s.info.lastActivityAt);
     d.stalled = s.info;
     d.attention.push(s.attention);
     byIssueId.set(issue.id, d);
   }
 }
 
-/** Stalled issues shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
+const VERDICT_RANK = { slow: 0, fast: 1, usual: 2 } as const;
+
+/**
+ * The flow verdicts (see flowreport.ts), per scope that has a history. Each issue is judged by its
+ * primary scope (the first one listing it): its diff gets `flow`; a slow card gets a
+ * slow_for_column item, or, when stalled, the usual time added to its stalled item, with the
+ * stalled time replaced by its total time in the column so that the line agrees with itself. A
+ * slow card that did not change gets a diff of its own with no changes.
+ */
+function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx: DiffContext): ScopeFlow[] {
+  const results = ctx.scopes.flatMap((scope) => {
+    const h = history.find((x) => x.scopeId === scope.id);
+    return h ? [{ scope, h, ...scopeFlow(h, scope, { windowSince: ctx.since, statuses: ctx.statuses }) }] : [];
+  });
+  const inHistory = (id: string): string[] =>
+    results.filter((r) => r.h.issues.some((i) => i.id === id)).map((r) => r.scope.id);
+  // Each scope's section lists only the cards it judges: those whose primary scope it is.
+  const own = new Map(results.map((r) => [r.scope.id, new Set<string>()]));
+  for (const r of results) {
+    const judged: Judged[] = [...r.slow, ...r.fast, ...r.usual];
+    for (const j of judged) {
+      let d = byIssueId.get(j.issue.id);
+      const scopeIds = d ? d.scopeIds : inHistory(j.issue.id);
+      if ((d?.primaryScopeId ?? scopeIds[0]) !== r.scope.id) continue;
+      own.get(r.scope.id)!.add(j.issue.key);
+      if (!d) {
+        if (j.flow.verdict !== "slow") continue;
+        d = unchangedDiff(j.issue, ctx, r.scope.id, scopeIds, lastActivity(j.issue, ctx.until));
+        byIssueId.set(j.issue.id, d);
+      }
+      if (d.flow && VERDICT_RANK[d.flow.verdict] <= VERDICT_RANK[j.flow.verdict]) continue;
+      d.flow = j.flow;
+    }
+  }
+  for (const d of byIssueId.values()) {
+    if (d.flow?.verdict !== "slow") continue;
+    const stalled = d.attention.find((a) => a.code === "stalled");
+    if (stalled && d.stalled) {
+      const board = Boolean(ctx.scopes.find((s) => s.id === d.primaryScopeId)?.columns?.length);
+      const where = `in ${board ? "column " : ""}${d.flow.column}${d.flow.visits > 1 ? ` over ${d.flow.visits} visits` : ""}`;
+      stalled.message = `${stalledMessage(d.stalled.seconds, d.flow.seconds, where)}; ${usualPhrase(d.flow.usual)}`;
+    } else {
+      d.attention.push({ code: "slow_for_column", message: slowMessage(d.flow) });
+    }
+  }
+  // The section's cards with their values at the end of the window, as the issues show them.
+  const byKey = new Map([...byIssueId.values()].map((d) => [d.key, d]));
+  return results.map(({ flow }) => {
+    const named = (c: FlowCard): FlowCard => {
+      const d = byKey.get(c.issueKey);
+      return d ? { ...c, summary: d.summary, assignee: d.assignee } : c;
+    };
+    const mine = (c: FlowCard): boolean => own.get(flow.scopeId)!.has(c.issueKey);
+    return { ...flow, slow: flow.slow.filter(mine).map(named), fast: flow.fast.filter(mine).map(named) };
+  });
+}
+
+/** Stalled issues, and slow ones, shown per scope in printed outputs (text, Markdown, split, unified, compact, board) and HTML. JSON and the viewer have all. */
 export const STALLED_SHOWN = 20;
+
+const slowItem = (d: IssueDiff): boolean => d.attention.some((a) => a.code === "slow_for_column");
 
 /**
  * A copy of the report for display: per scope, only the `max` longest stalled issues keep their
- * stalled item; the issues listed only for being stalled beyond those are left out.
- * `stalledHidden` counts what was left out. Trimming a trimmed report changes nothing.
+ * stalled item, and only the `max` slowest keep their slow_for_column item; the issues listed
+ * only for being stalled or slow beyond those are left out. `stalledHidden` and `slowHidden`
+ * count what was left out. Trimming a trimmed report changes nothing.
  */
 export function trimStalled(r: Report, max = STALLED_SHOWN): Report {
   if (r.stalledHidden) return r;
-  const hidden = new Set<IssueDiff>();
-  const counts: Record<string, number> = {};
+  const hidden = new Map<IssueDiff, AttentionCode>();
+  const stalledHidden: Record<string, number> = {};
+  const slowHidden: Record<string, number> = {};
   for (const s of r.scopes) {
-    const over = r.issues
-      .filter((d) => d.stalled && d.primaryScopeId === s.id)
+    const own = r.issues.filter((d) => d.primaryScopeId === s.id);
+    const stalled = own
+      .filter((d) => d.stalled)
       .sort((a, b) => b.stalled!.seconds - a.stalled!.seconds)
       .slice(max);
-    for (const d of over) hidden.add(d);
-    if (over.length) counts[s.id] = over.length;
+    const slow = own
+      .filter(slowItem)
+      .sort((a, b) => compareSlow(a.flow!, b.flow!))
+      .slice(max);
+    for (const d of stalled) hidden.set(d, "stalled");
+    for (const d of slow) hidden.set(d, "slow_for_column");
+    if (stalled.length) stalledHidden[s.id] = stalled.length;
+    if (slow.length) slowHidden[s.id] = slow.length;
   }
-  if (!hidden.size) return { ...r, stalledHidden: counts };
-  const keys = new Set([...hidden].map((d) => d.key));
+  if (!hidden.size) return { ...r, stalledHidden, slowHidden };
+  const dropped = new Map([...hidden].map(([d, code]) => [d.key, code]));
   return {
     ...r,
     issues: r.issues
       .filter((d) => !(d.unchanged && hidden.has(d)))
-      .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== "stalled") } : d)),
-    attention: r.attention.filter((a) => !(a.code === "stalled" && keys.has(a.issueKey))),
-    stalledHidden: counts,
+      .map((d) => (hidden.has(d) ? { ...d, attention: d.attention.filter((a) => a.code !== hidden.get(d)) } : d)),
+    attention: r.attention.filter((a) => dropped.get(a.issueKey) !== a.code),
+    stalledHidden,
+    slowHidden,
   };
 }
 
@@ -179,12 +282,15 @@ export function buildReport(input: ReportInput): Report {
     if (d) byIssueId.set(issue.id, d);
   }
   addStalled(input.issues, byIssueId, ctx);
+  const flow = input.history && ctx.selector(PSEUDO_FIELDS.slow) ? addFlow(input.history, byIssueId, ctx) : undefined;
   const stalledSeconds = (d: IssueDiff): number => d.stalled?.seconds ?? 0;
+  const bySlow = (a: IssueDiff, b: IssueDiff): number =>
+    Number(slowItem(b)) - Number(slowItem(a)) || (slowItem(a) && slowItem(b) ? compareSlow(a.flow!, b.flow!) : 0);
   const diffs = [...byIssueId.values()].sort(
     (a, b) =>
       scopeOrder.indexOf(a.primaryScopeId) - scopeOrder.indexOf(b.primaryScopeId) ||
       Number(Boolean(a.unchanged)) - Number(Boolean(b.unchanged)) ||
-      (a.unchanged ? stalledSeconds(b) - stalledSeconds(a) : 0) ||
+      (a.unchanged ? bySlow(a, b) || stalledSeconds(b) - stalledSeconds(a) : 0) ||
       b.attention.length - a.attention.length ||
       Number(b.isNew) - Number(a.isNew) ||
       b.lastChangeAt - a.lastChangeAt,
@@ -205,10 +311,11 @@ export function buildReport(input: ReportInput): Report {
       comments: own.reduce((n, d) => n + d.comments.length, 0),
       attention: own.filter((d) => d.attention.length).length,
       stalled: own.filter((d) => d.stalled).length,
+      slow: own.filter((d) => d.flow?.verdict === "slow").length,
     };
   });
 
-  // Change-based items first, in issue order; then stalled work, longest without activity first.
+  // Change-based items first, in issue order; then slow cards, slowest first; then stalled work, longest without activity first.
   const item = (d: IssueDiff, a: Attention): AttentionItem => ({
     ...a,
     issueKey: d.key,
@@ -218,7 +325,13 @@ export function buildReport(input: ReportInput): Report {
     scopeId: d.primaryScopeId,
   });
   const attention: AttentionItem[] = [
-    ...diffs.flatMap((d) => d.attention.filter((a) => a.code !== "stalled").map((a) => item(d, a))),
+    ...diffs.flatMap((d) =>
+      d.attention.filter((a) => a.code !== "stalled" && a.code !== "slow_for_column").map((a) => item(d, a)),
+    ),
+    ...diffs
+      .filter(slowItem)
+      .sort((a, b) => compareSlow(a.flow!, b.flow!))
+      .flatMap((d) => d.attention.filter((a) => a.code === "slow_for_column").map((a) => item(d, a))),
     ...diffs
       .filter((d) => d.stalled)
       .sort((a, b) => stalledSeconds(b) - stalledSeconds(a))
@@ -251,12 +364,14 @@ export function buildReport(input: ReportInput): Report {
       comments: diffs.reduce((n, d) => n + d.comments.length, 0),
       attention: diffs.filter((d) => d.attention.length).length,
       stalled: diffs.filter((d) => d.stalled).length,
+      slow: diffs.filter((d) => d.flow?.verdict === "slow").length,
       byScope,
     },
     stalledDays: ctx.stalledDays ? ctx.stalledDays : null,
     attention,
     issues: diffs,
     events: input.mode === "log" ? buildLog(input.issues, byIssueId, ctx) : undefined,
+    ...(flow ? { flow } : {}),
     warnings: input.warnings,
   };
 }

@@ -4,7 +4,8 @@
 import { spawn } from "node:child_process";
 import { release as osRelease } from "node:os";
 import type { Report } from "./report.ts";
-import { fit, sanitize, strWidth, type Painter } from "./render/ansi.ts";
+import { fit, sanitize, strWidth, wrapSegs, type Painter } from "./render/ansi.ts";
+import { flowLines } from "./render/text.ts";
 import { plural } from "./render/common.ts";
 import type { BoardExtras } from "./collect.ts";
 import { boardLegend, buildBoard, layoutBoard, type CardPos } from "./render/board.ts";
@@ -117,7 +118,7 @@ const HELP: Array<[string, string]> = [
 interface Stream {
   key: string;
   lines: string[];
-  /** First stream line of each visible issue. */
+  /** First stream line of each visible issue; for a scope's first issue, its scope heading and flow lines when they fit. */
   starts: number[];
 }
 
@@ -357,7 +358,7 @@ export class Viewer {
 
   private stream(): Stream {
     const g = this.geometry();
-    const key = `${g.mainW}|${g.split}|${this.attentionOnly}`;
+    const key = `${g.mainW}|${g.streamH}|${g.split}|${this.attentionOnly}`;
     if (this.cache?.key === key) return this.cache;
     const lines: string[] = [];
     const starts: number[] = [];
@@ -366,9 +367,11 @@ export class Viewer {
     for (const s of this.report.summary.byScope) {
       const own = views.filter((v) => v.diff.primaryScopeId === s.scopeId);
       if (!own.length) continue;
-      lines.push(scopeRule(this.p, this.report, s.scopeId, g.mainW), "");
+      const head = lines.length;
+      lines.push(scopeRule(this.p, this.report, s.scopeId, g.mainW), ...this.flowRows(s.scopeId, g.mainW), "");
       for (const v of own) {
-        starts.push(lines.length);
+        // Show the heading too when it and the issue's first 2 lines fit on the screen.
+        starts.push(v === own[0] && lines.length - head + 2 <= g.streamH ? head : lines.length);
         lines.push(...layoutIssue(this.p, v, o), "");
       }
     }
@@ -629,6 +632,15 @@ export class Viewer {
     return out;
   }
 
+  /** The flow lines of a scope (usual time per column, quick passes), wrapped and dimmed. */
+  private flowRows(scopeId: string | undefined, width: number): string[] {
+    return flowLines(this.report, scopeId).flatMap((l) =>
+      wrapSegs([{ text: sanitize(`${l.label}  ${l.text}`, true) }], Math.max(1, width - 2)).map((segs) =>
+        compose(this.p, [[`  ${segs.map((x) => x.text).join("")}`, "muted"]], width),
+      ),
+    );
+  }
+
   private helpLines(rows: number, width: number): string[] {
     const keyW = Math.max(...HELP.map(([k]) => strWidth(k))) + 4;
     const lines = [
@@ -649,7 +661,7 @@ export class Viewer {
         this.p,
         [
           [
-            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · !n needs attention",
+            "  Letters in the list: N new issue · M changed · J joined a scope · L left a scope · S stalled, no change · T slow for its column, no change · !n needs attention",
             "muted",
           ],
         ],
@@ -660,6 +672,7 @@ export class Viewer {
         [["  Left side: value at the start of the window (before). Right side: value at the end (after).", "muted"]],
         width,
       ),
+      ...(this.report.flow?.length ? ["", ...this.flowRows(undefined, width)] : []),
     ];
     return Array.from({ length: rows }, (_, k) => lines[k] ?? " ".repeat(width));
   }

@@ -19,6 +19,8 @@ export const ATTENTION_RULES = {
   new_high_priority: "New issue with one of the two highest priorities",
   stalled:
     "In progress (status category In Progress) with no change or comment for --stalled-days days (default 5); checked only when the window ends now",
+  slow_for_column:
+    "In an in-progress column for longer than usual: its time there (all visits since it was last reopened) is above the 85th percentile and at least twice the median of the cards done in the --history period (default 12 weeks), and at least 4 hours; judged only where 10 or more done cards give a usual time. A stalled card that is also slow gets one stalled item, with the usual time added",
 } as const;
 
 export type AttentionCode = keyof typeof ATTENTION_RULES;
@@ -232,6 +234,10 @@ export function stalledFor(issue: IssueRecord, o: StalledOptions): { info: Stall
       held = info.columnSeconds;
     }
   }
-  const message = `No activity for ${formatElapsed(info.seconds)}${held === null ? ` ${where}` : ` · ${formatElapsed(held)} ${where}`}`;
-  return { info, attention: { code: "stalled", message } };
+  return { info, attention: { code: "stalled", message: stalledMessage(info.seconds, held, where) } };
+}
+
+/** "No activity for 10d · 13d in column In Progress": the stalled rule's message; `held` null when the time there is unknown. */
+export function stalledMessage(quietSeconds: number, held: number | null, where: string): string {
+  return `No activity for ${formatElapsed(quietSeconds)}${held === null ? ` ${where}` : ` · ${formatElapsed(held)} ${where}`}`;
 }
