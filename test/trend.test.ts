@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { buildReport } from "../src/report.ts";
-import { cardEvents, countWindow, judgeTrend, MIN_COUNT_CHANGE, scopeTrend, WEEK_MS } from "../src/trend.ts";
+import {
+  cardEvents,
+  countWindow,
+  cycleChange,
+  judgeTrend,
+  MIN_COUNT_CHANGE,
+  scopeTrend,
+  trendHeading,
+  WEEK_MS,
+} from "../src/trend.ts";
 import type { IssueRecord, Scope } from "../src/types.ts";
 import { BOARD, context, H, hist, issue, STATUSES, statusItem, T0 } from "./helpers.ts";
 
@@ -67,16 +76,34 @@ describe("windows", () => {
 describe("verdict rule", () => {
   const six = [4, 5, 6, 6, 7, 8];
   const count = () => MIN_COUNT_CHANGE;
-  test("outside the range of the earlier windows and at least the minimum change from their median", () => {
-    expect(judgeTrend(9, six, count).verdict).toBe("higher"); // 9 > 8 and 9 - 6 = 3
-    expect(judgeTrend(3, six, count).verdict).toBe("lower"); // 3 < 4 and 6 - 3 = 3
-    expect(judgeTrend(9, [4, 5, 6, 7, 7, 8], count).verdict).toBe("usual"); // median 6.5: 2.5 is not enough
-    expect(judgeTrend(8, six, count).verdict).toBe("usual"); // in the range
-    expect(judgeTrend(1, [0, 0, 0, 0, 0, 0], count).verdict).toBe("usual"); // small numbers raise no alarm
+  test("beyond the range of the earlier windows by at least the minimum change", () => {
+    expect(judgeTrend(11, six, count).verdict).toBe("higher"); // 11 - 8 = 3
+    expect(judgeTrend(10, six, count).verdict).toBe("usual"); // 2 beyond the range is not enough
+    expect(judgeTrend(8, six, count).verdict).toBe("usual"); // a tie at the high end
+    expect(judgeTrend(1, six, count).verdict).toBe("lower"); // 4 - 1 = 3
+    expect(judgeTrend(2, six, count).verdict).toBe("usual");
+    expect(judgeTrend(4, six, count).verdict).toBe("usual"); // a tie at the low end
+    expect(judgeTrend(3, [0, 0, 0, 0, 0, 10], count).verdict).toBe("usual"); // inside the range, far from the median
+    expect(judgeTrend(3, [0, 0, 0, 0, 0, 0], count).verdict).toBe("higher");
+    expect(judgeTrend(2, [0, 0, 0, 0, 0, 0], count).verdict).toBe("usual"); // small numbers raise no alarm
     expect(judgeTrend(20, six.slice(1), count).verdict).toBe("not_enough_history"); // 5 earlier windows
     expect(judgeTrend(20, [...six.slice(1), null], count).verdict).toBe("not_enough_history");
     expect(judgeTrend(null, six, count).verdict).toBe("not_enough_history");
-    expect(judgeTrend(9, six, count).usual).toEqual({ low: 4, median: 6, high: 8, windows: 6 });
+    expect(judgeTrend(11, six, count).usual).toEqual({ low: 4, median: 6, high: 8, windows: 6 });
+  });
+
+  test("cycle time: at least a day and a quarter of the median beyond the range", () => {
+    const days = (xs: number[]) => xs.map((x) => x * 86_400);
+    // Median 8d: the minimum is 2d (a quarter), not 1d.
+    const slow = days([6, 7, 8, 8, 8.5, 9]);
+    expect(judgeTrend(9.5 * 86_400, slow, cycleChange).verdict).toBe("usual");
+    expect(judgeTrend(10.5 * 86_400, slow, cycleChange).verdict).toBe("usual");
+    expect(judgeTrend(11 * 86_400, slow, cycleChange).verdict).toBe("higher");
+    // Median 2d: the minimum is 1d, not half a day.
+    const quick = days([1.5, 2, 2, 2, 2.5, 3]);
+    expect(judgeTrend(3.5 * 86_400, quick, cycleChange).verdict).toBe("usual");
+    expect(judgeTrend(4 * 86_400, quick, cycleChange).verdict).toBe("higher");
+    expect(judgeTrend(0.5 * 86_400, quick, cycleChange).verdict).toBe("lower");
   });
 });
 
@@ -123,6 +150,41 @@ describe("scope comparison", () => {
     expect(cut.earlier).toHaveLength(7);
     expect(done(cut).verdict).toBe("lower");
     expect(cut.measures.find((m) => m.measure === "wip")).toMatchObject({ value: null, verdict: "not_enough_history" });
+    const before = scopeTrend(history(2), BOARD.columns, { ...opts, historySince: T0 + H });
+    expect(before.limit).toBe("the history does not reach back to the start of the window");
+  });
+
+  test("a window of a week or more: earlier windows end to end; the history it needs", () => {
+    const two = { ...opts, since: T0 + D - 14 * D, historySince: T0 + D - 20 * WEEK_MS };
+    const t = scopeTrend(history(2), BOARD.columns, two);
+    expect(t.strideMs).toBe(14 * D);
+    expect(t.earlier).toHaveLength(9);
+    expect(t.earlier.map((w) => w.until - w.since)).toEqual(Array(9).fill(14 * D));
+    expect(t.earlier.slice(1).map((w, i) => w.since - t.earlier[i]!.since)).toEqual(Array(8).fill(14 * D));
+    expect(t.earlier.at(-1)!.until).toBe(two.since);
+    expect(trendHeading(t)).toMatch(/^the last 14d against the 9 14d windows before it;/);
+    const short = scopeTrend(history(2), BOARD.columns, { ...two, historySince: T0 + D - 12 * WEEK_MS });
+    expect(short.limit).toBe("the history holds 5 earlier 14d windows; 6 needed; use --history 14w or more");
+    expect(short.measures[0]!.text).not.toContain("usual "); // no usual range without a verdict
+    expect(
+      scopeTrend(history(2), BOARD.columns, { ...two, historySince: T0 + D - 14 * WEEK_MS }).limit,
+    ).toBeUndefined();
+  });
+
+  test("a card done, reopened and done again in one window counts twice; more in progress is attention", () => {
+    const week = { ...opts, since: T0 + D - 7 * D };
+    const again = card("AGAIN", [
+      [T0 - 5 * D, "1", "2"],
+      [T0 - 4 * D, "2", "4"],
+      [T0 - 2 * D, "4", "2"], // reopened after 2 days
+      [T0, "2", "4"],
+    ]);
+    expect(countWindow([events(again)], week.since, week.until)).toMatchObject({ done: 2, reopened: 1, started: 2 });
+    const busy = ["P1", "P2", "P3"].map((k) => card(k, [[T0 + H, "1", "2"]]));
+    const t = scopeTrend([...history(6), ...busy], BOARD.columns, opts);
+    expect(t.measures.find((m) => m.measure === "wip")).toMatchObject({ value: 3, verdict: "higher", attention: true });
+    expect(t.measures.find((m) => m.measure === "started")).toMatchObject({ verdict: "higher", attention: false });
+    expect(t.measures.map((m) => m.measure).slice(0, 2)).toEqual(["wip", "started"]);
   });
 
   test("a card in two scopes counts in its primary scope only; --history 0 has no comparison", () => {

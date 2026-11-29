@@ -123,14 +123,14 @@ export function fastIssue(): IssueRecord {
 }
 
 /**
- * For previews of "Compared with before", history only: 3 to 6 cards done on each of the 83 days
+ * For previews of "Compared with before", history only: 5 to 8 cards done on each of the 83 days
  * before the window (start to done 1 to 3 days), and none in the window. Against the same weekday
  * before, the window then has fewer done, fewer started and less in progress than usual.
  */
 export function trendCards(): IssueRecord[] {
   const out: IssueRecord[] = [];
   for (let day = 1; day <= 83; day++) {
-    const n = 3 + ((day * 5) % 4);
+    const n = 5 + (Math.floor(day / 7) % 4);
     for (let j = 0; j < n; j++) {
       const id = 1000 + out.length;
       const doneAt = T0 - (day - 1) * 24 * H - (2 + 4 * j) * H;

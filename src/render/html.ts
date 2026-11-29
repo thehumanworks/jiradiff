@@ -478,10 +478,11 @@ export function renderHtml(report: Report, o: HtmlOptions): string {
   );
   if (interactive) body.push(`<script>${SCRIPT}</script>`);
 
-  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body);
+  const compare = r.flow?.some((f) => f.compare) ?? false;
+  return htmlDocument(`Jira diff · ${scopes} · ${formatDateTime(r.window.since, tz)}`, body, compare);
 }
 
-function htmlDocument(title: string, body: string[]): string {
+function htmlDocument(title: string, body: string[], compare = false): string {
   return [
     "<!doctype html>",
     `<html lang="en">`,
@@ -493,6 +494,7 @@ function htmlDocument(title: string, body: string[]): string {
     `<meta name="referrer" content="no-referrer">`,
     `<title>${esc(title, true)}</title>`,
     `<style>${CSS}</style>`,
+    ...(compare ? [`<style>${COMPARE_CSS}</style>`] : []),
     "</head>",
     `<body>`,
     ...body,
@@ -646,20 +648,6 @@ table.flow :is(th,td):nth-child(2){width:14%}
 table.flow :is(th,td):nth-child(3){width:20%}
 table.flow :is(th,td):nth-child(n+4){width:20%}
 table.flow td:not([colspan]){white-space:nowrap}
-.cmp-h{margin:0 0 6px;color:var(--muted);font-size:13px}
-.cmp{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
-.cmp li{display:flex;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line)}
-.cmp li:first-child{border-top:0}
-.cmp li.attn{background:var(--note-bg)}
-.cmp li.attn b{color:var(--attn)}
-.cmp li span{min-width:0}
-.cmp b{font-weight:600;margin-right:4px}
-.spark{flex:none}
-.spark .b{fill:var(--muted);opacity:.55}
-.spark .now{fill:var(--fg);opacity:1}
-.spark .attn{fill:var(--attn)}
-.cmp-f{margin:0 0 6px;color:var(--muted);font-size:13px}
-.cmp-f b{font-weight:500;color:var(--fg)}
 .fast-h{margin:12px 0 4px;color:var(--muted);font:500 11px/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase}
 .fast{margin:0 0 12px;padding:0 0 0 18px}
 .fast li{margin:2px 0}
@@ -824,12 +812,30 @@ const SCRIPT = `(() => {
   if (wide.addEventListener) wide.addEventListener("change", sync);
 })();`;
 
+/** Styles for "Compared with before", in a style element of their own: only pages that show it carry them. */
+const COMPARE_CSS = `
+.cmp-h{margin:0 0 6px;color:var(--muted);font-size:13px}
+.cmp{list-style:none;margin:0 0 8px;padding:0;border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.cmp li{display:flex;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--line)}
+.cmp li:first-child{border-top:0}
+.cmp li.attn{background:var(--note-bg)}
+.cmp li.attn b{color:var(--attn)}
+.cmp li span{min-width:0}
+.cmp b{font-weight:600;margin-right:4px}
+.spark{flex:none}
+.spark .b{fill:var(--muted);opacity:.55}
+.spark .now{fill:var(--fg);opacity:1}
+.spark .attn{fill:var(--attn)}
+.cmp-f{margin:0 0 6px;color:var(--muted);font-size:13px}
+.cmp-f b{font-weight:500;color:var(--fg)}
+`;
+
 const sha256 = (s: string): string => `'sha256-${createHash("sha256").update(s).digest("base64")}'`;
 
 /** Content-Security-Policy for pages served by `jiradiff serve`: only this file's own style and script run. */
 export const CSP = [
   "default-src 'none'",
-  `style-src ${sha256(CSS)}`,
+  `style-src ${sha256(CSS)} ${sha256(COMPARE_CSS)}`,
   `script-src ${sha256(SCRIPT)}`,
   "img-src 'self' data:",
   "form-action 'self'",

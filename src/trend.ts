@@ -5,10 +5,13 @@
 // MIN_DONE_MS or is still done at the end, and a card's cycle begins at its last such done that a
 // reopening followed. A gap in a changelog gives unknown, never a guess.
 //
-// The verdict compares the window with the spread of the earlier windows, so that ordinary week
-// to week noise is not flagged: "higher" or "lower" only when the value is outside the whole range
-// of the earlier windows AND at least a minimum change away from their median. It says what
-// changed, never why.
+// The verdict compares the window with the spread of the earlier windows: "higher" or "lower" only
+// when the value is beyond the whole range of the earlier windows by at least a minimum change.
+// It says what changed, never why.
+//
+// Limits: the counts see only the moves the changelogs record (a gap hides moves), and the history
+// is read with the scope's JQL as it matches now, so cards that have left the scope since are
+// missing from the earlier windows.
 
 import { doneMoves, hasGap, percentile } from "./flow.ts";
 import { formatDuration, formatElapsed } from "./time.ts";
@@ -19,11 +22,11 @@ export const DAY_MS = 86_400_000;
 export const WEEK_MS = 7 * DAY_MS;
 /** Earlier windows a measure needs (with a value) before it gets a verdict. */
 export const MIN_WINDOWS = 6;
-/** A count (done, reopened, moved back, started, in progress) is flagged only this many cards away from the usual median. */
+/** A count (done, reopened, moved back, started, in progress) is flagged only this many cards beyond the usual range. */
 export const MIN_COUNT_CHANGE = 3;
 /** Done cards with a known cycle time a window needs for its median cycle time. */
 export const MIN_CYCLE_CARDS = 5;
-/** A cycle time is flagged only this far from the usual median: at least a day, and at least a quarter of the median. */
+/** A cycle time is flagged only this far beyond the usual range: at least a day, and at least a quarter of the usual median. */
 export const MIN_CYCLE_CHANGE_SECONDS = 86_400;
 export const MIN_CYCLE_CHANGE_RATIO = 0.25;
 /** Earlier windows drawn in a trend strip at most (the newest). */
@@ -229,9 +232,9 @@ export function countWindow(cards: CardEvents[], since: number, until: number, w
 }
 
 /**
- * The verdict rule. `higher` when the value is above the highest earlier window AND at least
- * `minChange` above their median; `lower` likewise below; otherwise `usual`. Not enough history
- * with fewer than MIN_WINDOWS earlier windows that have a value, or no value now.
+ * The verdict rule. `higher` when the value is at least `minChange(median)` above the highest
+ * earlier window; `lower` when at least that far below the lowest; otherwise `usual`. Not enough
+ * history with fewer than MIN_WINDOWS earlier windows that have a value, or no value now.
  */
 export function judgeTrend(
   value: number | null,
@@ -244,13 +247,15 @@ export function judgeTrend(
     : null;
   if (value === null || !usual || xs.length < MIN_WINDOWS) return { verdict: "not_enough_history", usual };
   const min = minChange(usual.median);
-  if (value > usual.high && value - usual.median >= min) return { verdict: "higher", usual };
-  if (value < usual.low && usual.median - value >= min) return { verdict: "lower", usual };
+  if (value - usual.high >= min) return { verdict: "higher", usual };
+  if (usual.low - value >= min) return { verdict: "lower", usual };
   return { verdict: "usual", usual };
 }
 
 const countChange = (): number => MIN_COUNT_CHANGE;
-const cycleChange = (median: number): number => Math.max(MIN_CYCLE_CHANGE_SECONDS, MIN_CYCLE_CHANGE_RATIO * median);
+/** The minimum change for cycle time, in seconds, given the usual median. */
+export const cycleChange = (median: number): number =>
+  Math.max(MIN_CYCLE_CHANGE_SECONDS, MIN_CYCLE_CHANGE_RATIO * median);
 
 interface MeasureDef {
   name: TrendMeasureName;
@@ -299,9 +304,8 @@ const MEASURES: MeasureDef[] = [
   },
 ];
 
-/** "24h", "3d", "2w", "3d 9h": a window's length. */
+/** "24h", "3d", "14d", "3d 9h": a window's length. */
 export function spanLabel(ms: number): string {
-  if (ms >= WEEK_MS && ms % WEEK_MS === 0) return `${ms / WEEK_MS}w`;
   if (ms > DAY_MS && ms % DAY_MS === 0) return `${ms / DAY_MS}d`;
   return formatDuration(ms);
 }
@@ -354,8 +358,11 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
     limit = o.truncated
       ? "the history was cut at --history-max after the window began"
       : "the history does not reach back to the start of the window";
-  else if (earlier.length < MIN_WINDOWS)
-    limit = `the history holds ${earlier.length} earlier ${len} ${stride === WEEK_MS && length < WEEK_MS ? "windows at the same time of the week" : "windows"}${o.truncated ? " (it was cut at --history-max)" : ""}; ${MIN_WINDOWS} needed`;
+  else if (earlier.length < MIN_WINDOWS) {
+    // The shortest history in whole weeks that holds MIN_WINDOWS earlier windows.
+    const weeks = Math.ceil((MIN_WINDOWS * stride + length) / WEEK_MS);
+    limit = `the history holds ${earlier.length} earlier ${len} ${stride === WEEK_MS && length < WEEK_MS ? "windows at the same time of the week" : "windows"}${o.truncated ? " (it was cut at --history-max)" : ""}; ${MIN_WINDOWS} needed${o.truncated ? "" : `; use --history ${weeks}w or more`}`;
+  }
 
   const measures = MEASURES.map((def): TrendMeasure => {
     const value = def.get(current);
@@ -427,7 +434,8 @@ export function verdictWords(m: Pick<TrendMeasure, "measure" | "verdict">): stri
 
 /**
  * The line after the measure's name: "4 cards; previous 24h: 9; usual 6 to 11: fewer than usual;
- * the previous 24h was usual". Cycle time: "median 3d 2h of 6 cards; ...".
+ * the previous 24h was usual". Cycle time: "median 3d 2h; ..." ("too few cards" without one).
+ * Without a verdict, no usual range: "...: not enough history (<reason>)".
  */
 export function measureDetail(m: TrendMeasure, len: string): string {
   const v = (x: number | null): string => trendValue(m.measure, x);
@@ -441,7 +449,7 @@ export function measureDetail(m: TrendMeasure, len: string): string {
         : v(m.value);
   const parts = [now];
   if (m.previous !== null) parts.push(`previous ${len}: ${v(m.previous)}`);
-  if (m.usual)
+  if (m.usual && m.verdict !== "not_enough_history")
     parts.push(
       m.usual.low === m.usual.high ? `usual ${v(m.usual.low)}` : `usual ${v(m.usual.low)} to ${v(m.usual.high)}`,
     );
@@ -483,7 +491,7 @@ export function trendHeading(t: ScopeTrend): string {
   return `the last ${len} against ${what}; usual = lowest to highest${t.truncated ? "; history cut at --history-max" : ""}`;
 }
 
-/** The measures with no notable change (within the usual range, or nearer its median than the minimum change), folded into one line: "started 5 (usual 3 to 9) · ...". */
+/** The measures with no notable change (within the usual range, or beyond it by less than the minimum change), folded into one line: "started 5 (usual 3 to 9) · ...". */
 export function foldedUsual(t: ScopeTrend): string {
   return t.measures
     .filter((m) => m.verdict === "usual")

@@ -241,7 +241,7 @@ describe("renderers", () => {
     });
     // Compared with before, in every output, from the history alone (with earlier cards done each day).
     const c = sampleReport([stalledIssue()], { stalledDays: 5 }, true, trendCards());
-    const doneLine = "1 card; previous 24h: 4; usual 3 to 6: fewer than usual; the previous 24h was usual";
+    const doneLine = "1 card; previous 24h: 5; usual 6 to 7: fewer than usual; the previous 24h was usual";
     const ctext = renderText(c, { color: false, brief: true, textLines: 4, width: 160 });
     expect(ctext).toMatch(
       /Compared with before {2}the last 24h against 11 earlier 24h windows at the same time of the week/,
@@ -255,6 +255,8 @@ describe("renderers", () => {
       /<h2>Compared with before<\/h2>.*<li class="attn"><svg class="spark"[^>]*>(<rect [^>]*\/>){12}<\/svg><span><b>Done<\/b> /,
     );
     expect(chtml).toContain(doneLine);
+    expect(chtml).toContain("<style>\n.cmp-h{"); // its styles only on pages that show it
+    expect(renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false })).not.toContain(".cmp-h{");
     const cj = JSON.parse(renderJson(c)).flow[0].compare;
     expect(cj.measures[0]).toMatchObject({ measure: "done", value: 1, verdict: "lower", attention: true });
     expect(cj.current).toMatchObject({ since: "2026-11-25T12:00:00+00:00", done: 1 });
