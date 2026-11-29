@@ -416,7 +416,7 @@ describe("the picture: timeline, terminal and HTML", () => {
 
   test("exact cells: one bar and one condition band; the zone is named", () => {
     // To Do for 1h, In Progress for 10h10m (a third of a cell past 20 cells: rounded down, not up), then
-    // Review for 50m; flagged from 5h to 9h after the start: 24 cells of 30 minutes.
+    // Review for 50m; flagged from 5h20m to 9h on the axis: 24 cells of 30 minutes.
     const start = UNTIL - 11 * H;
     const e = explain(
       issue({
@@ -425,7 +425,7 @@ describe("the picture: timeline, terminal and HTML", () => {
         status: statuses.get("3")!,
         histories: [
           hist(start, [statusItem("1", "2")], sam),
-          hist(start + 4 * H, [flag(true)], jo),
+          hist(start + 4 * H + 20 * 60_000, [flag(true)], jo),
           hist(start + 8 * H, [flag(false)], jo),
           hist(start + 10 * H + 10 * 60_000, [statusItem("2", "3")], sam),
         ],
@@ -438,7 +438,8 @@ describe("the picture: timeline, terminal and HTML", () => {
     expect(strip("To Do")).toBe(`··${" ".repeat(22)}`);
     expect(strip("In Progress")).toBe(`  ${"█".repeat(20)}  `);
     expect(strip("Review")).toBe(`${" ".repeat(22)}░░`);
-    expect(strip("Flagged")).toBe(`${" ".repeat(10)}${"━".repeat(8)}${" ".repeat(6)}`);
+    // Flagged from 5h20m on the axis, two thirds into cell 10: the band starts at cell 11.
+    expect(strip("Flagged")).toBe(`${" ".repeat(11)}${"━".repeat(7)}${" ".repeat(6)}`);
   });
 
   test("a reopened card: the axis starts at the reopening, and says so; no known time is 'not recorded'", () => {
@@ -512,6 +513,28 @@ describe("the picture: timeline, terminal and HTML", () => {
       // More visits than cells: one ◀ for the run, the rest a solid block.
       expect(lines.find((l) => l.startsWith("In Progress"))).toMatch(/^In Progress +█?◀█{10,} /);
     }
+    // Runs of cells: a move back in a cell an earlier visit drew gets no ◀ (the first run), and
+    // each later run after a Review stay gets its own.
+    const r0 = UNTIL - 11 * H;
+    const runs = explain(
+      issue({
+        key: "APP-31",
+        created: r0 - H,
+        status: statuses.get("2")!,
+        histories: [
+          hist(r0, [statusItem("1", "2")], sam),
+          hist(r0 + 5 * 60_000, [statusItem("2", "3")], sam),
+          hist(r0 + 10 * 60_000, [statusItem("3", "2")], alex),
+          hist(r0 + 3 * H, [statusItem("2", "3")], sam),
+          hist(r0 + 5 * H, [statusItem("3", "2")], alex),
+          hist(r0 + 7 * H, [statusItem("2", "3")], sam),
+          hist(r0 + 9 * H, [statusItem("3", "2")], alex),
+        ],
+      }),
+    );
+    const rl = explainView(runs, plain, { width: 60, tz: "UTC" });
+    expect(rl.join("\n")).toContain("· 1 cell = 30m ·");
+    expect(rl.find((l) => l.startsWith("In Progress"))!.slice(12, 36)).toBe("  ██████    ◀███    ◀███");
   });
 
   test("the main line: a gap with elapsed time is said, not 'no elapsed time'", () => {
