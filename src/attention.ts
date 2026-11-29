@@ -39,6 +39,16 @@ export interface AttentionContext {
 
 const CATEGORY_RANK: Record<StatusCategory, number> = { new: 0, indeterminate: 1, done: 2, unknown: -1 };
 const BLOCKED = /block|on hold|impediment/i;
+
+// One definition of "blocked" and "flagged", shared by the attention rules and the card explanation.
+/** A status whose name looks like blocked: blocked, on hold, impediment. */
+export const looksBlocked = (statusName: string | null | undefined): boolean => BLOCKED.test(statusName ?? "");
+/** The Flagged field (its name, normalised, is "flagged"). */
+export const isFlaggedField = (field: string | null | undefined): boolean => norm(field) === "flagged";
+/** The changelog's issue-link field. */
+export const isLinkField = (field: string | null | undefined): boolean => norm(field) === "link";
+/** A link text such as "This issue is blocked by XYZ-1". */
+export const isBlockedByLink = (text: string | null | undefined): boolean => /is blocked by/i.test(text ?? "");
 const DUE_LIKE = /due|deadline|target end|end date|release date/i;
 
 function isDueLike(c: FieldChange): boolean {
@@ -87,7 +97,7 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
           push({ code: "moved_back", field: c.field, message: `Moved back: ${c.from} → ${c.to}` });
         }
       }
-      if (BLOCKED.test(c.to ?? "") && !BLOCKED.test(c.from ?? "")) {
+      if (looksBlocked(c.to) && !looksBlocked(c.from)) {
         push({ code: "blocked", field: c.field, message: `Status is now ${c.to}` });
       }
     }
@@ -96,7 +106,7 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
       push({ code: "reopened", field: c.field, message: `Resolution cleared (was ${c.from})` });
     }
 
-    if (norm(c.field) === "flagged" && c.to) {
+    if (isFlaggedField(c.field) && c.to) {
       push({ code: "flagged", field: c.field, message: `Flagged: ${c.to}` });
     }
 
@@ -111,8 +121,8 @@ export function attentionFor(d: IssueDiff, ctx: AttentionContext): Attention[] {
       push({ code: "unassigned", field: c.field, message: `Unassigned (was ${c.from})` });
     }
 
-    if (norm(c.field) === "link") {
-      const blocker = c.added?.find((l) => /is blocked by/i.test(l));
+    if (isLinkField(c.field)) {
+      const blocker = c.added?.find(isBlockedByLink);
       if (blocker) push({ code: "blocked", field: c.field, message: blocker });
     }
   }
