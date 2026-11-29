@@ -71,6 +71,12 @@ export interface TrendMeasure {
   attention: boolean;
   /** Why there is no verdict. */
   reason?: string;
+  /**
+   * Only on done and started with no notable change: the lowest earlier window is under the
+   * minimum change, so no value could have been flagged lower. "No notable change" then says
+   * nothing about a drop; a longer window does.
+   */
+  tooFewToShowDrop?: true;
   /** The line as the outputs print it. */
   text: string;
 }
@@ -392,6 +398,12 @@ export function scopeTrend(issues: IssueRecord[], columns: BoardColumn[] | undef
       previousVerdict: pj,
       attention: def.bad !== undefined && j.verdict === def.bad,
       ...(reason ? { reason } : {}),
+      ...((def.name === "done" || def.name === "started") &&
+      j.verdict === "usual" &&
+      j.usual &&
+      j.usual.low < MIN_COUNT_CHANGE
+        ? { tooFewToShowDrop: true as const }
+        : {}),
       text: "",
     };
     m.text = `${def.label}: ${measureDetail(m, len)}`;
@@ -454,6 +466,7 @@ export function measureDetail(m: TrendMeasure, len: string): string {
       m.usual.low === m.usual.high ? `usual ${v(m.usual.low)}` : `usual ${v(m.usual.low)} to ${v(m.usual.high)}`,
     );
   let verdict = m.verdict === "not_enough_history" ? `not enough history (${m.reason})` : verdictWords(m);
+  if (m.tooFewToShowDrop) verdict += `; too few cards per ${len} to show a drop`;
   if (m.verdict === "higher" || m.verdict === "lower") {
     if (m.previousVerdict === m.verdict) verdict += `, as in the previous ${len}`;
     else if (m.previousVerdict === "usual") verdict += `; the previous ${len} was usual`;
@@ -493,8 +506,24 @@ export function trendHeading(t: ScopeTrend): string {
 
 /** The measures with no notable change (within the usual range, or beyond it by less than the minimum change), folded into one line: "started 5 (usual 3 to 9) · ...". */
 export function foldedUsual(t: ScopeTrend): string {
-  return t.measures
-    .filter((m) => m.verdict === "usual")
+  return foldUsual(t.measures.filter((m) => m.verdict === "usual" && !m.tooFewToShowDrop));
+}
+
+/**
+ * Done and started when they are too few to show a drop (see `tooFewToShowDrop`), folded so that
+ * they do not read as reassurance: "done 1 (usual 0 to 3) · started 0 (usual 0 to 2): too few
+ * cards per 24h to show a drop; compare 7d for a trend".
+ */
+export function foldedTooFew(t: ScopeTrend): string {
+  const few = t.measures.filter((m) => m.tooFewToShowDrop);
+  if (!few.length) return "";
+  const len = spanLabel(t.windowMs);
+  const longer = t.windowMs < WEEK_MS ? "7d" : "a longer window";
+  return `${foldUsual(few)}: too few cards per ${len} to show a drop; compare ${longer} for a trend`;
+}
+
+function foldUsual(measures: TrendMeasure[]): string {
+  return measures
     .map((m) => {
       const v = (x: number): string => trendValue(m.measure, x);
       const range = m.usual

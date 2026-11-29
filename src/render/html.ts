@@ -17,6 +17,7 @@ import { alignBand, buildBoard, lanesOf, type BoardView, type Card, type Slot } 
 import { plural, timeSuffix } from "./common.ts";
 import {
   foldedNotEnough,
+  foldedTooFew,
   foldedUsual,
   measureDetail,
   type ScopeTrend,
@@ -374,10 +375,12 @@ function compareBlock(c: ScopeTrend, title: string): string {
   );
   const usual = foldedUsual(c);
   const notEnough = foldedNotEnough(c);
+  const tooFew = foldedTooFew(c);
   return [
     `<p class="cmp-h">${title}${esc(trendHeading(c), true)}</p>`,
     items.length ? `<ul class="cmp">${items.join("")}</ul>` : "",
     usual ? `<p class="cmp-f"><b>No notable change:</b> ${esc(usual, true)}</p>` : "",
+    tooFew ? `<p class="cmp-f"><b>Too few to show a drop:</b> ${esc(tooFew, true)}</p>` : "",
     notEnough ? `<p class="cmp-f"><b>Not enough history:</b> ${esc(notEnough, true)}</p>` : "",
   ].join("");
 }

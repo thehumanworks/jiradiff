@@ -4,6 +4,8 @@ import {
   cardEvents,
   countWindow,
   cycleChange,
+  foldedTooFew,
+  foldedUsual,
   judgeTrend,
   MIN_COUNT_CHANGE,
   scopeTrend,
@@ -131,7 +133,26 @@ describe("scope comparison", () => {
     expect(done(t)).toMatchObject({ value: 2, previous: 0, verdict: "lower", attention: true });
     expect(done(t).text).toBe("Done: 2 cards; previous 24h: 0; usual 6: fewer than usual; the previous 24h was usual");
     expect(t.measures[0]!.measure).toBe("done"); // attention first
-    expect(done(scopeTrend(history(4), BOARD.columns, opts)).verdict).toBe("usual");
+    const four = done(scopeTrend(history(4), BOARD.columns, opts));
+    expect(four.verdict).toBe("usual");
+    expect(four).not.toHaveProperty("tooFewToShowDrop"); // 6 - 3 >= 0: a drop could show
+  });
+
+  test("too few cards to show a drop: said so, not folded in as no notable change", () => {
+    const thin = scopeTrend(
+      Array.from({ length: 11 }, (_, k) => doneAt(`T${k}`, T0 + D / 2 - (k + 1) * WEEK_MS, 2)).flat(),
+      BOARD.columns,
+      opts,
+    );
+    expect(done(thin)).toMatchObject({ value: 0, verdict: "usual", tooFewToShowDrop: true });
+    expect(done(thin).text).toBe(
+      "Done: 0 cards; previous 24h: 0; usual 2: no notable change; too few cards per 24h to show a drop",
+    );
+    expect(foldedTooFew(thin)).toBe(
+      "done 0 (usual 2) · started 0 (usual 0): too few cards per 24h to show a drop; compare 7d for a trend",
+    );
+    expect(foldedUsual(thin)).not.toMatch(/done|started/);
+    expect(thin.measures.find((m) => m.measure === "reopened")).not.toHaveProperty("tooFewToShowDrop");
   });
 
   test("a window shorter than a day, or a short or cut history, gives no verdict", () => {
@@ -140,7 +161,9 @@ describe("scope comparison", () => {
     expect(short.measures.every((m) => m.verdict === "not_enough_history")).toBe(true);
     const few = scopeTrend(history(2), BOARD.columns, { ...opts, historySince: T0 + D - 6 * WEEK_MS });
     expect(few.earlier).toHaveLength(5);
-    expect(few.limit).toContain("5 earlier 24h windows at the same time of the week; 6 needed");
+    expect(few.limit).toContain(
+      "5 earlier 24h windows at the same time of the week; 6 needed; use --history 7w or more",
+    );
     // Cut at --history-max: windows before the oldest kept update are left out, and work in progress is unknown.
     const cut = scopeTrend(history(2), BOARD.columns, {
       ...opts,

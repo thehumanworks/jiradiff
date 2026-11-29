@@ -7,6 +7,7 @@ import { STALLED_SHOWN, trimStalled, type Report, type ScopeSummary } from "../r
 import { formatClock, formatDateTime, formatDay, formatDuration } from "../time.ts";
 import {
   foldedNotEnough,
+  foldedTooFew,
   foldedUsual,
   measureDetail,
   type ScopeTrend,
@@ -122,11 +123,19 @@ export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
   }
   const changed = t.measures.filter((m) => m.verdict === "higher" || m.verdict === "lower");
   const usual = foldedUsual(t);
+  const tooFew = foldedTooFew(t);
   const notEnough = foldedNotEnough(t);
+  const tail: FlowLine[] = [
+    ...(tooFew ? [{ label: "Too few to show a drop", text: tooFew }] : []),
+    ...(notEnough ? [{ label: "Not enough history", text: notEnough }] : []),
+  ];
   if (!changed.length) {
     return [
-      { label, text: `${trendHeading(t)}. No notable change: ${usual || "nothing to compare"}` },
-      ...(notEnough ? [{ label: "Not enough history", text: notEnough }] : []),
+      {
+        label,
+        text: `${trendHeading(t)}. ${usual ? `No notable change: ${usual}` : tooFew ? "Nothing to flag" : "Nothing to compare"}`,
+      },
+      ...tail,
     ];
   }
   return [
@@ -139,7 +148,7 @@ export function compareLines(t: ScopeTrend, title = ""): FlowLine[] {
       }),
     ),
     ...(usual ? [{ label: "No notable change", text: usual }] : []),
-    ...(notEnough ? [{ label: "Not enough history", text: notEnough }] : []),
+    ...tail,
   ];
 }
 
