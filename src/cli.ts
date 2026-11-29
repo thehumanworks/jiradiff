@@ -11,6 +11,7 @@ import {
   LOOKUP_COMMANDS,
   UsageError,
   hasScopeArgs,
+  loadBlocked,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -19,6 +20,7 @@ import {
   runChangedFields,
   runLookup,
 } from "./service.ts";
+import { blockedJson, blockedText } from "./blocked.ts";
 import { columnFlowJson, columnFlowText } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import { renderHtml } from "./render/html.ts";
@@ -27,6 +29,7 @@ import { renderMarkdown } from "./render/markdown.ts";
 import { detectDepth, detectTheme, Painter, sanitize, type ColorMode } from "./render/ansi.ts";
 import { renderText } from "./render/text.ts";
 import { renderBoards } from "./render/board.ts";
+import { blockedView } from "./render/blockedview.ts";
 import { flowView } from "./render/flowchart.ts";
 import { explainView } from "./render/timeline.ts";
 import { renderVisual } from "./render/visual.ts";
@@ -67,6 +70,11 @@ Usage
                                           Cards per column per day over the
                                           history: where work piles up, with
                                           findings (see "Cards per column")
+  jiradiff blocked [scope] [--until <time>] [-o visual|text|json]
+                                          Blocked time by cause over the
+                                          history: per blocking issue, flags
+                                          and waiting statuses, in card-days
+                                          (see "Blocked time")
 
 Find names and ids (an optional [name] narrows the list; -o md|json works too)
   jiradiff boards [name] [-p <key>] [--details]   for --board   (--details adds each filter's JQL)
@@ -185,6 +193,20 @@ Cards per column (jiradiff flow)
   it prints compact text for agents with weekly values; -o json has the
   daily series.
 
+Blocked time (jiradiff blocked)
+  jiradiff blocked -b 42
+  Adds up, over the history (--history, default 12w), the time cards spent
+  between their start (a move into In Progress) and done while linked as
+  "is blocked by" an issue that was open (per blocking issue), while
+  flagged, and in a status named like blocked, on hold or impediment. In
+  card-days, or working time with --working-days or --working-hours. Each
+  line counts a card's time once; lines overlap, and the total counts each
+  instant of a card once. Links whose start or end the changelog does not
+  show, and blockers it cannot read, are listed, never counted. Beyond the
+  history it reads the links Jira holds now (one search) and the blocking
+  issues the history does not hold. -o visual (on a terminal), text (in a
+  pipe), json (every line and card).
+
 Web view (jiradiff serve)
   1. Start it, with your Jira credentials (see Credentials):
        doppler run --project tools --config atlassian -- jiradiff serve -b 42
@@ -223,6 +245,7 @@ Examples
   jiradiff -b 42 --format json --ignore-bots > diff.json
   jiradiff explain APP-311 -b 42 --format json
   jiradiff flow -b 42 --history 8w
+  jiradiff blocked -b 42 --working-hours 09:00-17:00
 `;
 
 const OPTIONS = {
@@ -417,6 +440,38 @@ async function runFlow(
   out(columnFlowText(flows));
 }
 
+async function runBlocked(
+  args: Args,
+  config: FileConfig,
+  rest: string[],
+  out: (s: string) => void,
+  log: (s: string) => void,
+): Promise<void> {
+  // As flow: the table on a terminal, the text for agents in a pipe (or with -o text).
+  const isTTY = Boolean(process.stdout.isTTY);
+  const format = (args.format ?? (isTTY ? "visual" : "text")).toLowerCase();
+  if (!["text", "txt", "json", "visual"].includes(format))
+    throw new UsageError(`blocked prints text, visual or json; --format ${args.format} is for the diff.`);
+  if (rest.length)
+    throw new UsageError(
+      `blocked takes no other words; give the scope with -b, -F, -p or -q, got "${rest.join(" ")}".`,
+    );
+  const colorMode = parseColor(args);
+  const theme = themeArg(args, config);
+  const width = args.width === undefined ? undefined : Math.max(60, positiveInt(args.width, "--width", 120));
+  const { scopes, tz, warnings } = await loadBlocked(args, config, log);
+  if (format === "json") return out(blockedJson(scopes, tz, warnings));
+  for (const w of warnings) log(`Warning: ${w}`);
+  if (format === "visual") {
+    const painter = new Painter(detectDepth(colorMode, isTTY), theme);
+    const asNow = !(args.until ?? args.to ?? "").trim() || (args.until ?? args.to)!.trim().toLowerCase() === "now";
+    return out(
+      `${blockedView(scopes, painter, { width: width ?? (process.stdout.columns || 100), asNow, tz }).join("\n")}\n`,
+    );
+  }
+  out(blockedText(scopes));
+}
+
 async function runServe(
   args: Args,
   config: FileConfig,
@@ -498,7 +553,7 @@ async function runUi(args: Args, config: FileConfig, log: (s: string) => void): 
   for (const w of report.warnings) log(`Warning: ${w}`);
 }
 
-const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", ...LOOKUP_COMMANDS];
+const COMMANDS = ["diff", "ui", "serve", "mcp", "doctor", "explain", "flow", "blocked", ...LOOKUP_COMMANDS];
 /** Words people try for the web view and for the terminal viewer. */
 const COMMAND_WORDS: Record<string, string> = {
   web: "serve",
@@ -548,13 +603,13 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const [command = "diff", ...rest] = positionals;
-    // explain and flow check their own formats (text, visual, json).
-    const format = command === "explain" || command === "flow" ? "text" : parseFormat(args.format);
+    // explain, flow and blocked check their own formats (text, visual, json).
+    const format = ["explain", "flow", "blocked"].includes(command) ? "text" : parseFormat(args.format);
     if (format === "html" && LOOKUP_COMMANDS.includes(command)) {
       throw new UsageError(`${command} prints text, markdown or json; --format html is for the diff.`);
     }
     const listFormat = (): "text" | "markdown" | "json" => (format === "html" ? "text" : format);
-    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow"].includes(command)
+    const lookup = ["diff", "ui", "serve", "mcp", "explain", "flow", "blocked"].includes(command)
       ? null
       : await runLookup(command, args, rest, log);
     if (lookup) {
@@ -568,6 +623,7 @@ export async function main(argv: string[]): Promise<number> {
     else if (command === "serve") await runServe(args, config, path, log);
     else if (command === "explain") await runExplain(args, config, rest, out, log);
     else if (command === "flow") await runFlow(args, config, rest, out, log);
+    else if (command === "blocked") await runBlocked(args, config, rest, out, log);
     else if (command === "mcp") {
       credentialsFromEnv();
       if (args.verbose) log(`jiradiff ${VERSION} MCP server on stdio${path ? ` (config ${path})` : ""}`);

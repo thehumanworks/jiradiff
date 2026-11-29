@@ -1,5 +1,6 @@
 // Fetch the issues that may have changed in the window, with their changelog and comments.
 
+import { isBlockedByLink } from "./attention.ts";
 import { mapLimit, parseJiraDate, toComment, toStatus, type JiraClient, type RawIssue } from "./jira.ts";
 import { STATE_SEARCH_FIELDS, stateFromFields } from "./jql.ts";
 import { andJql, jqlValue, quoteJql } from "./scope.ts";
@@ -515,6 +516,58 @@ export async function collectCard(
     inScopeIds: [scope.id],
     leftScopeCandidateIds: [],
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The blocked view's own reads (`jiradiff blocked`): the daily report does not send them.
+
+/** The link type the blocked view searches for: Jira's default "Blocks" type, inward side. */
+export const BLOCKED_BY = "is blocked by";
+
+/** The scope's cards that Jira holds an "is blocked by" link on now. */
+export const blockedLinksJql = (scope: Scope): string => andJql(scope.jql, `issueLinkType = ${quoteJql(BLOCKED_BY)}`);
+
+/**
+ * The blocker keys of an issue's `issuelinks` that read "this issue is blocked by": an inward
+ * issue on a type whose inward text says so (Jira's "Blocks"), or an outward one whose outward text does.
+ */
+export function blockedByKeys(issuelinks: unknown): string[] {
+  const keys = new Set<string>();
+  for (const l of Array.isArray(issuelinks) ? issuelinks : []) {
+    if (l?.inwardIssue?.key && isBlockedByLink(l.type?.inward)) keys.add(String(l.inwardIssue.key).toUpperCase());
+    if (l?.outwardIssue?.key && isBlockedByLink(l.type?.outward)) keys.add(String(l.outwardIssue.key).toUpperCase());
+  }
+  return [...keys].sort();
+}
+
+/**
+ * Jira's current "is blocked by" links of a scope's cards, by card key: one search (paged), at most
+ * `max` cards. Null when the search was cut at `max`, since a card left out would look unlinked.
+ */
+export async function collectCurrentLinks(
+  client: JiraClient,
+  scope: Scope,
+  max: number,
+): Promise<Map<string, string[]> | null> {
+  const res = await client.search(blockedLinksJql(scope), ["issuelinks"], max);
+  if (res.truncated) return null;
+  return new Map(res.issues.map((raw) => [raw.key.toUpperCase(), blockedByKeys(raw.fields.issuelinks)]));
+}
+
+/**
+ * Issues by key with their full changelogs (bulk issue fetch, 100 keys a request, then the bulk
+ * changelog read). Keys Jira does not return are left out: no such issue, not visible to the API
+ * user, or a key the issue no longer has (moved to another project).
+ */
+export async function collectByKey(client: JiraClient, keys: string[]): Promise<IssueRecord[]> {
+  if (!keys.length) return [];
+  const raws = await client.bulkIssues(keys, HISTORY_FIELDS);
+  const logs = raws.length ? await client.changelogs(raws.map((r) => r.id)) : new Map<string, ChangeHistory[]>();
+  return raws.map((raw) => ({
+    ...toRecord(client, raw, logs.get(raw.id) ?? [], []),
+    inScopeIds: [],
+    leftScopeCandidateIds: [],
+  }));
 }
 
 function toRecord(
