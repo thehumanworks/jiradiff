@@ -48,10 +48,24 @@ export function stalledJql(scope: Scope, until: number, days: number, jiraTimeZo
   return `${andJql(boardJql(scope), 'statusCategory = "In Progress"', `updated <= ${quoteJql(formatJqlDate(cutoff, jiraTimeZone))}`)} ORDER BY updated ASC`;
 }
 
+/** The window read's clause: "updated" holds the last change, so every issue changed after `since` matches. One minute of margin. */
+export function updatedSinceJql(since: number, jiraTimeZone: string): string {
+  return `updated >= ${quoteJql(formatJqlDate(since - 60_000, jiraTimeZone))}`;
+}
+
+/**
+ * The read for issues that may have left the scope: the scope's projects, changed in the window,
+ * no longer matching. Null when the scope cannot be left that way (a plain project scope can only
+ * be left by moving the issue, so it needs this only with --where) or names no project.
+ */
+export function leftScopeJql(scope: Scope, updatedClause: string): string | null {
+  if (!scope.projectKeys.length || (scope.kind === "project" && !scope.where)) return null;
+  return andJql(`project in (${scope.projectKeys.map(jqlValue).join(", ")})`, updatedClause, `NOT (${scope.jql})`);
+}
+
 export async function collect(client: JiraClient, scopes: Scope[], opts: CollectOptions): Promise<Collected> {
   const warnings: string[] = [];
-  // "updated" holds the last change, so every issue changed after `since` matches. One minute of margin.
-  const updatedClause = `updated >= ${quoteJql(formatJqlDate(opts.since - 60_000, opts.jiraTimeZone))}`;
+  const updatedClause = updatedSinceJql(opts.since, opts.jiraTimeZone);
   const byId = new Map<string, Candidate>();
   const add = (raw: RawIssue, scopeId: string, left: boolean): Candidate => {
     let c = byId.get(raw.id);
@@ -73,13 +87,8 @@ export async function collect(client: JiraClient, scopes: Scope[], opts: Collect
     for (const raw of res.issues) add(raw, scope.id, false);
 
     // Issues that no longer match the scope but changed in the window may have left it (closed, moved, ...).
-    // A plain project scope can only be left by moving the issue, so it needs this only with --where.
-    if (scope.projectKeys.length && (scope.kind !== "project" || scope.where)) {
-      const outJql = andJql(
-        `project in (${scope.projectKeys.map(jqlValue).join(", ")})`,
-        updatedClause,
-        `NOT (${scope.jql})`,
-      );
+    const outJql = leftScopeJql(scope, updatedClause);
+    if (outJql) {
       try {
         const out = await client.search(outJql, SEARCH_FIELDS, opts.maxIssues);
         if (out.truncated) {
