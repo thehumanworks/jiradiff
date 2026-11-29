@@ -13,6 +13,8 @@ import { renderBoards } from "./render/board.ts";
 import { renderJson } from "./render/json.ts";
 import { renderMarkdown } from "./render/markdown.ts";
 import { renderText } from "./render/text.ts";
+import { BRIEFING_LIMIT, briefingJson, briefingLimit, briefingText } from "./briefing.ts";
+import { blockedJson, blockedText, KEYS_SHOWN, LINES_SHOWN } from "./blocked.ts";
 import { columnFlowJson, columnFlowText, MIN_ABOVE, MIN_INFLOW_DAYS, USUAL_HIGH_P, USUAL_LOW_P } from "./columnflow.ts";
 import { explainJson, explainText } from "./explain.ts";
 import {
@@ -20,6 +22,7 @@ import {
   UsageError,
   envClient,
   hasScopeArgs,
+  loadBlocked,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -176,6 +179,40 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
   },
   {
+    name: "jira_briefing",
+    title: "Top risks of a board",
+    description:
+      "The top risks of a board or scope in one call, as compact text for an agent's context: first the risk summary (At risk, Slow, Changed, each with its level attention, change, ok or unknown), " +
+      "then one line per card with a risk, most serious first: due date overdue, likely late or at risk (the due date against the forecast from the cards done in the history), " +
+      "became blocked or flagged in the window (since when), stalled (no activity, since when), slow for its column (time in the column against the usual range), reopened in the window. " +
+      `At most \`limit\` cards (default ${BRIEFING_LIMIT}), then a line that counts the rest. What could not be judged, and Jira reads that failed or were cut, are said in words; it never reads as all clear over them. ` +
+      "Evidence, not causes. The same reads as jira_diff, nothing more. Read-only. format=json gives the same as JSON (schemaVersion 1).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        ...WINDOW,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        limit: { type: "integer", minimum: 1, description: `Cards listed at most (default ${BRIEFING_LIMIT}).` },
+        max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+        stalled_days: {
+          type: "integer",
+          minimum: 0,
+          description: "Days without activity for 'stalled' (default 5, 0 turns it off).",
+        },
+        history: str("How far back the flow history goes, e.g. 12w (default) or 84d; 0 turns it off."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
     name: "jira_explain",
     title: "Where one card's time went",
     description:
@@ -268,6 +305,35 @@ export const TOOLS: Tool[] = [
           description: "Card limit per scope for the history (default 3000).",
         },
         max_issues: { type: "integer", minimum: 1, description: "Issue limit per scope (default 2000)." },
+      },
+      additionalProperties: false,
+    },
+    annotations: READ_ONLY,
+  },
+  {
+    name: "jira_blocked",
+    title: "Blocked time by cause",
+    description:
+      "What cost the board the most time over the history (default 12 weeks), rebuilt from the changelogs: per blocking issue, the time cards spent linked as 'is blocked by' it while it was open; " +
+      "the time cards spent flagged; and per status named like blocked, on hold or impediment, the time cards spent in it. Only a card's work time counts (from its move into In Progress to its next move into Done). " +
+      "In card-days, or working time with working_days or working_hours. Each line counts a card's time once; lines overlap, so they do not add up to the total, which counts each instant of each card once. " +
+      "Links whose start or end the changelog does not show, blockers that cannot be read or are in a status of unknown category, and changelog gaps are listed as unknown, never counted. It says 'while', never 'because'. Read-only. " +
+      `Beyond the history it reads the links Jira holds now (one search per scope) and the blocking issues the history does not hold. format=text (default) is compact text for agents: a fixed line order, the ${LINES_SHOWN} costliest lines with ${KEYS_SHOWN} card keys each. ` +
+      "format=json has every line and every card.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ...SCOPE,
+        until: str("Add up the history up to this time. Same formats as jira_diff's until. Default: now."),
+        timezone: WINDOW.timezone,
+        ...WORKING,
+        format: { type: "string", enum: ["text", "json"], description: "Output format. Default text." },
+        history: str("How far back it adds up, e.g. 12w (default) or 84d."),
+        history_max: {
+          type: "integer",
+          minimum: 1,
+          description: "Card limit per scope for the history (default 3000).",
+        },
       },
       additionalProperties: false,
     },
@@ -482,9 +548,9 @@ export class McpServer {
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: "jiradiff", title: "Jira diff", version: VERSION },
             instructions:
-              "Read-only tools over the user's Jira. Start with jira_diff (scope + window) to learn what changed; " +
+              "Read-only tools over the user's Jira. jira_briefing (scope) gives the top risks in a few lines; jira_diff (scope + window) tells what changed; " +
               "use list_boards / list_filters / list_projects / list_views to find scope names, and list_fields for field names; " +
-              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; " +
+              "jira_explain KEY (with the scope) tells where one card's time went; jira_flow charts cards per column per day, where work piles up; jira_blocked adds up blocked time by cause; " +
               "jira_weekly summarises the last 7 days for a staff meeting.",
           });
         }
@@ -573,6 +639,15 @@ export class McpServer {
           2,
         );
       }
+      case "jira_briefing": {
+        const format = (text(a.format) ?? "text").toLowerCase();
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const limit = briefingLimit(a.limit);
+        const { report } = await loadReport(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        return format === "json" ? briefingJson(report, limit) : briefingText(report, limit);
+      }
       case "jira_explain": {
         const key = text(a.key);
         if (!key) throw new UsageError("jira_explain needs key, the issue key, e.g. APP-311.");
@@ -612,6 +687,15 @@ export class McpServer {
           : format === "markdown"
             ? weeklyMarkdown(report)
             : weeklyText(report);
+      }
+      case "jira_blocked": {
+        const format = text(a.format) ?? "text";
+        if (!["text", "json"].includes(format)) throw new UsageError(`Unknown format "${format}". Use text or json.`);
+        const { scopes, tz, warnings } = await loadBlocked(diffArgsFrom(a), config, this.log, this.makeClient, {
+          historyCache: this.historyCache,
+        });
+        if (format === "json") return blockedJson(scopes, tz, warnings);
+        return explainToolText(blockedText(scopes), warnings);
       }
       case "list_boards":
         return lookup("boards", { project: list(a.project), details: flag(a.details) }, list(a.name) ?? []);

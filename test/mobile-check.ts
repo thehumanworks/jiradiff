@@ -12,17 +12,20 @@
 //
 // Without a file, it also checks the explain page (/explain on jiradiff serve) of the sample card
 // and the report as served (issue keys link to the explain page) at every width, and the flow
-// chart page (/flow) of the flow sample, and the weekly summary page (/weekly) of the sample week.
+// chart page (/flow) of the flow sample, the weekly summary page (/weekly) of the sample week, and
+// the blocked time page (/blocked) of the blocked sample.
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { renderExplainPage } from "../src/render/explainhtml.ts";
+import { renderBlockedPage } from "../src/render/blockedhtml.ts";
 import { renderFlowPage } from "../src/render/flowhtml.ts";
 import { renderHtml } from "../src/render/html.ts";
 import { renderWeeklyPage } from "../src/render/weeklyhtml.ts";
 import { argsFromQuery, controlsHtml, downloadControl, explainForm } from "../src/server.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
+import { blockedSample } from "./blocked-sample.ts";
 import { flowSample } from "./flow-sample.ts";
 import { H, T0, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { dueCards, reworkCards, sampleReport, stalledIssue, trendCards } from "./sample.ts";
@@ -143,6 +146,16 @@ function weeklyHtml(): string {
     "Bump the logging library to 2.4 across every service, including the ones that still pin the old one";
   r.reads = [{ scopeId: "board:1", search: "truncated" }];
   return renderWeeklyPage(r, { reportHref: "/?board=1&since=7d", apiHref: "/api/weekly?board=1" });
+}
+
+/** The blocked time page of the blocked sample (with a long status name), in working time. */
+function blockedHtml(): string {
+  return renderBlockedPage([blockedSample(true)], {
+    warnings: ["History capped at 3000 cards: older cards are missing."],
+    reportHref: "/?board=1",
+    apiHref: "/api/blocked?board=1",
+    explainHref: (key) => `/explain?key=${key}&board=1`,
+  });
 }
 
 /** Problems on the current screen: horizontal scroll, elements outside the screen, overlaps, small tap targets. */
@@ -423,6 +436,8 @@ async function main(): Promise<void> {
         { name: "flow", file: join(dir, "flow.html"), html: flowHtml() },
         // The weekly summary (/weekly).
         { name: "weekly", file: join(dir, "weekly.html"), html: weeklyHtml() },
+        // Blocked time by cause (/blocked), with a long status name.
+        { name: "blocked", file: join(dir, "blocked.html"), html: blockedHtml() },
       ];
       for (const pg of pages) writeFileSync(pg.file, pg.html);
       for (const v of WIDTHS) {
@@ -470,7 +485,11 @@ async function main(): Promise<void> {
               const strips = await page.evaluate(() => document.querySelectorAll("ul.cmp svg.spark").length);
               if (strips < 6) fail(`${v.name} ${scheme} weekly`, `only ${strips} trend strips drawn`);
             }
-            if (shots && (pg.name.startsWith("explain") || pg.name === "flow" || pg.name === "weekly"))
+            if (pg.name === "blocked") {
+              const bars = await page.evaluate(() => document.querySelectorAll(".xp-path svg.xb rect").length);
+              if (bars < 5) fail(`${v.name} ${scheme} blocked`, `only ${bars} bars drawn`);
+            }
+            if (shots && (pg.name.startsWith("explain") || ["flow", "weekly", "blocked"].includes(pg.name)))
               await page.screenshot({ path: join(shots, `${v.name}-${scheme}-${pg.name}.png`), fullPage: true });
             await ctx.close();
           }
@@ -535,7 +554,7 @@ async function main(): Promise<void> {
     process.exitCode = 1;
   } else {
     console.log(
-      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow and weekly pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
+      `OK: ${WIDTHS.length} widths × light and dark${args[0] ? "" : " (report, report as served, explain, flow, weekly and blocked pages)"}, plus no-JavaScript: no horizontal scroll, nothing off screen, no overlaps, 44px tap targets, all functions work by touch.${shots ? ` Screenshots in ${shots}.` : ""}`,
     );
   }
 }

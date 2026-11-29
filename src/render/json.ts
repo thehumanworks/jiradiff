@@ -25,11 +25,14 @@ const TIME_KEYS = new Set([
 ]);
 
 export function renderJson(report: Report): string {
-  const tz = report.window.timezone;
+  return jsonWithTimes(report, report.window.timezone);
+}
+
+/** Any value as JSON, with the times (by their key, see TIME_KEYS) as ISO 8601 strings in `tz`. */
+export function jsonWithTimes(value: unknown, tz: string): string {
   return JSON.stringify(
-    report,
-    (key, value) =>
-      TIME_KEYS.has(key) && typeof value === "number" && Number.isFinite(value) ? formatIsoInZone(value, tz) : value,
+    value,
+    (key, v) => (TIME_KEYS.has(key) && typeof v === "number" && Number.isFinite(v) ? formatIsoInZone(v, tz) : v),
     2,
   );
 }

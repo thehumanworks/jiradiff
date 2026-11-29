@@ -6,12 +6,15 @@
 //   GET  /                    the report (query: board, filter, project, jql, since, until, ...)
 //   GET  /api/diff            the same report as JSON (the --format json shape); format=markdown|html,
 //                             download=1 for a file (the page's Download links)
+//   GET  /api/briefing        the top risks as text for agents (see briefing.ts); format=json, limit=N
 //   GET  /explain?key=KEY     where one card's time went, as a heat map (scope: board, filter, ...)
 //   GET  /api/explain?key=KEY the same as JSON; format=text gives the text for agents
 //   GET  /flow                cards per column per day over the history (scope: board, filter, ...)
 //   GET  /api/flow            the same as JSON; format=text gives the text for agents
 //   GET  /weekly              the weekly summary: the 7 days to `until` (scope: board, filter, ...)
 //   GET  /api/weekly          the same as text for agents; format=json|markdown
+//   GET  /blocked             blocked time by cause over the history (scope: board, filter, ...)
+//   GET  /api/blocked         the same as JSON; format=text gives the text for agents
 //   GET  /api/<lookup>        boards, filters, projects, versions, statuses, users, fields, views, rules
 //   POST /mcp                 MCP (Streamable HTTP), with "Authorization: Bearer <token>"
 //   GET  /healthz             "ok", no token needed
@@ -25,10 +28,13 @@ import type { FileConfig } from "./config.ts";
 import { fieldCatalogListing, viewsListing } from "./discover.ts";
 import { DEFAULT_EXCLUDE } from "./fields.ts";
 import { JiraError } from "./jira.ts";
+import { briefingJson, briefingLimit, briefingText } from "./briefing.ts";
+import { blockedJson, blockedText, type ScopeBlocked } from "./blocked.ts";
 import { columnFlowJson, columnFlowText, type ColumnFlow } from "./columnflow.ts";
 import { explainJson, explainText, type CardExplanation } from "./explain.ts";
 import { McpServer } from "./mcp.ts";
 import { sanitize } from "./render/ansi.ts";
+import { renderBlockedPage } from "./render/blockedhtml.ts";
 import { renderExplainPage } from "./render/explainhtml.ts";
 import { renderFlowPage } from "./render/flowhtml.ts";
 import { CSP, esc, renderHtml, renderPage } from "./render/html.ts";
@@ -41,6 +47,7 @@ import {
   UsageError,
   envClient,
   isLastVisit,
+  loadBlocked,
   loadColumnFlow,
   loadExplanation,
   loadReport,
@@ -70,6 +77,14 @@ export interface Backend {
   flow?(args: DiffArgs): Promise<Charted>;
   /** The report of a weekly summary (`jiradiff weekly`; args already for 7 days). Without it, the server reads Jira for it. */
   weekly?(args: DiffArgs): Promise<Report>;
+  /** Blocked time by cause (`jiradiff blocked`). Without it, the server reads Jira for it. */
+  blocked?(args: DiffArgs): Promise<Blocked>;
+}
+
+export interface Blocked {
+  scopes: ScopeBlocked[];
+  tz: string;
+  warnings: string[];
 }
 
 export interface Charted {
@@ -304,6 +319,9 @@ function defaultBackend(o: ServeOptions, log: (s: string) => void, historyCache:
     },
     flow(args) {
       return loadColumnFlow(args, o.config, log, makeClient, { historyCache });
+    },
+    blocked(args) {
+      return loadBlocked(args, o.config, log, makeClient, { historyCache });
     },
     async lookup(command, args, rest) {
       if (command === "views") return viewsListing(o.config, o.configPath).data;
@@ -596,6 +614,13 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         : loadReport(a, o.config, log, o.makeClient, { historyCache }).then((x) => x.report),
     );
   };
+  /** Blocked time uses an explanation's options: the scope, until, the zone, the history and working time. */
+  const blocked = (args: DiffArgs): Promise<Blocked> => {
+    const a = explainArgs(args);
+    return memo(JSON.stringify(["blocked", a]), () =>
+      backend.blocked ? backend.blocked(a) : loadBlocked(a, o.config, log, o.makeClient, { historyCache }),
+    );
+  };
   const pickers = async (): Promise<Pickers | null> => {
     // Suggestions help but must not hold up the page.
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
@@ -682,6 +707,22 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           return json(res, f.status, { error: f.message });
         }
       }
+      if (url.pathname === "/api/briefing") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "text").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use text or json.`);
+          const limit = briefingLimit(q.get("limit"));
+          // The same report as /api/diff, from the same cache.
+          const { report: r } = await report(argsFromQuery(q));
+          if (format === "json") return json(res, 200, briefingJson(r, limit));
+          return send(res, 200, "text/plain; charset=utf-8", briefingText(r, limit));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
       if (url.pathname === "/api/explain") {
         const q = url.searchParams;
         const format = (q.get("format") ?? "json").toLowerCase();
@@ -736,6 +777,26 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           if (format === "json") return json(res, 200, weeklyJson(r));
           if (format === "markdown") return send(res, 200, "text/markdown; charset=utf-8", weeklyMarkdown(r));
           return send(res, 200, "text/plain; charset=utf-8", weeklyText(r));
+        } catch (err) {
+          const f = failure(err);
+          return json(res, f.status, { error: f.message });
+        }
+      }
+      if (url.pathname === "/api/blocked") {
+        const q = url.searchParams;
+        const format = (q.get("format") ?? "json").toLowerCase();
+        try {
+          if (!["json", "text"].includes(format))
+            throw new UsageError(`Unknown format "${q.get("format")}". Use json or text.`);
+          const x = await blocked(argsFromQuery(q));
+          if (format === "text")
+            return send(
+              res,
+              200,
+              "text/plain; charset=utf-8",
+              blockedText(x.scopes) + x.warnings.map((w) => `warning ${sanitize(w, true)}\n`).join(""),
+            );
+          return json(res, 200, blockedJson(x.scopes, x.tz, x.warnings));
         } catch (err) {
           const f = failure(err);
           return json(res, f.status, { error: f.message });
@@ -847,6 +908,36 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
         }
       }
 
+      if (url.pathname === "/blocked") {
+        const args = argsFromQuery(url.searchParams);
+        const scope = queryFromArgs(explainArgs(args)).toString();
+        try {
+          const x = await blocked(args);
+          return html(
+            res,
+            200,
+            renderBlockedPage(x.scopes, {
+              asNow: !(args.until ?? "").trim() || args.until!.trim().toLowerCase() === "now",
+              tz: x.tz,
+              warnings: x.warnings,
+              reportHref: scope ? `/?${scope}` : "/",
+              apiHref: `/api/blocked${scope ? `?${scope}` : ""}`,
+              explainHref: (key) => `/explain?${explainQuery(key, args)}`,
+            }),
+          );
+        } catch (err) {
+          const f = failure(err);
+          return html(
+            res,
+            f.status,
+            renderPage({
+              title: "Jira diff: blocked time",
+              body: `<p class="error" role="alert">${esc(f.message, true)}</p><p><a href="${esc(scope ? `/?${scope}` : "/", true)}">Back to the report</a></p>`,
+            }),
+          );
+        }
+      }
+
       if (url.pathname !== "/")
         return html(
           res,
@@ -953,6 +1044,7 @@ export function createHandler(o: ServeOptions): (req: IncomingMessage, res: Serv
           controls: note + controlsHtml(args, p, views, false) + downloadControl(reportArgs, textLines),
           explainHref: (key) => `/explain?${explainQuery(key, args)}`,
           flowHref: flowHref(args),
+          blockedHref: blockedHref(args),
         });
         return send(res, 200, "text/html; charset=utf-8", page, headers);
       } catch (err) {
@@ -984,6 +1076,12 @@ export function flowArgs(a: DiffArgs): DiffArgs {
 export function flowHref(a: DiffArgs): string {
   const q = queryFromArgs(flowArgs(a)).toString();
   return q ? `/flow?${q}` : "/flow";
+}
+
+/** The blocked view's address for a report's options: the scope, until, the zone, the history and working time. */
+export function blockedHref(a: DiffArgs): string {
+  const q = queryFromArgs(explainArgs(a)).toString();
+  return q ? `/blocked?${q}` : "/blocked";
 }
 
 /** The small form on the explain page: another key, with the same scope and options. */

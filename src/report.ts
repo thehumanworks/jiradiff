@@ -2,6 +2,7 @@
 
 import { buildLog, diffIssue, stateAtEnd, type DiffContext, type IssueDiff, type LogEvent } from "./diff.ts";
 import { stalledFor, stalledMessage, type Attention, type AttentionCode } from "./attention.ts";
+import { blockedTime, blockedTop, recordsByKey } from "./blocked.ts";
 import type { ScopeHistory, ScopeReads } from "./collect.ts";
 import { PSEUDO_FIELDS } from "./fields.ts";
 import { usualPhrase } from "./flow.ts";
@@ -296,6 +297,33 @@ function addFlow(history: ScopeHistory[], byIssueId: Map<string, IssueDiff>, ctx
   });
 }
 
+/**
+ * Blocked time by cause per scope (see blocked.ts), from what the report read: the history and
+ * the window, no other Jira request; a card counts in the first scope whose history holds it, as
+ * in `jiradiff blocked`. Each scope's flow gets the costliest cause.
+ */
+function addBlocked(flow: ScopeFlow[], history: ScopeHistory[], issues: IssueRecord[], ctx: DiffContext): void {
+  const records = recordsByKey(issues, history);
+  const seen = new Set<string>();
+  for (const f of flow) {
+    const h = history.find((x) => x.scopeId === f.scopeId);
+    if (!h) continue;
+    const own = h.issues.filter((i) => !seen.has(i.id));
+    for (const i of own) seen.add(i.id);
+    const top = blockedTop(
+      blockedTime(own, {
+        scopeId: f.scopeId,
+        since: h.since,
+        until: ctx.until,
+        statuses: ctx.statuses,
+        records,
+        ...(ctx.working ? { clock: clockOf(ctx.working) } : {}),
+      }),
+    );
+    if (top) f.blocked = top;
+  }
+}
+
 /** Due dates are judged when the window ends now (the due dates read are today's), in the Jira profile's zone, with `forecast` selected. */
 const dueOn = (ctx: DiffContext): boolean =>
   ctx.untilIsNow && Boolean(ctx.jiraTimeZone) && ctx.selector(PSEUDO_FIELDS.forecast);
@@ -444,6 +472,7 @@ export function buildReport(input: ReportInput): Report {
   }
   addStalled(input.issues, byIssueId, ctx);
   const flow = input.history && ctx.selector(PSEUDO_FIELDS.slow) ? addFlow(input.history, byIssueId, ctx) : undefined;
+  if (flow && input.history) addBlocked(flow, input.history, input.issues, ctx);
   const stalledSeconds = (d: IssueDiff): number => d.stalled?.seconds ?? 0;
   const byDue = (a: IssueDiff, b: IssueDiff): number =>
     Number(Boolean(dueItem(b))) - Number(Boolean(dueItem(a))) || (dueItem(a) && dueItem(b) ? byDueRisk(a, b) : 0);
