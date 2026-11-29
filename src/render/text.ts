@@ -20,6 +20,7 @@ import {
   trendValue,
 } from "../trend.ts";
 import { describeChange, describeColumn, plural, scopeTags, textLines, timeSuffix, truncate, when } from "./common.ts";
+import { cleanReport } from "./clean.ts";
 
 export interface TextOptions {
   color: boolean;
@@ -335,7 +336,8 @@ function issueBlock(
   return lines;
 }
 
-export function renderText(report: Report, opts: TextOptions): string {
+export function renderText(raw: Report, opts: TextOptions): string {
+  const report = cleanReport(raw);
   const r = trimStalled(report);
   const p = palette(opts.color);
   const out: string[] = [...header(r, p), "", p.bold(summaryLine(r))];

@@ -82,7 +82,8 @@ describe("MCP tools", () => {
     const noScope = (await call(server(), "jira_diff", {})) as any;
     expect(noScope.result.isError).toBe(true);
     expect(noScope.result.content[0].text).toContain("Choose what to diff");
-    const badFormat = (await call(server(), "jira_diff", { boards: ["42"], format: "pdf" })) as any;
+    // Error texts quote input and Jira's messages: cleaned of escapes and hidden text.
+    const badFormat = (await call(server(), "jira_diff", { boards: ["42"], format: "pd\x1b[2Jf\u200b" })) as any;
     expect(badFormat.result.content[0].text).toContain('Unknown format "pdf"');
     const noUser = (await call(server(), "list_users", {})) as any;
     expect(noUser.result.isError).toBe(true);

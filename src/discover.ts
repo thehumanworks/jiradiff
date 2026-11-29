@@ -13,6 +13,7 @@ import {
   type FieldGroup,
 } from "./fields.ts";
 import { mapLimit, type Board, type JiraClient } from "./jira.ts";
+import { sanitize } from "./render/ansi.ts";
 import { truncate } from "./render/common.ts";
 
 export type ListFormat = "text" | "markdown" | "json";
@@ -30,7 +31,9 @@ export interface Listing {
   widths?: number[];
 }
 
-export function textTable(columns: string[], rows: string[][], widths: number[] = []): string {
+export function textTable(columns: string[], raw: string[][], widths: number[] = []): string {
+  // Names from Jira, cleaned before they are measured.
+  const rows = raw.map((r) => r.map((cell) => sanitize(cell ?? "", true)));
   const w = columns.map((c, i) => {
     const natural = Math.max(c.length, ...rows.map((r) => (r[i] ?? "").length));
     const cap = widths[i] ?? 0;
@@ -47,7 +50,8 @@ export function textTable(columns: string[], rows: string[][], widths: number[] 
   return [line(columns), ...rows.map(line)].join("\n");
 }
 
-const mdCell = (s: string): string => (s ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+/** A Markdown table cell: one cleaned line, with pipes, link brackets and HTML angle brackets escaped. */
+const mdCell = (s: string): string => sanitize(s ?? "", true).replace(/([\\[\]|<>])/g, "\\$1");
 
 export function renderListing(l: Listing, format: ListFormat): string {
   if (format === "json") return JSON.stringify(l.data, null, 2);

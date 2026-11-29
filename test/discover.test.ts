@@ -67,6 +67,10 @@ describe("tables and listings", () => {
     expect(renderListing(l, "markdown")).toBe("## 2 things\n\n| A | B |\n| --- | --- |\n| x | y\\|z |\n\nUse it");
     expect(JSON.parse(renderListing(l, "json"))).toEqual([{ a: 1 }]);
     expect(renderListing({ ...l, rows: [] }, "text")).toContain("none");
+    // Names from Jira: no escapes, line breaks or hidden text; in Markdown no link or HTML.
+    const evil = { ...l, rows: [["a\x1b[2J\x1b]8;;https://evil\x07b\u202e", "c\r\n## d [e](https://evil) <i>"]] };
+    expect(renderListing(evil, "text")).toContain("\nab  c ## d [e](https://evil) <i>\n");
+    expect(renderListing(evil, "markdown")).toContain("| ab | c ## d \\[e\\](https://evil) \\<i\\> |");
   });
 
   test("field catalogue includes changelog-only and pseudo-fields and marks default-hidden ones", async () => {
@@ -201,8 +205,9 @@ describe("cli usage errors", () => {
       expect(await main(["versions"])).toBe(2);
       expect(String(err.mock.calls[0]![0])).toContain("versions needs a project: jiradiff versions -p <key>");
       expect(await main(["users"])).toBe(2);
-      expect(await main(["nonsense"])).toBe(2);
-      expect(String(err.mock.calls.at(-2)![0])).toContain("Unknown command");
+      // Everything on stderr is cleaned for the terminal: warnings and errors quote Jira text.
+      expect(await main(["non\x1b[2Jsense\u202e"])).toBe(2);
+      expect(String(err.mock.calls.at(-2)![0])).toContain('Unknown command "nonsense".');
       // The words people try for the web view point to it.
       expect(await main(["web"])).toBe(2);
       expect(String(err.mock.calls.at(-2)![0])).toContain("For the web view in your browser, run: jiradiff serve");

@@ -351,16 +351,31 @@ export function fit(s: string, w: number): string {
 }
 
 /**
- * Remove what could break or take over the terminal: escape sequences and control characters.
- * Tabs become two spaces. With `oneLine`, line breaks become spaces too.
+ * Characters that reorder or hide text without showing: bidi controls (U+061C, U+200E/F,
+ * U+202A–E, U+2066–9), zero-width space, word joiner and invisible operators (U+200B,
+ * U+2060–4), U+180E, U+FEFF, interlinear annotation (U+FFF9–B), and tag characters outside an
+ * emoji flag (U+E0000–7F). Zero-width joiner and non-joiner (U+200C/D) stay: emoji and some
+ * scripts need them, and they hide nothing.
+ */
+const INVISIBLE =
+  /[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u180e\ufeff\ufff9-\ufffb]|(?<!\u{1f3f4}[\u{e0020}-\u{e007e}]*)[\u{e0000}-\u{e007f}]/gu;
+
+/**
+ * Remove what could break or take over the terminal: escape sequences, control characters and
+ * characters that reorder or hide text (INVISIBLE). Tabs become two spaces; CR, CR LF, NEL
+ * (U+0085) and U+2028/9 become line breaks. With `oneLine`, line breaks become spaces too.
  */
 export function sanitize(s: string, oneLine = false): string {
   let t = s
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+    // OSC, DCS, SOS, PM and APC strings, to BEL or ST (or the end).
+    .replace(/\x1b[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
     .replace(/\x1b\[[0-9;?<=>]*[ -/]*[@-~]/g, "")
-    .replace(/\r\n?/g, "\n")
+    // Other escape sequences: ESC, intermediates, a final byte.
+    .replace(/\x1b[ -/]*[0-~]/g, "")
+    .replace(/\r\n?|[\x85\u2028\u2029]/g, "\n")
     .replace(/\t/g, "  ")
-    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "");
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, "")
+    .replace(INVISIBLE, "");
   if (oneLine) t = t.replace(/\s*\n\s*/g, " ");
   return t;
 }

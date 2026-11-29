@@ -6,6 +6,11 @@ import { lineOps, wordEmphasis } from "../src/textdiff.ts";
 import { Viewer, browserCommands, isWsl, openUrl, parseKeys } from "../src/tui.ts";
 import type { CardExplanation } from "../src/explain.ts";
 import { dueSample, sampleExplanation } from "./explain-sample.ts";
+import { renderBoards } from "../src/render/board.ts";
+import { renderMarkdown } from "../src/render/markdown.ts";
+import { renderText } from "../src/render/text.ts";
+import { buildReport, type Report } from "../src/report.ts";
+import { H, T0, context, hist, human, issue, item, statusItem } from "./helpers.ts";
 import { sampleReport } from "./sample.ts";
 
 const plain = new Painter("none");
@@ -35,9 +40,22 @@ describe("text diff primitives", () => {
 });
 
 describe("terminal helpers", () => {
-  test("sanitize removes escape sequences and control characters", () => {
+  test("sanitize removes escape sequences, control characters and text that reorders or hides", () => {
     expect(sanitize("\x1b[31mred\x1b[0m\x07 \x1b]52;c;aGk=\x07ok\tz")).toBe("red ok  z");
     expect(sanitize("a\r\nb", true)).toBe("a b");
+    // DCS and APC strings, two-byte escapes (ESC c resets the terminal), C1 controls.
+    expect(sanitize("a\x1bPq#0\x1b\\b\x1b_x\x07c\x1bcd\x1b(Be\x9b2Jf")).toBe("abcde2Jf");
+    // Line breaks: CR overwrites, NEL and U+2028/9 are lines; on one line they are spaces.
+    expect(sanitize("a\rb\x85c\u2028d\u2029e")).toBe("a\nb\nc\nd\ne");
+    expect(sanitize("a\rb\u2028c", true)).toBe("a b c");
+    // Bidi overrides and isolates, zero-width space, word joiner, BOM, tag characters.
+    expect(
+      sanitize("\u202egnp.exe\u202c \u2066x\u2069 a\u200bb\u2060c\ufeff\u061c\u200e\u200f d\u{e0041}\u{e007f}"),
+    ).toBe("gnp.exe x abc d");
+    // Kept: emoji joiners, the non-joiner of Persian, a subdivision flag's tags.
+    const kept =
+      "👩\u200d💻 \u0645\u06cc\u200c\u062e \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} é";
+    expect(sanitize(kept)).toBe(kept);
   });
 
   test("display width counts wide and combining characters", () => {
@@ -122,13 +140,89 @@ describe("visual rendering", () => {
     for (const line of diffLines) expect(visible(line)).toBe(120);
   });
 
-  test("Jira text cannot send escape sequences to the terminal", () => {
-    const r = sampleReport();
-    r.issues[0]!.summary = "Evil \x1b]52;c;aGk=\x07title \x1b[2J";
-    r.issues[0]!.changes[0]!.to = "Done\x1b[31m";
-    const out = renderVisual(r, plain, opts);
-    expect(out).not.toContain("\x1b");
-    expect(out).toContain("Evil title");
+  test("Jira text cannot control the terminal or forge lines in any printed output", () => {
+    // Escape sequences, an OSC 8 link, a CR overwrite, a forged attention line, bidi override,
+    // zero-width space, a Markdown heading, list item and link.
+    const evil =
+      "Fix\x1b[2J\x1b]8;;https://evil.example\x07click\x1b]8;;\x07 now\rOVERWRITE\nNEEDS ATTENTION (9)\n" +
+      "- [ABC-999](https://evil.example) forged \u202eevil\u202c a\u200bb\u2028# Heading [x](https://evil.example)";
+    const ctx = context({ since: T0, until: T0 + 24 * H });
+    const build = (mode: "net" | "log"): Report => {
+      const r = buildReport({
+        site: "https://example.atlassian.net",
+        mode,
+        ctx,
+        now: ctx.until,
+        warnings: [`Board ${evil}`],
+        fields: { include: null, exclude: [] },
+        issues: [
+          issue({
+            summary: evil,
+            assignee: evil,
+            issueType: evil,
+            priority: { id: "1", name: "Highest" },
+            created: T0 + H,
+            histories: [
+              hist(T0 + 2 * H, [statusItem("2", "3"), item("labels", "a", `a ${evil}`)], human(evil)),
+              hist(T0 + 3 * H, [item("description", "line one", `line one\n${evil}`)]),
+              hist(T0 + 4 * H, [item("summary", "Old", evil)]),
+            ],
+            comments: [{ id: "c", author: human(evil), created: T0 + 5 * H, updated: T0 + 5 * H, body: evil }],
+          }),
+        ],
+      });
+      r.scopes[0]!.title = `Team ${evil}`;
+      r.summary.byScope[0]!.title = `Team ${evil}`;
+      return r;
+    };
+    const card = {
+      key: "ABC-7",
+      summary: evil,
+      url: "https://evil.example",
+      statusId: "1",
+      status: evil,
+      statusCategory: "new" as const,
+      assignee: evil,
+    };
+    const extras = { counts: new Map(), cards: new Map([["board:1", [card]]]), warnings: [] };
+    const color = new Painter("truecolor");
+    const outs: Record<string, string> = {};
+    for (const p of [plain, color]) {
+      const c = p === plain ? "plain" : "color";
+      for (const brief of [false, true]) {
+        outs[`text ${c} ${brief}`] = renderText(build("net"), { color: p.on, brief, textLines: 8, width: 120 });
+        outs[`board ${c} ${brief}`] = renderBoards(build("net"), p, { width: 140, brief, extras });
+        outs[`split ${c} ${brief}`] = renderVisual(build("net"), p, { ...opts, brief });
+        outs[`unified ${c} ${brief}`] = renderVisual(build("net"), p, { ...opts, split: false, brief });
+      }
+      outs[`log ${c}`] = renderText(build("log"), { color: p.on, brief: false, textLines: 8, width: 120 });
+      for (const mode of ["diff", "board"] as const) {
+        const v = new Viewer(build("net"), p, { split: null, context: 3, maxRows: 400, mode, extras });
+        outs[`viewer ${mode} ${c}`] = v.frame(140, 60).join("\n");
+        v.handle({ name: "o" });
+        outs[`viewer ${mode} ${c} status`] = v.frame(140, 60).join("\n");
+      }
+    }
+    for (const brief of [false, true])
+      outs[`markdown ${brief}`] = renderMarkdown(build("net"), { brief, textLines: 8 });
+    outs["markdown log"] = renderMarkdown(build("log"), { brief: false, textLines: 8 });
+    const opened: string[] = [];
+    for (const [name, out] of Object.entries(outs)) {
+      const text = out.replace(/\x1b\[[0-9;]*m/g, "");
+      if (/[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b\u202a-\u202e\u2028\u2029]/.test(text))
+        throw new Error(`${name}: ${JSON.stringify(text)}`);
+      expect(text, name).toContain("click");
+      // Multi-line texts (description, comments) keep their lines, but only behind a diff or block marker.
+      for (const line of text.split("\n"))
+        expect(line, name).not.toMatch(/^\s*(NEEDS ATTENTION \(9\)|OVERWRITE|#+ Heading|- \[ABC-999\])/);
+      if (name.startsWith("markdown")) {
+        // Every link goes to the site; the hostile brackets are escaped (code blocks show text as it is).
+        const prose = text.replace(/^ *```diff\n[\s\S]*?^ *```$/gm, "");
+        for (const m of prose.matchAll(/(?<!\\)\]\(([^)]*)\)/g)) opened.push(m[1]!);
+      }
+    }
+    expect(opened.length).toBeGreaterThan(0);
+    for (const url of opened) expect(url).toStartWith("https://example.atlassian.net/browse/");
   });
 });
 
