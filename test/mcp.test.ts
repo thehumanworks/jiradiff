@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { JiraClient, type FetchLike } from "../src/jira.ts";
 import { diffArgsFrom, explainToolText, McpServer, PROTOCOL_VERSIONS, TOOLS } from "../src/mcp.ts";
 import { clockOf, parseWorkingDays } from "../src/workingtime.ts";
+import { filtersOnStatus } from "../src/service.ts";
 
 const server = (): McpServer =>
   new McpServer({
@@ -53,6 +54,7 @@ describe("MCP protocol", () => {
     expect(r.result.tools.map((t: any) => t.name)).toEqual([
       "jira_diff",
       "jira_explain",
+      "jira_flow",
       "list_boards",
       "list_filters",
       "list_projects",
@@ -352,6 +354,57 @@ describe("MCP jira_diff with a history", () => {
     const tokyo = JSON.parse(await run({ ...nine, timezone: "Asia/Tokyo" }));
     expect(tokyo.window.timezone).toBe("Asia/Tokyo");
     expect(tokyo.flow[0].columns).toEqual(working.flow[0].columns);
+    // jira_flow: the text for agents by default, JSON on request; a card in two scopes is counted in the first.
+    const flow = async (args: Record<string, unknown>) => (await call(s, "jira_flow", args)) as any;
+    const flowText = (await flow({ jql: ["project = ABC"] })).result.content[0].text as string;
+    expect(flowText).toMatch(
+      /^flow jql:1 project = ABC \| asof .* \| days .*\(84, each to midnight UTC; the last to asof\) \| cards 11$/m,
+    );
+    expect(flowText).toMatch(/^ {2}In Progress \| 1 \| /m);
+    const two = JSON.parse(
+      (
+        await flow({
+          jql: [
+            "project = ABC",
+            "project = ABC AND status != Closed",
+            "project = ABC AND resolution IS EMPTY",
+            "project = ABC AND labels = status-page",
+          ],
+          format: "json",
+        })
+      ).result.content[0].text,
+    );
+    // A scope that picks cards by status or resolution loses those that moved on: a warning says past
+    // counts may be low. A label or project named like the fields is no filter on them.
+    const tail =
+      ": the scope's JQL filters on status, statusCategory or resolution, so cards that no longer match it are missing from the past: past counts in the flow chart may be too low.";
+    expect(two.warnings).toEqual([
+      `project = ABC AND status != Closed${tail}`,
+      `project = ABC AND resolution IS EMPTY${tail}`,
+    ]);
+    for (const [jql, filters] of [
+      ["project = STATUS", false],
+      ["labels in (status, resolution)", false],
+      ["cf_status = x", false],
+      ["statusCategory was Done", true],
+      ["status changed", true],
+      ["status not in (Done)", true],
+      ["status NOT IN (Done)", true],
+      ['"status" = Done', true],
+      ["'Status' = Done", true],
+    ] as const)
+      expect([jql, filtersOnStatus(jql)]).toEqual([jql, filters]);
+    expect(two.scopes.map((x: any) => [x.cards, x.elsewhere])).toEqual([
+      [11, 0],
+      [0, 11],
+      [0, 11],
+      [0, 11],
+    ]);
+    expect(two.scopes[1].notes[1]).toBe(
+      "11 cards also in an earlier scope are counted there, so To Do, In Progress, Done here lack them on some days",
+    );
+    expect((await flow({ jql: ["project = ABC"], history: "0" })).result).toMatchObject({ isError: true });
+    expect((await flow({ jql: ["project = ABC"], format: "board" })).result.isError).toBe(true);
 
     // --history 0: no history read, no flow.
     calls.length = 0;

@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import {
   argsFromQuery,
   controlsHtml,
+  downloadName,
   explainForm,
+  flowHref,
   MAX_CACHED,
   queryFromArgs,
   scopeKey,
@@ -12,19 +14,30 @@ import {
   type Backend,
   type Running,
 } from "../src/server.ts";
+import { columnFlowText } from "../src/columnflow.ts";
 import { explainText } from "../src/explain.ts";
 import { NotFoundError, UsageError, type DiffArgs } from "../src/service.ts";
 import { sampleExplanation } from "./explain-sample.ts";
+import { renderHtml } from "../src/render/html.ts";
+import { renderJson } from "../src/render/json.ts";
+import { renderMarkdown } from "../src/render/markdown.ts";
+import { flowSample } from "./flow-sample.ts";
 import { formatDateTime } from "../src/time.ts";
 import { dueCards, sampleReport, trendCards } from "./sample.ts";
 
 const TOKEN = "test-token-0123456789abcdef";
 const calls: DiffArgs[] = [];
 const explainCalls: Array<[string, DiffArgs]> = [];
+const flowCalls: DiffArgs[] = [];
 const backend: Backend = {
   async report(args) {
     calls.push(args);
     if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    if (args.board?.[0]?.startsWith("hostile")) {
+      const r = sampleReport();
+      r.scopes[0] = { ...r.scopes[0]!, title: '../Équipe "Ops"\r\nSet-Cookie: x=1;\u0000 ünïcode' };
+      return { report: r };
+    }
     return {
       report: args.board?.includes("trend")
         ? sampleReport([], {}, true, trendCards())
@@ -43,6 +56,11 @@ const backend: Backend = {
     if (key === "OPS-1") throw new UsageError("OPS-1 is not in Team board (board 42).");
     if (key === "FLAKY-1" && explainCalls.filter(([k]) => k === key).length === 1) throw new Error("Jira hiccup");
     return { explanation: sampleExplanation(), tz: "UTC", warnings: ["capped <b>"] };
+  },
+  async flow(args) {
+    flowCalls.push(args);
+    if (args.board?.includes("bad")) throw new UsageError('No board matches "bad".');
+    return { flows: [flowSample()], tz: "Europe/London", warnings: ["cut <b>"] };
   },
   async pickers() {
     return {
@@ -165,6 +183,13 @@ describe("access", () => {
     styles.push(...[...xp.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
     expect(styles.length).toBe(4);
     expect(xp).not.toContain("<script");
+    // And the flow page, with a style element of its own.
+    const fl = await get("/flow?board=42", cookie);
+    expect(fl.headers.get("content-security-policy")).toBe(csp);
+    const flHtml = await fl.text();
+    styles.push(...[...flHtml.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]!));
+    expect(styles.length).toBe(6);
+    expect(flHtml).not.toContain("<script");
     for (const css of styles)
       expect(styleSrc).toContain(`'sha256-${createHash("sha256").update(css).digest("base64")}'`);
   });
@@ -220,6 +245,114 @@ describe("pages and API", () => {
   });
 });
 
+describe("download", () => {
+  const extras = { counts: new Map([["board:1", [5, 7, 3, 12]]]), cards: new Map(), warnings: [] };
+  const links = (html: string): Record<string, string> =>
+    Object.fromEntries(
+      [...html.matchAll(/<a href="(\/api\/diff\?[^"]*)" download="jiradiff-report\.(html|md|json)">([^<]*)<\/a>/g)]
+        .filter((m) => m[2] === { "HTML file": "html", Markdown: "md", JSON: "json" }[m[3]!])
+        .map((m) => [m[3]!, m[1]!.replace(/&amp;/g, "&")]),
+    );
+
+  test("the page's links give its report as the --format files, from the cache: one report for page and files", async () => {
+    const before = calls.length;
+    const html = await (await get("/?board=dl&since=7d&workingDays=mon-fri&textLines=2", cookie)).text();
+    const l = links(html);
+    expect(Object.keys(l)).toEqual(["HTML file", "Markdown", "JSON"]);
+    expect(l["HTML file"]).toBe("/api/diff?board=dl&since=7d&workingDays=mon-fri&textLines=2&format=html&download=1");
+    const days = "2026-11-25-to-2026-11-26"; // sampleReport's window, in its zone (UTC)
+    for (const [label, type, ext, body] of [
+      ["HTML file", "text/html", "html", renderHtml(sampleReport(), { context: 2, maxRows: 2, brief: false, extras })],
+      ["Markdown", "text/markdown", "md", renderMarkdown(sampleReport(), { brief: false, textLines: 2 })],
+      ["JSON", "application/json", "json", renderJson(sampleReport())],
+    ] as const) {
+      const r = await get(l[label]!, cookie);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("content-type")).toBe(`${type}; charset=utf-8`);
+      expect(r.headers.get("content-disposition")).toBe(
+        `attachment; filename="jiradiff-Team-board-board-1-${days}.${ext}"`,
+      );
+      expect(await r.text()).toBe(body);
+    }
+    expect(calls.length - before).toBe(1);
+    // The HTML file is the plain report: no form, no links into the server, its styles and script in the CSP.
+    const file = await get(l["HTML file"]!, cookie);
+    const csp = file.headers.get("content-security-policy")!;
+    const text = await file.text();
+    expect(text).not.toMatch(/<form|Download this report|href="\/(?!\/)/);
+    for (const m of text.matchAll(/<(style|script)>([\s\S]*?)<\/\1>/g))
+      expect(csp).toContain(`'sha256-${createHash("sha256").update(m[2]!).digest("base64")}'`);
+  });
+
+  test("since=last-visit: the links ask for the window shown, and the file comes from the page's cache entry", async () => {
+    const before = calls.length;
+    const l = links(await (await get("/?board=lv&since=last-visit", cookie)).text());
+    expect(l.JSON).toBe("/api/diff?board=lv&since=24h&until=now&format=json&download=1");
+    expect((await get(l.JSON!, cookie)).status).toBe(200);
+    expect(calls.length - before).toBe(1);
+  });
+
+  test("API: format and download, defaults, refusals; the same access rules", async () => {
+    const markdown = renderMarkdown(sampleReport(), { brief: false, textLines: 4 });
+    for (const f of ["Markdown", "md"]) {
+      const md = await get(`/api/diff?board=42&format=${f}`, bearer);
+      expect(md.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect(md.headers.get("content-disposition")).toBeNull();
+      expect(await md.text()).toBe(markdown);
+    }
+    const page = renderHtml(sampleReport(), { context: 2, maxRows: 60, brief: false, extras });
+    expect(await (await get("/api/diff?board=42&format=html&textLines=0", bearer)).text()).toBe(page);
+    expect(await (await get("/api/diff?board=42&format=HTM", bearer)).text()).toBe(page);
+    // download: 1, true, on or yes (any case) make it a file; anything else does not.
+    for (const [d, file] of [
+      ["", false],
+      ["0", false],
+      ["TRUE", true],
+      ["yes", true],
+    ] as const) {
+      const r = await get(`/api/diff?board=42${d ? `&download=${d}` : ""}`, bearer);
+      expect(r.headers.get("content-disposition")).toBe(
+        file ? `attachment; filename="${downloadName(sampleReport(), "json")}"` : null,
+      );
+    }
+    // An unknown format is refused before Jira is asked (a scope nothing else asks for).
+    const before = calls.length;
+    const bad = await get("/api/diff?board=fmt-unasked&format=pdf", bearer);
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error).toBe('Unknown format "pdf". Use json, markdown or html.');
+    for (const f of ["constructor", "__proto__"])
+      expect((await get(`/api/diff?board=fmt-unasked&format=${f}`, bearer)).status).toBe(400);
+    expect(calls.length).toBe(before);
+    expect((await get("/api/diff?board=42&format=html&download=1")).status).toBe(401);
+    expect((await get("/api/diff?board=42&format=html&download=1", { Cookie: "jiradiff_token=nope" })).status).toBe(
+      401,
+    );
+  });
+
+  test("the file name holds only safe characters, whatever the scope's title and the query", async () => {
+    const r = await get(
+      `/api/diff?board=${encodeURIComponent('hostile"\r\nSet-Cookie: a=1')}&format=json&download=1&x=%0d%0aSet-Cookie:%20b=2`,
+      bearer,
+    );
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-disposition")).toBe(
+      'attachment; filename="jiradiff-Equipe-Ops-Set-Cookie-x-1-unicode-2026-11-25-to-2026-11-26.json"',
+    );
+    expect(r.headers.get("set-cookie")).toBeNull();
+    const report = sampleReport();
+    const named = (title: string, until = report.window.until): string =>
+      downloadName({ ...report, window: { ...report.window, until }, scopes: [{ ...report.scopes[0]!, title }] }, "md");
+    const oneDay = report.window.since + 60_000;
+    expect(named("¿…!", oneDay)).toBe("jiradiff-report-2026-11-25.md");
+    expect(named(`${"a".repeat(59)} b`, oneDay)).toBe(`jiradiff-${"a".repeat(59)}-2026-11-25.md`);
+    expect(named(".v1.2_x")).toBe("jiradiff-v1.2_x-2026-11-25-to-2026-11-26.md");
+    // The days are in the report's zone (UTC+14 here: a day later).
+    expect(downloadName({ ...report, window: { ...report.window, timezone: "Pacific/Kiritimati" } }, "md")).toContain(
+      "-2026-11-26-to-2026-11-27.md",
+    );
+  });
+});
+
 describe("explain", () => {
   test("report keys link to the explanation with the scope, not the window; the page is a heat map within the CSP", async () => {
     const report = await (await get("/?board=42&since=last-visit&history=8w", cookie)).text();
@@ -235,6 +368,7 @@ describe("explain", () => {
     expect(html).toContain('<input type="hidden" name="board" value="42">');
     expect(html).toContain("capped &lt;b&gt;");
     expect(html).not.toContain("<script");
+    expect(html).not.toContain("Download this report"); // one card's view: its JSON is linked on the page
     // Working time is part of the question: the keys link to an explanation on the same clock.
     const working = await (await get("/?board=42&workingDays=mon-fri&workingHours=9-17&workingTz=UTC", cookie)).text();
     expect(working).toContain(
@@ -556,5 +690,53 @@ describe("query and form", () => {
     const html = controlsHtml({ board: ['"><script>alert(1)</script>'] }, null, [], true);
     expect(html).not.toContain("<script>");
     expect(html).toContain("&quot;&gt;&lt;script&gt;");
+  });
+});
+
+describe("flow", () => {
+  test("the report links to the chart with the scope; the page, the JSON and the agent text, with the error shapes", async () => {
+    const report = await (await get("/?board=trend&since=7d&history=8w", cookie)).text();
+    expect(report).toContain(
+      '<a href="/flow?board=trend&amp;history=8w">Cards per column per day over the history</a>',
+    );
+    const page = await get("/flow?board=42&history=8w&since=7d", cookie);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(flowCalls.at(-1)).toMatchObject({ board: ["42"], history: "8w" });
+    expect(flowCalls.at(-1)).not.toHaveProperty("since"); // the window's start does not matter to it
+    expect(html).toContain("<h1>Cards per column per day</h1>");
+    expect(html).toMatch(/<rect [^>]*class="h3"><title>2026-11-26: 10 cards at the end of the day<\/title>/);
+    expect(html).toContain('<a href="/?board=42&amp;history=8w">Back to the report</a>');
+    expect(html).toContain('href="/api/flow?board=42&amp;history=8w&amp;format=text"');
+    expect(html).not.toContain("Download this report"); // it links its own API instead
+    expect(html).toContain("cut &lt;b&gt;");
+    const j = await get("/api/flow?board=42", bearer);
+    expect(j.headers.get("content-type")).toContain("application/json");
+    const body = await j.json();
+    expect(body).toMatchObject({ schemaVersion: 1, timezone: "Europe/London", warnings: ["cut <b>"] });
+    expect(body.scopes[0].days).toHaveLength(84);
+    const text = await get("/api/flow?board=42&format=text", bearer);
+    expect(text.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await text.text()).toBe(`${columnFlowText([flowSample()])}warning cut <b>\n`);
+    const bad = await get("/api/flow?board=bad", bearer);
+    expect([bad.status, await bad.json()]).toEqual([400, { error: 'No board matches "bad".' }]);
+    expect((await get("/api/flow?board=42&format=pdf", bearer)).status).toBe(400);
+    expect((await get("/api/flow?board=42")).status).toBe(401);
+    // The same question is answered from memory; another zone is another question.
+    const asked = (): number => flowCalls.filter((a) => a.board?.includes("77")).length;
+    await get("/api/flow?board=77&tz=UTC", bearer);
+    await get("/api/flow?board=77&tz=UTC&since=2d", bearer);
+    expect(asked()).toBe(1);
+    await get("/api/flow?board=77&tz=Europe/Berlin", bearer);
+    expect(asked()).toBe(2);
+    expect(flowHref({})).toBe("/flow");
+    expect(flowHref({ board: ["42"], since: "7d", tz: "UTC" })).toBe("/flow?board=42&tz=UTC");
+    // Working time does not change calendar-day counts: it is not passed on, and it shares the cache.
+    expect(flowHref({ board: ["42"], "working-days": "mon-fri", "working-hours": "09:00-17:00" })).toBe(
+      "/flow?board=42",
+    );
+    const badPage = await get("/flow?board=bad", cookie);
+    expect(badPage.status).toBe(400);
+    expect(await badPage.text()).toContain("No board matches");
   });
 });
