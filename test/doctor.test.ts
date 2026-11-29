@@ -289,6 +289,12 @@ describe("jiradiff doctor", () => {
       /may contain names from your Jira\. Read this output before you share it\.$/,
     );
     expect(JSON.parse(renderDoctorJson(raw)).rawErrors).toBe(true);
+
+    // A cut text never splits a character in two: here an emoji at the cut of the zone name.
+    const zone = await run((_m, p) =>
+      p === "/rest/api/3/myself" ? { json: { accountId: "acc-1", timeZone: `${"a".repeat(58)}😀bb` } } : undefined,
+    );
+    expect(byId(zone).timezone!.detail).toBe(`The profile time zone "${"a".repeat(58)}…" is not a known IANA zone`);
   });
 
   test("the guard refuses writes, other paths and dot segments before fetching, and no retry", async () => {

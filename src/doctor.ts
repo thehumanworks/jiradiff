@@ -313,7 +313,8 @@ interface Check {
 
 function oneLine(s: string, max = 220): string {
   const t = sanitize(s, true).trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  // A cut never splits a character in two (a lone surrogate).
+  return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t;
 }
 
 const errText = (err: unknown): string => oneLine(err instanceof Error ? err.message : String(err));

@@ -61,9 +61,9 @@ describe("terminal helpers", () => {
     // An escape string that is not ended stops at the line break: the next lines stay.
     expect(sanitize("a\x1b]8;;http://x\nhonest\x1bPq\nmore")).toBe("a\nhonest\nmore");
     expect(sanitize("a\x1b]0;x\u2028b\x1b_y\rc")).toBe("a\nb\nc");
-    // Kept: emoji joiners, the non-joiner of Persian, a subdivision flag's tags.
-    const kept =
-      "👩\u200d💻 \u0645\u06cc\u200c\u062e \u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} é";
+    // Kept: emoji joiners, the non-joiner of Persian, the England and Wales flags' tags.
+    const flag = (t: string): string => `\u{1f3f4}${tags(t)}\u{e007f}`;
+    const kept = `👩\u200d💻 \u0645\u06cc\u200c\u062e ${flag("gbeng")} ${flag("gbwls")} é`;
     expect(sanitize(kept)).toBe(kept);
   });
 
